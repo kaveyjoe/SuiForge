@@ -4,6 +4,87 @@ All notable changes to SuiForge are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-11
+
+Wave 7 — close the incompleteness (protocol fidelity + provenance),
+plus the 0.1.1 finalization: stamp regrade for canonical `0x5`
+arguments, silent-exit fix, limitations audit, and eight further
+protocol acceptance proofs.
+
+### Added
+- Cetus CLMM protocol-fidelity proof: real USDC/SUI pool swap +
+  swap-back on forked mainnet state, exact deltas, GraphQL
+  object-at-checkpoint verification (`examples/cetus-swap.fork.js`,
+  `docs/protocol-fidelity.md`).
+- Structured execution provenance: every journal entry carries phase,
+  sender, impersonated flag, targets, object inputs/changes with
+  versions, balance changes, gas and checkpoint; stamp counts
+  exploit-phase executions from the journal (the false "nothing is
+  proven yet" over executed digests is fixed, with regression test).
+- Run-record schema v1: actual forked-at checkpoint, requested pin,
+  config snapshot (whale/port), SuiForge version; report provenance
+  table, unique-digest counting, deterministic regeneration.
+- `verifyObjectAtCheckpoint()` — fork vs GraphQL object-at-pin check.
+- Deal strategy is structured (`whale-transfer` vs `treasurycap-mint`);
+  stamp wording distinguishes real whale-funded transfers (consent
+  manufactured) from minted supply. Deal whale-funding proven live:
+  whale coin total decreases by amount + gas exactly.
+- Eight protocol acceptance proofs, all PASS with exact deltas
+  (`tests/acceptance/`): Navi deposit/withdraw/borrow/repay
+  @354861165 (live-mainnet dry-run deposit exact match; frozen-oracle
+  abort 1502 without prologue), Cetus CLMM position NFT lifecycle
+  @354861484, DeepBook crossing partial fill @354860595 (taker fee
+  144 quote units), Haedal stake/instant+delayed unstake @354859925
+  (rate 1.085013340, claim abort 6 epoch fence), Scallop
+  deposit/withdraw sSUI @354859942 (borrow abort 1025 stale oracle),
+  Suilend obligation deposit/borrow/repay/withdraw oracle-clean via
+  Pyth refresh @354861236, Aftermath weighted AMM swap both ways
+  @354860400, Cetus aggregator current SDK route @354860000 (stale
+  package abort 10, engine alive; historical silent exit-13 not
+  reproduced — the earlier aggregator-crash claim is withdrawn).
+- Limitations page audited to 22 sections; fidelity coverage matrix
+  and protocol-fidelity page updated with the proofs above.
+- Official logo (`assets/logo.png`) ships in the tarball; README hero
+  uses the raw GitHub URL so it renders on npm.
+
+### Fixed
+- Taint-laundering escapes: forged non-impersonated Actor, public
+  `_taintExecute:false`, sponsored gas-owner, dealCoin double-fund on
+  record failure, success-then-throw untainted state changes.
+  **Breaking:** `new Actor(fork, addr, false)` is now always
+  impersonated; only `fork.ephemeral()` creates own-funds actors.
+- Move publish/upgrade live-proven with pinned compiler; UpgradeCap
+  BCS parsing, upgrade gas budget, first-run `sui move build` keypair
+  creation; templates are real compilable packages.
+- Silent pagination truncation in coin/balance enumeration now throws;
+  explicit PTB mutability is never silently dropped; doctor warns (!)
+  instead of ✓ for unpinned/non-ELF binaries.
+- Unpinned runs can no longer stamp GREEN: GREEN requires a recorded,
+  fresh actual pin.
+- Stamp: exploit-phase `validator-read` (0x5 SuiSystemState) is now
+  YELLOW, not RED — canonical permissionless protocols pass 0x5 as an
+  ordinary argument (Navi withdraw_v2, Haedal stake, Suilend
+  rebalance; measured benign runs stamped RED). Reason names the
+  fictional validator set and re-pin + rerun; randomness/epoch in
+  exploit stay RED, and a validator-only run no longer watermarks
+  the report. Legacy taint-only `computeStamp(taint)` no-steps reason
+  now names its blind spot (`opts.journal`) instead of claiming
+  nothing was proven; journal-aware counting was already proven.
+- Silent exit 0, two measured mechanisms. (1) Engine `stop()`: the
+  detached child is unref'd and the stop grace timer was too, so
+  awaiting stop with nothing else pending drained the event loop and
+  the process exited 0 mid-stop — `suiforge test` vanishing during
+  snapshot isolation, no results, no run record (reproduced with the
+  real engine and a fake slow-exit engine; same drain shape as the
+  historical aggregator exit-13 unsettled-await). Grace timer is now
+  ref'd and cleared after the race. (2) CLI entry guard sniffed
+  argv[1]'s basename, so a renamed/symlinked bin imported the
+  module, ran nothing, and exited 0; `bin/suiforge` now invokes
+  `runCli()` explicitly, with a keepalive so any future
+  unref'd-await drain hangs loud instead of false-greening.
+  Regression tested, incl. `test` with no engine reachable and an
+  engine dying during start, both exiting 3 loud.
+
 ## [0.1.0] - 2026-12-11
 
 First release. SuiForge by SuiZero — The Sui Mainnet Testing Framework.

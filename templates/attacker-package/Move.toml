@@ -4,7 +4,7 @@ edition = "2024"
 # Placeholder attacker package for SuiForge PoCs.
 # Publish this on a mainnet FORK only, via `suiforge publish` or
 # publishPackage() (suiforge/move) — publish-on-fork is a first-class,
-# supported SuiForge flow in 0.1.0 (see examples/move-counter). Never run
+# supported SuiForge flow (see examples/move-counter). Never run
 # `sui client publish` / `sui client upgrade` against a fork: the fork
 # keeps mainnet chain identity, so the Sui CLI believes the fork IS
 # mainnet and can overwrite your real Published.toml [mainnet] entry.

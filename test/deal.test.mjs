@@ -233,6 +233,7 @@ test('recordStrategy appends deal taint for an executed whale transfer', () => {
       `deal 5000000 ${SUI_PADDED} via whale-transfer from ${WHALE_PADDED} ` +
       `-> ${RECIPIENT_PADDED} digest=DigestXYZ`,
     at: '2026-12-11T00:00:00.000Z',
+    strategy: 'whale-transfer',
   });
 });
 

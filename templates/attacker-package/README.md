@@ -1,16 +1,22 @@
 # Attacker package template
 
 Starting point for a SuiForge proof-of-concept exploit package: copy this
-directory, rename the package in `Move.toml`, and put your exploit entry
-points in `sources/attacker.move` (flash-loan receiver, fake-coin minter,
-callback wrapper, …). The package is meant to interact, across multiple
+directory, rename the package in `Move.toml`, and extend
+`sources/attacker.move`. As shipped it is a real compilable shape, not a
+placeholder: `AttackerState` (owner-checked counters + SUI vault),
+`create`, `record_call` (evidence counter), `skim<T>` (generic coin
+pass-through for PTB composition against a protocol object), and
+`deposit_sui`/`withdraw_sui`, with `sui move test` unit tests. Add the
+target-specific call either in the PTB between protocol legs or in this
+module with the target package as a `Move.toml` dependency pinned to its
+mainnet package ID. The package is meant to interact, across multiple
 transactions, with forked mainnet protocol objects at a pinned checkpoint.
 For ready-made shapes, see the sibling templates:
 [`../flash-loan/`](../flash-loan/) and [`../fake-coin/`](../fake-coin/).
 
 > Exact state, exact execution — not exact network, time, randomness, or economics.
 
-## Publish onto the fork (supported in 0.1.0)
+## Publish onto the fork
 
 Publish-on-fork is a first-class SuiForge flow, executed end-to-end in
 `examples/move-counter`:
@@ -27,10 +33,14 @@ build is compiler-only (`sui move build`; `sui` CLI on PATH or
 `SUIFORGE_SUI=/path/to/sui`), the Publish PTB is submitted by SuiForge, and
 the record lands in `.suiforge/Pub.fork.toml` only.
 
-Honest limits: upgrade helpers are unit-tested but have no live e2e yet,
-and custom upgrade policies are not supported. If your PoC needs an
-upgrade, say so in the report and treat the result as unproven until it
-runs.
+Compile-check without publishing (compiler only, writes `build/`):
+`sui move build --path templates/attacker-package` and
+`sui move test --path templates/attacker-package`. Publishing is the
+`suiforge publish` / `publishPackage` flow above — never
+`sui client publish`.
+
+Honest limits: custom upgrade policies are not supported; if your PoC
+needs an upgrade, say so in the report and state how it was proven.
 
 **Never run `sui client publish` (or `sui client upgrade`) against a
 fork.** The fork keeps mainnet chain identity, so the Sui CLI believes the
@@ -47,7 +57,7 @@ attacker-package/
 ├── Move.toml            # package manifest (edition 2024, attacker = 0x0)
 ├── README.md            # this file
 └── sources/
-    └── attacker.move    # placeholder module — replace with exploit code
+    └── attacker.move    # AttackerState + skim/record_call/vault shape
 ```
 
 No git dependency: with edition 2024 the Sui framework (0x1/0x2) is an

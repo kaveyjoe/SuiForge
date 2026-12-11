@@ -42,6 +42,7 @@ export interface TaintEntry {
   phase: 'setup' | 'exploit';
   detail: string;
   at: string;
+  strategy?: 'whale-transfer' | 'treasurycap-mint';
 }
 
 export interface JournalEntry {
@@ -49,12 +50,33 @@ export interface JournalEntry {
   digest?: string;
   detail: string;
   at: string;
+  gasUsed?: string;
+  phase?: 'setup' | 'exploit';
+  sender?: string;
+  impersonated?: boolean;
+  status?: string;
+  targets?: string[];
+  objectInputs?: { id: string; versionBefore?: string; digestBefore?: string }[];
+  objectChanges?: {
+    id: string;
+    versionBefore?: string;
+    versionAfter?: string;
+    digestBefore?: string;
+    digestAfter?: string;
+    change?: string;
+  }[];
+  balanceChanges?: { address?: string; coinType?: string; amount?: string }[];
+  checkpointBefore?: number;
+  checkpointAfter?: number;
+  strategy?: 'whale-transfer' | 'treasurycap-mint';
 }
 
 export interface TestResult {
   name: string;
   ok: boolean;
   detail?: string;
+  gasUsed?: string;
+  durationMs?: number;
 }
 
 export interface BalanceChange {
@@ -66,11 +88,21 @@ export interface BalanceChange {
   after: string;
 }
 
+export const RUN_RECORD_SCHEMA_VERSION = 1;
+
 export interface RunRecord {
+  /** Record schema version; absent = v0 (pre-Wave-7), still readable. */
+  schemaVersion?: number;
+  suiforgeVersion?: string;
   id: string;
   startedAt: string;
   network: string;
   checkpoint: number;
+  /** Actual forked-at checkpoint (may differ from requested when unpinned). */
+  forkedAtCheckpoint?: number;
+  requestedCheckpoint?: number | null;
+  /** Config snapshot needed to rerun from the record alone. */
+  configSnapshot?: { whale?: string; port?: number; network?: string };
   /** Pinned checkpoint's own timestamp (epoch ms); null/absent = unknown,
    *  stamp fails closed to YELLOW on regeneration (GAP 4). */
   pinTimestampMs?: number | null;
@@ -152,12 +184,15 @@ export const FIDELITY_FOOTER: string = [
 
 /**
  * Cheatcode kinds that manufacture privilege a permissionless mainnet
- * attacker does not have. `snapshot`/`revert` are local harness operations
- * (they rewind only the fork) and `execute` is an ordinary transaction, so
- * neither watermarks a report on its own.
+ * attacker does not have (stamp RED in exploit). `snapshot`/`revert` are
+ * local harness operations and `execute` is an ordinary transaction, so
+ * neither watermarks a report on its own. `validator-read` (0x5) is
+ * deliberately absent: canonical protocols pass SuiSystemState
+ * permissionlessly, so it stamps YELLOW, not RED, and must not
+ * watermark a benign run as not-permissionless.
  */
 export const PRIVILEGED_TAINT_KINDS: ReadonlySet<string> = new Set([
-  'impersonate', 'deal', 'warp', 'advance', 'epoch', 'randomness', 'validator-read',
+  'impersonate', 'deal', 'warp', 'advance', 'epoch', 'randomness',
 ]);
 const NEUTRAL_TAINT_KINDS: ReadonlySet<string> = new Set(['execute','snapshot','revert']);
 
@@ -165,12 +200,17 @@ const NEUTRAL_TAINT_KINDS: ReadonlySet<string> = new Set(['execute','snapshot','
 export function privilegedExploitSteps(rec: RunRecord): TaintEntry[] {
   return (rec.taint ?? []).filter((t) => {
     if (t.phase !== 'exploit') return false;
+    if (t.kind === 'validator-read') return false; // YELLOW, see above
     if (!NEUTRAL_TAINT_KINDS.has(t.kind)) return true; // fail-closed
     // Privilege riding on an execute detail (impersonated execute,
-    // randomness:/validator-read:/epoch: markers, …) is privileged
-    // even though kind=execute. Same marker set as the stamp, so a
-    // RED stamp always watermarks (GAP 11).
-    return t.kind === 'execute' && privilegedMarkerKinds(t.detail).length > 0;
+    // randomness:/epoch: markers, …) is privileged even though
+    // kind=execute. Same marker set as the stamp, minus the
+    // YELLOW-graded validator-read marker, so a RED stamp always
+    // watermarks and a validator-only YELLOW never does (GAP 11).
+    return (
+      t.kind === 'execute' &&
+      privilegedMarkerKinds(t.detail).some((k) => k !== 'validator-read')
+    );
   });
 }
 
@@ -196,6 +236,7 @@ export function writeRunRecord(dir: string, rec: RunRecord): string {
   // overwritten (ids are unique by construction; create-only).
   ensureSafeDir(dir);
   const path = join(dir, `${rec.id}.json`);
+  rec = { schemaVersion: RUN_RECORD_SCHEMA_VERSION, ...rec };
   safeWriteFileSync(path, JSON.stringify(rec, null, 2) + '\n', {
     mode: 'create',
     anchor: dir,
@@ -215,8 +256,29 @@ export function readRunRecord(path: string): RunRecord {
       throw new Error(`readRunRecord: ${path} is missing string field "${field}"`);
     }
   }
-  if (typeof rec.checkpoint !== 'number') {
-    throw new Error(`readRunRecord: ${path} is missing numeric field "checkpoint"`);
+  if (
+    typeof rec.checkpoint !== 'number' ||
+    !Number.isSafeInteger(rec.checkpoint) ||
+    rec.checkpoint < 0
+  ) {
+    throw new Error(`readRunRecord: ${path} has invalid "checkpoint"`);
+  }
+  if (
+    rec.schemaVersion !== undefined &&
+    (typeof rec.schemaVersion !== 'number' ||
+      rec.schemaVersion < 0 ||
+      rec.schemaVersion > RUN_RECORD_SCHEMA_VERSION)
+  ) {
+    throw new Error(
+      `readRunRecord: ${path} schemaVersion ${JSON.stringify(rec.schemaVersion)} ` +
+        `is newer than supported (${RUN_RECORD_SCHEMA_VERSION}); upgrade suiforge`,
+    );
+  }
+  for (const field of ['seedAddresses','seedObjects','journal','taint','tests','balances'] as const) {
+    const v = (rec as Record<string, unknown>)[field];
+    if (v !== undefined && !Array.isArray(v)) {
+      throw new Error(`readRunRecord: ${path} field "${field}" must be an array`);
+    }
   }
   // Tolerate older/partial records: default the list fields.
   rec.seedAddresses ??= [];
@@ -287,28 +349,30 @@ export function generateReport(rec: RunRecord): string {
   const exploitTaint = taint.filter((t) => t.phase === 'exploit');
   const privileged = privilegedExploitSteps(rec);
   const passed = tests.filter((t) => t.ok).length;
-  const digests = journal.filter((j) => j.digest).length;
+  const digests = new Set(journal.map((j) => j.digest).filter(Boolean)).size;
+  const exploitExecutions = journal.filter((j) => j.phase === 'exploit' && j.digest && (j.kind === 'execute' || j.kind === 'execute-error')).length;
   const changedBalances = balances.filter((b) => delta(b.before, b.after) !== '0' && delta(b.before, b.after) !== 'n/a');
 
   const out: string[] = [];
 
   // Title + watermark first: a reviewer must see the caveat before the claim.
-  out.push(`# SuiForge PoC Report — ${rec.title ?? rec.id}`);
+  out.push(`# SuiForge PoC Report — ${String(rec.title ?? rec.id).replace(/\s+/g, ' ')}`);
   out.push('');
   // Never trust a stored stamp: recompute from journal + pin age (GAP 4).
   // Age is judged at the run's startedAt, not regeneration time, so this
   // stays a pure function of the record: regenerating next month neither
   // downgrades a fresh run nor upgrades a stale one. Records written
   // before pinTimestampMs existed regenerate YELLOW-unknown (fail-closed).
-  const stamp = computeStamp(
-    taint,
-    stampOptionsForPin(rec.pinTimestampMs, Date.parse(rec.startedAt)),
-  );
+  const stamp = computeStamp(taint, {
+    ...stampOptionsForPin(rec.pinTimestampMs, Date.parse(rec.startedAt)),
+    journal,
+    forkedAtCheckpoint: rec.forkedAtCheckpoint ?? (rec.checkpoint > 0 ? rec.checkpoint : null),
+  });
   out.push('## Mainnet-equivalence stamp');
   out.push('');
   out.push(formatStamp(stamp));
   out.push('');
-  out.push('GREEN = permissionless exploit, no cheatcodes in exploit phase and no detected randomness/system/epoch dependence (transitive reads inside called packages are undetectable from the PTB — see the fidelity footer). YELLOW = cheatcodes in setup only or stale pin (real path; amounts/timing may differ — re-pin and rerun). RED = privileged steps inside the exploit (payout path only, not proven permissionless).');
+  out.push('GREEN = permissionless exploit, no cheatcodes in exploit phase and no detected randomness/system/epoch dependence (transitive reads inside called packages are undetectable from the PTB — see the fidelity footer). YELLOW = cheatcodes in setup only, stale pin, or a validator/system-state (0x5) read inside the exploit (canonical protocols pass 0x5 permissionlessly, but the fork validator set is fictional — rates/rewards/amounts may differ; re-pin and rerun). RED = privileged steps inside the exploit (impersonation/deal/warp/advance/epoch/randomness; payout path only, not proven permissionless).');
   out.push('');
   if (privileged.length > 0) {
     out.push(watermark(privileged));
@@ -325,7 +389,8 @@ export function generateReport(rec: RunRecord): string {
         `${journal.length} journal entr${journal.length === 1 ? 'y' : 'ies'} ` +
         `(${digests} with transaction digests), ` +
         `${setupTaint.length} setup cheatcode(s), ` +
-        `${exploitTaint.length} exploit-phase entr${exploitTaint.length === 1 ? 'y' : 'ies'}` +
+        `${exploitExecutions} exploit-phase execution(s), ` +
+        `${exploitTaint.length} exploit-phase taint entr${exploitTaint.length === 1 ? 'y' : 'ies'}` +
         (privileged.length > 0
           ? ` of which ${privileged.length} privileged (see watermark).`
           : ', none privileged.') +
@@ -362,6 +427,14 @@ export function generateReport(rec: RunRecord): string {
     );
   }
   out.push(`| Run id | ${code(rec.id)} |`);
+  out.push(`| Record schema | v${rec.schemaVersion ?? 0} |`);
+  if (rec.suiforgeVersion) out.push(`| SuiForge | ${cell(rec.suiforgeVersion)} |`);
+  if (rec.forkedAtCheckpoint !== undefined)
+    out.push(`| Forked at (actual) | ${rec.forkedAtCheckpoint} |`);
+  if (rec.configSnapshot?.whale)
+    out.push(`| Whale (config) | ${code(rec.configSnapshot.whale)} |`);
+  if (rec.configSnapshot?.port)
+    out.push(`| Port (config) | ${rec.configSnapshot.port} |`);
   out.push(`| Started at | ${cell(rec.startedAt)} |`);
   out.push(
     `| Seed addresses | ${rec.seedAddresses?.length ? rec.seedAddresses.map(code).join(', ') : '_none_'} |`,
@@ -374,7 +447,7 @@ export function generateReport(rec: RunRecord): string {
   // Exact rerun command
   out.push('## Reproduce');
   out.push('');
-  out.push('Exact rerun command (from the project root, engine pulled):');
+  out.push('Rerun command (from the project root, engine pulled, suiforge.toml matching the pinned environment above):');
   out.push('');
   out.push('```bash');
   out.push((rec.command || 'suiforge test').replace(/```/g, "'''"));
@@ -413,13 +486,27 @@ export function generateReport(rec: RunRecord): string {
   if (journal.length === 0) {
     out.push('_No journal entries recorded._');
   } else {
-    out.push('| # | At | Kind | Digest | Detail |');
-    out.push('|---|---|---|---|---|');
+    out.push('| # | Phase | Kind | Sender | Digest | Targets | Gas | Detail |');
+    out.push('|---|---|---|---|---|---|---|---|');
     journal.forEach((j, i) => {
       out.push(
-        `| ${i + 1} | ${cell(j.at)} | ${cell(j.kind)} | ` +
-          `${j.digest ? code(j.digest) : '—'} | ${cell(j.detail)} |`,
+        `| ${i + 1} | ${cell(j.phase ?? '—')} | ${cell(j.kind)} | ` +
+          `${j.sender ? code(j.sender) : '—'}${j.impersonated ? ' (impersonated)' : ''} | ` +
+          `${j.digest ? code(j.digest) : '—'} | ${cell((j.targets ?? []).join(', ') || '—')} | ` +
+          `${cell(j.gasUsed ?? '—')} | ${cell(j.detail)} |`,
       );
+      const changes = [
+        ...(j.objectInputs ?? []).map((o) => `input ${o.id}@${o.versionBefore ?? '?'}`),
+        ...(j.objectChanges ?? []).map(
+          (o) => `${o.change ?? 'change'} ${o.id} v${o.versionBefore ?? '?'}->v${o.versionAfter ?? '?'}`,
+        ),
+        ...(j.balanceChanges ?? []).map(
+          (b) => `balance ${b.address ?? '?'} ${b.coinType ?? ''} ${b.amount ?? ''}`,
+        ),
+      ];
+      if (changes.length > 0) {
+        out.push(`| | | | | | ${cell(changes.join('; '))} | | |`);
+      }
     });
   }
   out.push('');
@@ -472,7 +559,7 @@ export function generateReport(rec: RunRecord): string {
     out.push('');
     out.push('| Address | Coin type | Before | After | Delta |');
     out.push('|---|---|---|---|---|');
-    for (const b of balances) {
+    for (const b of [...balances].sort((x, y) => `${x.address}${x.coinType}`.localeCompare(`${y.address}${y.coinType}`))) {
       out.push(
         `| ${code(b.address)} | ${code(b.coinType)} | ${cell(b.before)} | ` +
           `${cell(b.after)} | ${delta(b.before, b.after)} |`,
@@ -520,7 +607,7 @@ export function generateReport(rec: RunRecord): string {
   if (privileged.length === 0 && exploitTaint.length > 0) {
     proves.push(
       'The exploit phase used no privileged cheatcodes (no impersonation, ' +
-        'deal, warp or advance) as recorded in the taint log.',
+        'deal, warp, advance, epoch or randomness) as recorded in the taint log.',
     );
   }
   for (const p of proves) out.push(`- ${p}`);

@@ -43,7 +43,7 @@ const BUILD_JSON = JSON.stringify({
     '0x0000000000000000000000000000000000000000000000000000000000000001',
     '0x0000000000000000000000000000000000000000000000000000000000000002',
   ],
-  digest: [1, 2, 3, 255],
+  digest: Array.from({length:32},(_,i)=>i+1),
 });
 
 function tempPackage(t, { publishedToml } = {}) {
@@ -81,12 +81,17 @@ test('buildPackage parses compiler JSON, passes safe flags, never client publish
   const built = await buildPackage(dir, { suiBin });
   assert.deepEqual(built.modules, ['oRzrCw==']);
   assert.equal(built.dependencies.length, 2);
-  assert.deepEqual(built.digest, [1, 2, 3, 255]);
-  assert.equal(built.digestHex, '0x010203ff');
+  assert.deepEqual(built.digest, Array.from({length:32},(_,i)=>i+1));
+  assert.equal(built.digestHex, '0x'+Array.from({length:32},(_,i)=>(i+1).toString(16).padStart(2,'0')).join(''));
   assert.equal(built.usedBuildEnv, true);
   assert.match(built.stderr, /BUILDING x/);
   const args = readFileSync(argsFile, 'utf8').trim().split('\n');
-  assert.deepEqual(args.slice(0, 2), ['move', 'build']);
+  assert.equal(args[0], 'move');
+  assert.ok(args.includes('build'));
+  // Wave 7: compiler isolated from user's sui config/keystore.
+  const cfgAt = args.indexOf('--client.config');
+  assert.ok(cfgAt > 0, 'passes --client.config');
+  assert.ok(!args[cfgAt + 1].includes('.sui'), 'config is disposable, not ~/.sui');
   assert.ok(args.includes('--dump-bytecode-as-base64'));
   assert.ok(args.includes('--no-tree-shaking'), 'compiler must not RPC (tree-shaking)');
   assert.ok(args.includes('--build-env') && args.includes('mainnet'));
@@ -438,8 +443,17 @@ test('real compiler builds examples/move-counter (skips without sui CLI)', async
 //   SUIFORGE_E2E=1 SUIFORGE_ENGINE=~/workspace/suiforge/gate0/sui-fork \
 //     node --test test/move.test.mjs
 test(
-  'e2e: publish + call move-counter on mainnet fork @354795672',
-  { skip: process.env.SUIFORGE_E2E !== '1', timeout: 600_000 },
+  'e2e: publish + call + upgrade move-counter on mainnet fork @354795672',
+  {
+    // Honest gating (Wave 7): never a false pass, never an opaque fail.
+    skip:
+      process.env.SUIFORGE_E2E !== '1'
+        ? 'set SUIFORGE_E2E=1 (and SUIFORGE_ENGINE + a sui CLI) to run'
+        : !findSuiBinary()
+          ? 'SUIFORGE_E2E=1 but no sui CLI discoverable (PATH / SUIFORGE_SUI) — Move publish e2e skipped, NOT passed'
+          : false,
+    timeout: 600_000,
+  },
   async (t) => {
     const { createFork } = await import('../dist/sdk/index.js');
     const { createTestHelpers } = await import('../dist/runner/index.js');
@@ -451,7 +465,7 @@ test(
     t.after(() => rmSync(dataDir, { recursive: true, force: true }));
     const fork = await createFork({
       checkpoint: 354795672,
-      port: 19300 + Math.floor(Math.random() * 400),
+      port: Number(process.env.SUIFORGE_E2E_PORT ?? 19300 + Math.floor(Math.random() * 400)),
       dataDir: join(dataDir, 'data'),
       seedAddresses: [ACTOR],
       seedObjects: ['0x6', '0x0000000020119106c5b3975355506a23a10162c37ffc21060b4674a15ee2bc08', '0x0000000c5a4c479d615ef1035833f6ff74146025f05c2acb11f0ea00ef4d664d', '0x000000113178144a1655a9f70c1627699092a806ea9786f17d147c824c040fd4', '0x000000160265166cc0bdeab883be21ca6e33cfe79e031f38912ddc18782201fd', '0x0000001686baad299be0b6995b4ab2601820cee180636056316953bb6926b901', '0x000000187a915bbe7e8f423351c7da6a08e65eedda06315c4c6c6ff172b41169', '0x0000001ecbda6d1b354b6ac5e8a52bc43734695f27968b88e767fdc2e86fbba7', '0x000000236e700d312bb6dde7321d1a53af7644aa113a586836bbc8a1c11c2b09', '0x000000345fc316402e1935f325a431a82ccefa75fc37a5a9ff7050d6dbcabf80', '0x000000366a2667fe6f5d47c145bbb31dbff25087970cdcdcb8297249de88c808', '0x0000003865526066a7e5b903aa93f56df3bfb51a97473b3979cbc0d3ef825a92', '0x0000004c7ad6ed4f2ae43638473fba93840b71e3c60fb2fcb7e96b8a75371e29', '0x0000004cacbdb429c139c05b6d0aa24b5c0d3b396ff620ec61bc841a91f648ef', '0x00000052101512b963fd178af5536375051b9f21abc9eb91a04ef1e1820c9652', '0x0000006a1b2bc2d048afa68bc813f583ade41367b231e082ee05ed3bca19ac20', '0x000000865a2f9b6200f39d490f69fd3284f2dfcb50e5a3f8c9aab5ec3600f488', '0x000000970470d3009cc5837ad6316db414029282198a93ae76ec77262ceaaead', '0x0000009747d10b12cec5bb3ad079916b138573595bcdb3251ae16bd1b2da644d', '0x000000a2091ed8c38cd03cc3ba2710f5dc4ee1ae682f62f5c103c112ea963ffb', '0x000000a36f1bd0ddf40c6c3fa31bc91660c7f57701a8be76f8cbd96bfd6dbdde', '0x000000b759a5410913f35416848074011d0a9894f6c8e415d7a336f34cfb8ebc', '0x000000b879736acc27b82d40d4f83d57befe6d6415698bb625dddb99c07d9f19', '0x000000b9ab049dc6a2f80e8d850888470d65084c08bfc499172af3cabbead88f', '0x000000bc744c6cfe3f27a6c9f36ed20fc136d9055167cfb13a784928d11ffcef', '0x000000c95314d0884f1590c0f901c1293028238fe92b3d5b9187bdab6a9c722a', '0x000000f5f2ce63b237ca8db75aa4e6d50b7c1a024a3749d077165b87c73bc57b', '0x000000f8853d5c14d636c8437c9b71abe31ccb6867eadeceefa938c8c2c4374c', '0x08b1511b7e46c89b8671b7acb3a7b2efc4e65e012ec1056d3b7cc2c4a89d3208', '0x159329f18666723ac63976d786481de6711bf7023842fdd1e05c02bd40b1cad7', '0x1a28fab971cab1fe47f0fefa54f2bd42f0b8370050502786a813513623562ad2', '0x2e9109f4e7e6ba814be8c55586101da21a3d6751db4767a5dda4289ab6afd013', '0x4a81ddf70ccd92ea1f6e82ea645253bd31b093b081a2046d49371fab6d035e6c', '0x52f533db84d408fc486ce27e51fa560119d345ab1049c5cd139c52b2a652e557', '0x57dc32c26283581ae2801ae7724482f1f2f1a40d57ae33c9af7a34b89c8831b9', '0x644adbee534030c5a8a2dad13d4a8ed87120679917a5e22e931a35f023441360', '0x72ec8b1a3b05584e4582b3662d8ff7c68a128d66fd35becafa8f3701982854b4', '0x7544a7601ce393b9effc7f1543dadad10d82b991cbd3c81e7a1c9b797afc60b9', '0x81201705ce6fe2096deb8b9c98e4e511fd57e21de850ab02dcb5ff8d51eb6571', '0x829839049a91800402f9c0c223055554d8fdac8f56d1fec9a645fbfa95b98245', '0xaa48eacfbf8c4fea8be85d514c99b4f6aa5a983e3282996c2521bc0593433a3a', '0xb9760434da08718cdd41eb133227fcc31f57009a5d82d2fa1418a26cdf9b6bee', '0xc8a7d67fc30d4acf60a7e7d1002c08c6756b9851c427822ae740476693606a63', '0xfa535b3b99a3c85c4fc22745a50a53e07eccdda69255aa20dce2dbbe61fccc0b'], // explicit coins: address seeding at old pin can be silently empty
@@ -464,6 +478,33 @@ test(
       await example(fork, createTestHelpers(fork));
       const kinds = fork.journal.map((e) => e.kind);
       assert.ok(kinds.includes('move-publish'), `journal: ${kinds.join(',')}`);
+      // Wave 7: live UpgradeCap e2e — publish fresh, upgrade the same
+      // (compatible) sources, handle must move to a NEW package id.
+      const { handleFromPublish, upgradePackage, inspectUpgradeCap } =
+        await import('../dist/move/index.js');
+      const actor = fork.as(ACTOR);
+      const pub = await publishPackage(fork, actor, EXAMPLE_DIR, {
+        recordPath: join(dataDir, 'Pub.fork.toml'),
+      });
+      assert.ok(pub.upgradeCapId, 'publish returned UpgradeCap');
+      assert.deepEqual(pub.warnings, []);
+      const handle = handleFromPublish(pub);
+      const up = await upgradePackage(fork, actor, EXAMPLE_DIR, handle, {
+        recordPath: join(dataDir, 'Pub.fork.toml'),
+      });
+      assert.notEqual(up.packageId, pub.packageId, 'upgrade mints new package id');
+      assert.equal(handle.latestId, up.packageId);
+      assert.equal(handle.originalId, pub.packageId);
+      assert.equal(handle.version, 2);
+      const cap = await inspectUpgradeCap(fork, pub.upgradeCapId);
+      console.log(
+        `[move-e2e] publish=${pub.packageId} cap=${pub.upgradeCapId} ` +
+          `upgrade=${up.packageId} capVersion=${cap?.version} capPackage=${cap?.packageId}`,
+      );
+      assert.ok(
+        fork.journal.map((e) => e.kind).includes('move-upgrade'),
+        'upgrade journaled',
+      );
     } finally {
       await fork.close();
     }
@@ -584,4 +625,91 @@ test('GAP 10: publish record + journal carry compiler version (not path)', async
   assert.ok(record.includes('compiler_build_env = "mainnet"'), record);
   assert.ok(!record.includes(suiBin), 'binary path not recorded');
   assert.ok(journalEntries.some((e) => /compiler sui 1\.85\.3-abc123/.test(e.detail)));
+});
+
+// ---------------------------------------------------------- Wave 7 (Track 6)
+
+test('wave7: buildPackage rejects malformed digest / dependency ids', async (t) => {
+  const dir = tempPackage(t);
+  const badDigest = mockSui(t, `printf '%s' '{"modules":["oRzrCw=="],"dependencies":["0x2"],"digest":[1,2,3]}'`);
+  await assert.rejects(buildPackage(dir, { suiBin: badDigest }), /malformed digest/);
+  const badDep = mockSui(t, `printf '%s' '{"modules":["oRzrCw=="],"dependencies":["0x0000"],"digest":[${Array(32).fill(1).join(',')}]}'`);
+  await assert.rejects(buildPackage(dir, { suiBin: badDep }), /malformed dependency/);
+});
+
+test('wave7: publish record-append failure warns, never throws post-execute', async (t) => {
+  const dir = tempPackage(t);
+  const suiBin = mockSui(t, `printf '%s' '${BUILD_JSON}'`);
+  const blocker = join(dir, 'blocker');
+  writeFileSync(blocker, 'not a directory');
+  const actor = {
+    address: ACTOR,
+    execute: async () => ({
+      digest: 'PublishDigestWave7',
+      effects: { changedObjects: [
+        { objectId: PKG_ID, inputState: 1, outputState: 3, idOperation: 2, outputOwner: { kind: 4 } },
+        { objectId: CAP_ID, inputState: 1, outputState: 2, idOperation: 2,
+          outputOwner: { kind: 1, address: ACTOR }, objectType: '0x2::package::UpgradeCap' },
+      ] },
+    }),
+  };
+  const res = await publishPackage(null, actor, dir, {
+    suiBin,
+    recordPath: join(blocker, 'Pub.fork.toml'),
+  });
+  assert.equal(res.packageId, PKG_ID, 'executed publish still returns packageId');
+  assert.equal(res.recordPath, undefined);
+  assert.equal(res.warnings.length, 1);
+  assert.match(res.warnings[0], /DID execute.*do not retry/);
+});
+
+test('wave7 safety: no src/ invocation of sui client publish/upgrade', async () => {
+  const { readdirSync, readFileSync: rf } = await import('node:fs');
+  const files = [];
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith('.ts')) files.push(p);
+    }
+  };
+  walk(join(PRODUCT_ROOT, 'src'));
+  assert.ok(files.length > 10);
+  for (const f of files) {
+    const src = rf(f, 'utf8');
+    assert.ok(
+      !/['"]client['"]\s*,\s*['"](publish|upgrade)['"]/.test(src),
+      `${f} must never invoke sui client publish/upgrade`,
+    );
+    assert.ok(
+      !/execFile\([^)]*['"]client['"]/.test(src),
+      `${f} must never execFile sui client`,
+    );
+  }
+  // The one compiler invocation site is move build with safe flags.
+  const moveSrc = rf(join(PRODUCT_ROOT, 'src/move/index.ts'), 'utf8');
+  assert.match(moveSrc, /'--client\.config'/);
+  assert.match(moveSrc, /--no-tree-shaking/);
+});
+
+test('wave7: templates compile with real compiler (skips without sui CLI)', async (t) => {
+  if (!findSuiBinary()) {
+    t.skip('no sui CLI discoverable (PATH / SUIFORGE_SUI / dev fallback) — template compile NOT verified');
+    return;
+  }
+  for (const name of ['attacker-package', 'fake-coin', 'flash-loan']) {
+    const dir = join(PRODUCT_ROOT, 'templates', name);
+    const hadLock = existsSync(join(dir, 'Move.lock'));
+    t.after(() => {
+      rmSync(join(dir, 'build'), { recursive: true, force: true });
+      if (!hadLock) rmSync(join(dir, 'Move.lock'), { force: true });
+    });
+    const before = await hashFileIfExists(join(dir, 'Published.toml'));
+    const built = await buildPackage(dir);
+    assert.ok(built.modules.length >= 1, `${name}: ${built.modules.length} module(s)`);
+    assert.equal(built.digest.length, 32, `${name} digest`);
+    assert.equal(await hashFileIfExists(join(dir, 'Published.toml')), before,
+      `${name}: Published.toml untouched`);
+    console.log(`[template] ${name} modules=${built.modules.length} compiler=${built.suiVersion}`);
+  }
 });

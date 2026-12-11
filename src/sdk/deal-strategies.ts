@@ -142,6 +142,7 @@ export interface DealTaintEntry {
   phase: DealPhase;
   detail: string;
   at: string;
+  strategy: 'whale-transfer' | 'treasurycap-mint';
 }
 
 /**
@@ -154,6 +155,7 @@ export type DealTaintLog = {
   phase: string;
   detail: string;
   at: string;
+  strategy?: 'whale-transfer' | 'treasurycap-mint';
 }[];
 
 export interface RecordStrategyOptions {
@@ -818,7 +820,7 @@ export function recordStrategy(
   if (recipient !== undefined) detail += ` -> ${recipient}`;
   if (opts.digest !== undefined) detail += ` digest=${opts.digest}`;
 
-  const entry: DealTaintEntry = { kind: 'deal', phase, detail, at };
+  const entry: DealTaintEntry = { kind: 'deal', phase, detail, at, strategy: strategy.kind };
   try {
     taint.push(entry);
   } catch {

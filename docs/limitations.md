@@ -28,8 +28,8 @@ the dependence it cannot.
 | 8 | Enumeration, balances, return values are bounded | Empty/zero can mean "not seeded", values unreadable |
 | 9 | Dynamic-field helpers are bounded | By-name works; enumeration local-writes-only |
 | 10 | `deal` is a transfer with hard caps | Funding needs a seeded whale; bounds named |
-| 11 | Oracles measured, off-chain systems untested | Stale-price aborts expected; refresh never live-run |
-| 12 | Protocol depth is partial | Fills, liquidation, flash loans, composability unproven |
+| 11 | Oracles measured, off-chain systems untested | Stale-price aborts expected; permissionless refresh live-run (Navi/Suilend), not universal |
+| 12 | Protocol depth is partial | 11 protocol proofs PASS; liquidation, flash loans, composability unproven |
 | 13 | Package linkage traps | Original vs latest ID; superseded packages abort |
 | 14 | Chain identity is mainnet's | Fork-built transactions are replay-shaped |
 | 15 | Platform and binary trust | Linux engine; ambient binaries fail closed |
@@ -65,7 +65,14 @@ values, then freeze and diverge as local execution proceeds — they do
 not track mainnet, and no rewards accrue. Validator/staking reads are
 taint-journaled (`validator-read`), but detection is not fidelity:
 anything depending on the real committee, rotation, or reward flow is
-unproven. System objects generally (`0x5`, `0x7` authenticator/JWK
+unproven. Stamp grading (0.1.1): an exploit-phase `validator-read`
+stamps **YELLOW, not RED** — canonical permissionless protocols pass
+`0x5` as an ordinary argument (Navi `withdraw_v2`, Haedal stake,
+Suilend rebalance; measured benign runs stamped RED under the old
+rule), so it is not manufactured consent. It is never GREEN: the
+fictional validator set means staking rates/rewards/amounts may
+differ, and the reason says re-pin + rerun. Randomness and epoch in
+exploit stay RED. System objects generally (`0x5`, `0x7` authenticator/JWK
 state, deny-list) are pin-frozen snapshots, not live system state.
 
 ## 3. No epoch advance exposed
@@ -125,11 +132,13 @@ The stamp judges the taint journal. Know its edges:
   transitive randomness/validator/epoch reads inside a called package
   are invisible, and a pure-address `0x8` input that is never called
   is not flagged.
-- **Ephemeral-execute wording gap (known, visible):** plain executes
-  are journal-only, so stamp text can say "no exploit-phase steps
-  recorded" after real exploit-phase executions. The color is
-  computed from taint; the sentence is wrong. All three protocol
-  proofs reproduced it.
+- **Ephemeral executes are journal-only:** journal-aware stamp
+  counting (`opts.journal`, used by CLI + report) counts them as
+  exploit steps with digests — proven across the protocol proofs.
+  The legacy taint-only `computeStamp(taint)` call cannot see them;
+  since 0.1.1 its no-steps reason says "from taint alone (pass
+  opts.journal…)" instead of claiming nothing was proven. Callers
+  who omit the journal still get YELLOW, never a false GREEN.
 - Phases are author-declared and can flip back; taint is cumulative
   and never un-recorded. Tagging attack steps as setup produces a
   better stamp and a worse report.
@@ -203,14 +212,22 @@ the transfer-is-real semantics above — wording bug, known.
 
 ## 11. Oracles measured; off-chain systems untested
 
-Measured oracle behavior (Navi): price-reading legs abort on stale
-prices (`1502 invalid_price`; 15-second validity window vs fork boot
-time), while non-price legs (deposit) execute. Helpers detect
-staleness and **build** a refresh PTB; **no live refresh has ever been
-executed** on the fork. If refresh is permissionless keeper work,
-replicating it can stamp GREEN; impersonating a feeder stamps YELLOW.
-Signed price payloads expire — a payload valid at the pin may be
-unusable by execution time.
+Measured oracle behavior: price-reading legs abort on stale prices
+while non-price legs execute — Navi withdraw abort `1502
+invalid_price` (15-second validity window) without its oracle
+prologue, Scallop borrow abort `1025` in `price::get_price` against
+pin-frozen xOracle state. Permissionless refresh **has** now been
+live-executed on the fork, twice, by replicating the mainnet keeper
+PTB: Navi `oracle_pro::update_single_price_v3` prologue made
+withdraw/borrow/repay exact @354861165, and Suilend reserve prices
+refreshed from seeded Pyth PriceInfoObjects made borrow
+oracle-clean @354861236. That is protocol-specific, not universal:
+Scallop refresh was not attempted, signed payloads expire (a payload
+valid at the pin may be unusable by execution time), and
+impersonating a feeder still stamps YELLOW/RED by phase. Helpers
+detect staleness and build refresh PTBs; whether a given protocol's
+refresh is permissionless keeper work is a per-protocol fact to
+verify, never assume.
 
 Bridges, Walrus committees, and Seal key servers are a different
 category: not measured at all, external-service fenced, no presets
@@ -218,18 +235,32 @@ claimed. Do not generalize the oracle results to them.
 
 ## 12. Protocol depth is partial
 
-Proven Dec 11, 2026 (acceptance folders): Navi deposit ×2, Cetus
-direct-pool `flash_swap` ×2, DeepBook balance-manager + limit order
-place/cancel/withdraw — all YELLOW, exact deltas. Not proven:
+Proven Dec 11, 2026 (acceptance folders, all PASS, exact deltas):
+Navi deposit ×2 and deposit/withdraw/borrow/repay @354861165
+(live-mainnet dry-run deposit exact match; frozen-oracle abort 1502
+without prologue); Cetus direct-pool `flash_swap` ×2 and position
+NFT lifecycle open/add/remove/collect/close @354861484; DeepBook
+balance-manager + limit order place/cancel/withdraw and crossing
+partial fill @354860595 (taker fee 144 quote units); Haedal
+stake/instant+delayed unstake @354859925 (rate 1.085013340, claim
+abort 6 epoch fence); Scallop deposit/withdraw sSUI @354859942
+(borrow abort 1025 stale oracle); Suilend obligation
+deposit/borrow 1 USDC/repay/withdraw oracle-clean via Pyth refresh
+@354861236; Aftermath 20/80 weighted AMM swap both ways @354860400;
+Cetus aggregator current SDK partner route @354860000. Not proven:
 
 - Price impact, depth, and fees **at size**; tick-crossing swaps;
-  add/remove liquidity. The Cetus aggregator `swap_b2a` partner route
-  **crashed the fork engine silently twice** (exit, no log); the
-  direct pool route works.
-- Order-book fills/matching, market orders, DEEP fees, bid side.
-- Lending borrow, health factor, liquidation, interest accrual under
-  warp (interest is time-coupled; warp moves Clock, not accrual
-  reality).
+  LP fee/reward accrual over time. Aggregator: the current SDK route
+  passes and a stale-package route aborts cleanly (code 10
+  `checked_package_version`, engine alive) — the earlier claim that
+  the aggregator route crashed the engine silently (exit 13) was
+  **not reproduced** on retry and is withdrawn as a current claim;
+  the historical exit remains unexplained. Multi-hop/multi-DEX
+  aggregator routes unproven.
+- Market/swap orders, DEEP-denominated fees, self-match prevention.
+- Liquidation, health-factor boundary, interest accrual under warp
+  (interest is time-coupled; warp moves Clock, not accrual reality);
+  Scallop borrow success.
 - Flash loans against a real lender: template + unit tests, zero
   real-lender fork runs; cross-protocol flash-loan composability
   likewise zero-run. Composability seed closure grows with every

@@ -133,7 +133,7 @@ test('help exits 0 and lists commands; no args / unknown exits 2', async (t) => 
 
   c = capture();
   assert.equal(await main(['--version'], c.opts(dir)), 0);
-  assert.match(c.out.join('\n'), /suiforge 0\.1\.0/);
+  assert.match(c.out.join('\n'), /suiforge 0\.1\.1/);
 });
 
 test('usage errors exit 2', async (t) => {
@@ -242,7 +242,49 @@ test('bin/suiforge shim self-executes', async (t) => {
     [join(productRoot, 'bin', 'suiforge'), '--help'],
     { cwd: dir },
   );
-  assert.match(stdout, /SuiForge 0\.1\.0/);
+  assert.match(stdout, /SuiForge 0\.1\.1/);
+});
+
+test('test with engine dying during start exits 3 loud, never silent 0', async (t) => {
+  const dir = tempDir(t);
+  mkdirSync(join(dir, 'tests'), { recursive: true });
+  writeFileSync(join(dir, 'suiforge.toml'), 'network = "mainnet"\ncheckpoint = 354861165\nport = 19098\n');
+  writeFileSync(join(dir, 'tests', 'smoke.fork.js'), 'export default async () => {};\n');
+  const fake = join(dir, 'fake-sui-fork');
+  writeFileSync(fake, '#!/bin/sh\necho dying >&2\nexit 7\n');
+  chmodSync(fake, 0o755);
+  const c = capture();
+  const code = await main(['test'], c.opts(dir, scrubEnv(dir, { SUIFORGE_ENGINE: fake })));
+  assert.equal(code, 3);
+  assert.match(c.err.join('\n'), /exited during start \(code 7/);
+});
+
+test('renamed bin symlink does not exit 0 silently (silent-0 regression)', async (t) => {
+  // Old entry guard sniffed argv[1] basename ('suiforge'/'main.js');
+  // any other name imported the module, ran nothing, exited 0.
+  const dir = tempDir(t);
+  const { symlinkSync } = await import('node:fs');
+  const renamed = join(dir, 'renamed-cli');
+  symlinkSync(join(productRoot, 'bin', 'suiforge'), renamed);
+  const { stdout } = await execFileAsync(process.execPath, [renamed, '--version'], {
+    cwd: dir,
+  });
+  assert.match(stdout, /suiforge 0\.1\.1/);
+  // And `test` with no engine reachable fails loud (exit 3), not 0.
+  mkdirSync(join(dir, 'tests'), { recursive: true });
+  writeFileSync(join(dir, 'suiforge.toml'), 'network = "mainnet"\nport = 19099\n');
+  writeFileSync(join(dir, 'tests', 'smoke.fork.js'), 'export default async () => {};\n');
+  await assert.rejects(
+    execFileAsync(process.execPath, [renamed, 'test'], {
+      cwd: dir,
+      env: { PATH: process.env.PATH, HOME: dir },
+    }),
+    (err) => {
+      assert.equal(err.code, 3);
+      assert.match(String(err.stderr), /engine binary not found/);
+      return true;
+    },
+  );
 });
 
 // ---------------------------------------------------------- Wave 3 (GAP 8/4/10)

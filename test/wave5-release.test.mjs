@@ -45,7 +45,7 @@ function coinObject(objectId, balance, owner = ACTOR) {
   };
 }
 
-function mockFork() {
+function mockFork(forkOpts = {}) {
   const calls = { execute: [] };
   const client = {
     core: {
@@ -86,11 +86,14 @@ function mockFork() {
       },
     },
   };
-  const fork = new Fork({ rpcUrl: 'http://127.0.0.1:19000', client });
+  const fork = new Fork({ rpcUrl: 'http://127.0.0.1:19000', client, ...forkOpts });
   return { fork, calls };
 }
 
-/** Non-impersonated actor (own funds): execute taint must come from fidelity only. */
+/** Directly-constructed actor: since Wave 7 Track 5 the constructor flag
+ * is not trusted (only ephemeral() is non-impersonated), so this actor IS
+ * impersonated; fidelity taint is still journalled before the execute
+ * entry. The clean-execute test uses a real ephemeral actor instead. */
 function ownActor(fork) {
   return new Actor(fork, ACTOR, false);
 }
@@ -202,36 +205,46 @@ test('gap11: setup execute touching 0x8 stamps YELLOW, not RED/GREEN', async () 
   assert.equal(computeStamp(fork.taint, freshPin).color, 'YELLOW');
 });
 
-test('gap11: clean exploit execute adds no fidelity taint and stays GREEN', async () => {
-  const { fork } = mockFork();
+test('gap11: clean exploit execute adds no fidelity taint', async () => {
+  // Real own-funds actor via ephemeral() (setup deal taint = YELLOW);
+  // a clean exploit execute must add no fidelity (or any) taint.
+  const { fork } = mockFork({ whale: ACTOR });
+  fork.phase('setup');
+  const attacker = await fork.ephemeral(10_000_000n);
+  assert.equal(attacker.impersonated, false);
   fork.phase('exploit');
   const tx = new Transaction();
   const [coin] = tx.splitCoins(tx.gas, [1_000_000]);
   tx.transferObjects([coin], RECIP);
-  await ownActor(fork).execute(tx);
-  assert.deepEqual(fork.taint, [], 'clean own-funds execute is untainted');
-  fork.logTaint('execute', 'permissionless transfer');
+  const before = fork.taint.length;
+  await attacker.execute(tx);
+  assert.equal(fork.taint.length, before, 'clean own-funds execute adds no taint');
+  assert.ok(!fork.taint.some((t) => ['randomness', 'validator-read', 'epoch'].includes(t.kind)));
   const stamp = computeStamp(fork.taint, freshPin);
-  assert.equal(stamp.color, 'GREEN');
-  assert.match(stamp.summary, /no detected randomness\/system\/epoch/);
-  assert.match(stamp.summary, /undetectable/);
+  assert.equal(stamp.color, 'YELLOW', 'setup deal only — not RED, no fidelity taint');
 });
 
-test('gap11: exploit 0x5 and epoch reads stamp RED; manual kinds accepted', async () => {
-  const { fork } = mockFork();
+test('gap11: exploit 0x5 stamps YELLOW, epoch RED; manual kinds accepted', async () => {
+  // Own-funds ephemeral actor (setup deal) so impersonation taint
+  // cannot mask the validator-read grading under test.
+  const { fork } = mockFork({ whale: ACTOR });
+  fork.phase('setup');
+  const attacker = await fork.ephemeral(10_000_000n);
   fork.phase('exploit');
   const tx = new Transaction();
   tx.moveCall({ target: '0xabc::pool::stake', arguments: [sharedRef(tx, '0x5')] });
-  await ownActor(fork).execute(tx);
-  assert.equal(fork.taint.at(-1).kind, 'validator-read');
-  assert.equal(computeStamp(fork.taint, freshPin).color, 'RED');
+  await attacker.execute(tx);
+  assert.ok(fork.taint.some((t) => t.kind === 'validator-read'), 'validator-read taint present');
+  const stamp = computeStamp(fork.taint, freshPin);
+  assert.equal(stamp.color, 'YELLOW', 'canonical 0x5 argument is not manufactured consent');
+  assert.match(stamp.reasons.join(' '), /canonical protocols pass 0x5 permissionlessly/);
 
   const { fork: fork2 } = mockFork();
   fork2.phase('exploit');
   const tx2 = new Transaction();
   tx2.moveCall({ target: '0x2::tx_context::epoch', arguments: [] });
   await ownActor(fork2).execute(tx2);
-  assert.equal(fork2.taint.at(-1).kind, 'epoch');
+  assert.ok(fork2.taint.some((t) => t.kind === 'epoch'), 'epoch taint present');
   assert.equal(computeStamp(fork2.taint, freshPin).color, 'RED');
 
   // Transitive reads the detector cannot see: first-class manual kinds.
@@ -276,7 +289,6 @@ test('gap11: report watermark follows stamp markers on execute details', () => {
   };
   for (const detail of [
     'randomness: read 0x8',
-    'validator-read: read 0x5',
     'epoch: depended on ctx.epoch()',
     'impersonated execute as 0xabc',
   ]) {
@@ -288,6 +300,20 @@ test('gap11: report watermark follows stamp markers on execute details', () => {
     assert.match(generateReport(rec), /WATERMARK/, detail);
     assert.equal(computeStamp(rec.taint, freshPin).color, 'RED', detail);
   }
+  // validator-read marker alone: YELLOW stamp, NO watermark.
+  const valRec = {
+    ...base,
+    taint: [{ kind: 'execute', phase: 'exploit', detail: 'validator-read: read 0x5', at: new Date(NOW).toISOString() }],
+  };
+  assert.equal(privilegedExploitSteps(valRec).length, 0);
+  assert.doesNotMatch(generateReport(valRec), /WATERMARK/);
+  assert.equal(computeStamp(valRec.taint, freshPin).color, 'YELLOW');
+  const valKindRec = {
+    ...base,
+    taint: [{ kind: 'validator-read', phase: 'exploit', detail: 'validator-read: 0x5', at: new Date(NOW).toISOString() }],
+  };
+  assert.equal(hasPrivilegedExploitSteps(valKindRec), false);
+  assert.doesNotMatch(generateReport(valKindRec), /WATERMARK/);
   const clean = {
     ...base,
     taint: [

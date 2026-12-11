@@ -53,9 +53,8 @@ The lie SuiForge never tells:
 - **G8 — Package publish/upgrade with real compatibility checks and
   linkage.** Publishing onto the fork runs the real publish path against
   mainnet framework linkage (`0x1`/`0x2` and your mainnet dependencies).
-  Upgrade is available as a library function (`upgradePackage`); in
-  0.1.0 it is unit-tested but has no live end-to-end run yet, and there
-  is no CLI upgrade command. Custom upgrade policies (timelock/multisig
+  Upgrade is available as a library function (`upgradePackage`),
+  live-proven on fork in Wave 7; there is no CLI upgrade command. Custom upgrade policies (timelock/multisig
   drivers) are not supported.
 - **G9 — Attacker-package publish and cross-transaction interaction with
   real protocols.** A package you publish on the fork can call, and be
@@ -148,9 +147,9 @@ better stamp and a worse report — reviewers will read the journal.
 
 | Stamp | Condition | Reading |
 |---|---|---|
-| 🟢 **GREEN** | Exploit phase is plain `execute` only — permissionless, own funded account, no cheatcodes — and the pin is fresh (≤ 24 h old by default). | Fork pass = mainnet pass **at the pinned checkpoint**, subject to the non-guarantees below. |
-| 🟡 **YELLOW** | Cheatcodes confined to setup (`impersonate` / `deal` / `warp` / `advance`, and likewise `epoch` / `randomness` / `validator-read` in setup), and/or a stale pin (> 24 h), and/or no exploit steps recorded yet. | Real path, but starting state, amounts, or timing may differ from mainnet today. Re-pin and rerun; explain how setup state is obtainable permissionlessly. |
-| 🔴 **RED** | A privileged step inside the exploit phase itself: impersonation, deal, warp, advance, epoch, randomness, or validator reads. | Payout path only. Not proven permissionless. |
+| 🟢 **GREEN** | Exploit phase is plain `execute` only — permissionless, own funded account, no cheatcodes — and the pin is recorded and fresh (≤ 24 h old by default). | Evidence at the pinned checkpoint, subject to the non-guarantees below — not a mainnet guarantee. |
+| 🟡 **YELLOW** | Cheatcodes confined to setup (`impersonate` / `deal` / `warp` / `advance`, and likewise `epoch` / `randomness` / `validator-read` in setup), and/or a stale pin (> 24 h), and/or no exploit steps recorded yet, and/or a validator/system-state read inside the exploit (`validator-read`, 0x5 SuiSystemState — canonical protocols pass 0x5 permissionlessly, but the fork validator set is fictional so staking rates/rewards/amounts may differ; re-pin + rerun). | Real path, but starting state, amounts, or timing may differ from mainnet today. Re-pin and rerun; explain how setup state is obtainable permissionlessly. |
+| 🔴 **RED** | A privileged step inside the exploit phase itself: impersonation, deal, warp, advance, epoch, or randomness. | Payout path only. Not proven permissionless. |
 
 Details that matter:
 
@@ -167,7 +166,14 @@ Details that matter:
   phase you dealt).
 - **Detail markers count.** A journal detail carrying `randomness:` or
   `validator-read:` taints its phase even if the entry kind is
-  `execute`.
+  `execute` (`randomness:` in exploit is RED; `validator-read:` in
+  exploit is YELLOW, per the 0x5 rule above).
+- **Journal-aware counting.** Exploit-phase executions in the
+  structured journal (`opts.journal`) count as exploit steps with
+  digests — ephemeral executes are journal-only and correctly absent
+  from taint. The legacy taint-only `computeStamp(taint)` call cannot
+  see them; its no-steps reason now says so and names `opts.journal`
+  instead of claiming nothing was proven. Pass the journal.
 - **Stale pin.** Pin age is measured from the checkpoint's own age when
   known, else from when it was pinned; the default budget is 24 h. An
   unparseable pin time is YELLOW, not ignored.
@@ -205,8 +211,11 @@ a GREEN drain are graded on who had to consent, not on how much moved.
 ## Worked boundaries
 
 - **Liquid staking / validator rewards:** N2 + N3. Stake/unstake
-  mechanics against real objects are fork-provable; reward accrual
-  across an epoch is not, today.
+  mechanics against real objects are fork-provable (Haedal proof
+  below); reward accrual across an epoch is not, today. Passing `0x5`
+  to stake/unstake stamps YELLOW, not RED — it is a canonical
+  permissionless argument; the amounts are pin-exact but
+  rate/reward behaviour past the pin is unproven.
 - **Oracle-dependent protocols (e.g. lending):** prices are frozen at
   the pin and go stale against validity windows (N11). Refreshing them
   in setup is YELLOW; needing a price move inside the exploit is RED
@@ -269,9 +278,9 @@ never claimed as support.
 
 | Test type | Status | Evidence / fence |
 |---|---|---|
-| Liquid staking stake leg (Haedal) | SUPPORTED | 100 WAL → 99.671446914 haWAL on fork |
-| Staking rewards / unstake-after-epoch | PARTIAL | epoch fence (unexposed upstream capability); rates start real at pin, then freeze |
-| Oracle-priced borrow (Navi) | PARTIAL | deposits executed; borrow fenced by stale oracle abort 1502; keeper-refresh helpers exist, no live refresh executed |
+| Liquid staking stake/unstake (Haedal) | SUPPORTED | stake/instant+delayed unstake exact @354859925, rate 1 haSUI = 1.085013340 SUI, claim abort 6 epoch fence (tests/acceptance/haedal); earlier 100 WAL → 99.671446914 haWAL |
+| Staking rewards / unstake-after-epoch | PARTIAL | epoch fence (unexposed upstream capability); rates start real at pin, then freeze; delayed-unstake ticket claim unproven |
+| Oracle-priced borrow | PARTIAL | Navi borrow/repay executed with mainnet oracle prologue @354861165 (abort 1502 without it); Suilend borrow oracle-clean via permissionless Pyth refresh @354861236; Scallop borrow abort 1025 stale xOracle @354859942 (no refresh attempted) |
 | Flash loan | PARTIAL | template + unit tests; zero real-lender fork runs |
 
 ## Auth / gas / sponsored
@@ -297,10 +306,14 @@ never claimed as support.
 
 | Integration | Status | Evidence / fence |
 |---|---|---|
-| Navi lending | PARTIAL | deposit proven 2026-12-11 @354854233 (tests/acceptance/navi); borrow/health/liquidation unproven, oracle-fenced |
-| Haedal haWAL stake | SUPPORTED | fork digest above |
-| Cetus CLMM swap | PARTIAL | direct-pool flash_swap x2 proven 2026-12-11 @354854510 (tests/acceptance/cetus); aggregator route crashed engine; LP/tick-crossing unproven |
-| DeepBook order book | PARTIAL | BM + limit order place/cancel/withdraw proven 2026-12-11 @354854979 (tests/acceptance/deepbook); fills/swap/DEEP/bid unproven |
+| Navi lending | PARTIAL | deposit @354854233; deposit/withdraw/borrow/repay exact @354861165 (tests/acceptance/navi-withdraw), live-mainnet dry-run deposit exact match, frozen-oracle abort 1502 without prologue; liquidation/health-boundary unproven |
+| Haedal liquid staking | SUPPORTED | stake/instant+delayed unstake @354859925 (tests/acceptance/haedal), rate 1.085013340, claim abort 6 epoch fence |
+| Cetus CLMM swap + LP | PARTIAL | flash_swap x2 @354854510 + swap/swap-back GraphQL-verified (docs/protocol-fidelity.md); position NFT lifecycle open/add/remove/collect/close @354861484 (tests/acceptance/cetus-lp); tick-crossing/fee-accrual-at-size unproven |
+| Cetus aggregator route | PARTIAL | current SDK partner route PASS x2 exact @354860000 (tests/acceptance/aggregator); stale package abort 10 `checked_package_version`, engine alive; historical silent exit-13 not reproduced; multi-hop/multi-DEX unproven |
+| DeepBook order book | PARTIAL | BM + limit order place/cancel/withdraw @354854979; crossing partial fill exact @354860595 (tests/acceptance/deepbook-fill), taker fee 144 quote units; market/swap/DEEP-fee/self-match unproven |
+| Scallop lending | PARTIAL | deposit/withdraw sSUI exact @354859942 (tests/acceptance/scallop); borrow abort 1025 stale oracle; borrow-success/liquidation unproven |
+| Suilend lending | PARTIAL | obligation deposit/borrow 1 USDC/repay/withdraw oracle-clean via Pyth refresh @354861236 (tests/acceptance/suilend); liquidation/interest-accrual unproven |
+| Aftermath weighted AMM | PARTIAL | 20/80 weighted swap both ways exact @354860400 (tests/acceptance/aftermath); LP/multi-asset/stable pools unproven |
 | Bridges / wrapped assets / Seal | MISSING | untested + external-service fenced |
 
 ## Stamp integrity

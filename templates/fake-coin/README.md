@@ -22,6 +22,8 @@ Or publish from a fork test with `publishPackage` (`suiforge/move`), as in
 Build is compiler-only (`sui move build`; `sui` CLI on PATH or
 `SUIFORGE_SUI=/path/to/sui`); the record lands in `.suiforge/Pub.fork.toml`.
 
+Compile-check without publishing (compiler only): `sui move build --path templates/fake-coin` / `sui move test --path templates/fake-coin`.
+
 **Never run `sui client publish` / `sui client upgrade` against a fork** —
 the Sui CLI believes the fork is mainnet and can overwrite your real
 `Published.toml` `[mainnet]` entry. Never point real keys at a fork;

@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { TaintJournal, TAINT_KINDS, CHEATCODE_KINDS } from '../dist/sdk/taint.js';
-import { computeStamp } from '../dist/stamp/index.js';
+import { computeStamp as computeStampRaw } from '../dist/stamp/index.js';
+const computeStamp = (taint, opts = {}) =>
+  computeStampRaw(taint, {
+    pinnedAt: Date.now() - 3_600_000,
+    forkedAtCheckpoint: 354846261,
+    ...opts,
+  });
 
 const T0 = Date.parse('2026-12-11T00:00:00.000Z');
 // Deterministic clock: each record() is one second after the previous.
@@ -121,7 +127,12 @@ test('privilegedExploit: exploit cheatcodes only; execute/snapshot/revert are cl
     j.setPhase('exploit');
     j.record('execute', 'first step');
     j.record(kind, `${kind} mid-exploit`);
-    assert.equal(j.privilegedExploit(), true, `${kind} in exploit is privileged`);
+    // validator-read (0x5) is YELLOW in exploit, not privileged.
+    assert.equal(
+      j.privilegedExploit(),
+      kind !== 'validator-read',
+      `${kind} in exploit privileged=${kind !== 'validator-read'}`,
+    );
   }
 });
 
@@ -132,6 +143,8 @@ test('detail markers: randomness:/validator-read: on execute taint their phase',
   j.setPhase('exploit');
   j.record('execute', 'plain drain mentioning randomness in prose');
   assert.equal(j.privilegedExploit(), false, 'no colon, no marker');
+  j.record('execute', 'validator-read: read 0x5');
+  assert.equal(j.privilegedExploit(), false, '0x5 read is YELLOW, not privileged');
   j.record('execute', 'randomness: read 0x8');
   assert.equal(j.privilegedExploit(), true);
 });

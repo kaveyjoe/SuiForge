@@ -20,7 +20,7 @@ and in the footer of every exported report. SuiForge is an
 execution-and-state fork, not a network fork. "Exact" only ever appears
 with its object — every document below is written against that line.
 
-> **Status:** SuiForge 0.1.0 is published on npm as `suiforge`
+> **Status:** SuiForge 0.1.1 is the current release line, published on npm as `suiforge`
 > (`npm install -D suiforge`). The pulled engine binary is
 > Linux (x86-64 or arm64, both digest-pinned) — on macOS, run the fork
 > in a Linux VM/CI or set `SUIFORGE_ENGINE` to a native `sui-fork`
@@ -67,9 +67,12 @@ Every `suiforge test` / `run` computes a mainnet-equivalence stamp from
 the cheatcode taint journal: 🟢 **GREEN** — exploit phase
 permissionless, no cheatcodes, no detected randomness/system/epoch
 dependence, fresh pin (evidence at the pinned checkpoint, not a mainnet
-guarantee); 🟡 **YELLOW** — cheatcodes in setup only, or a stale/unknown
-pin; 🔴 **RED** — impersonation, epoch, randomness, or validator reads
-inside the exploit, or anything unclassifiable (fail-closed). Full
+guarantee); 🟡 **YELLOW** — cheatcodes in setup only, a stale/unknown pin, or
+a validator/system-state (0x5) read inside the exploit (canonical
+protocols pass 0x5 permissionlessly; fictional validator set may skew
+rates/rewards/amounts); 🔴 **RED** — impersonation, deal, warp,
+advance, epoch, or randomness inside the exploit, or anything
+unclassifiable (fail-closed). Full
 rules: [cheatcodes.md](cheatcodes.md) and [fidelity.md](fidelity.md).
 
 ## Examples and templates

@@ -1,0 +1,52 @@
+fork status: {"epoch":1338,"checkpoint":354861165,"timestampMs":1797010700878,"forkedAtCheckpoint":354861165,"rpcUrl":"http://127.0.0.1:19161"}
+verify storage: {"objectId":"0xbb4e2f4b6205c2e2a2db47aeb4f830796ec7c005f88537ee775986639bc442fe","checkpoint":354861165,"forkVersion":"1140241546","forkDigest":"2oFgZ8RKCn2XmJsbRwqvdpkrQjhXuJAQHLmt6itZchJB","mainnetVersion":"1140241546","mainnetDigest":"2oFgZ8RKCn2XmJsbRwqvdpkrQjhXuJAQHLmt6itZchJB","matches":true}
+verify pool: {"objectId":"0x96df0fce3c471489f4debaaa762cf960b3d97820bd1f3f025ff8190730e958c5","checkpoint":354861165,"forkVersion":"1140241219","forkDigest":"DABVUhCjGceq8pa57qXnWQ3L1nDmTwFUeTzzCYqEcXBL","mainnetVersion":"1140241219","mainnetDigest":"DABVUhCjGceq8pa57qXnWQ3L1nDmTwFUeTzzCYqEcXBL","matches":true}
+verify oracle: {"objectId":"0x1568865ed9a0b5ec414220e8f79b3d04c77acc82358f6e5ae4635687392ffbef","checkpoint":354861165,"forkVersion":"1140241546","forkDigest":"Fc6A7BGyuXN9xTzekjQ3YJaLQWHDjDZgm8twUndo5wfM","mainnetVersion":"1140241546","mainnetDigest":"Fc6A7BGyuXN9xTzekjQ3YJaLQWHDjDZgm8twUndo5wfM","matches":true}
+pool fetchObjects: {"objects":"Map(1)","missing":[]}
+user 0xb2c0f73a9edfb23b064b2cfd08b979bca50ab7daabc14702e9f18f58ab5c32f9 funded balance MIST 5010000000
+deposit 2.0 SUI: digest=7mVudq5qzDzg9KVLPKFqff5nyFHdLapw2tNpMqx5WFNB status={"success":true}
+deposit 2.0 SUI: balanceChange(user)=-2011395760 MIST, balance 5010000000 -> 2998604240 (delta -2011395760), implied gas+fees=11395760 MIST
+deposit 2.0 SUI: events=["0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::PoolDeposit","0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::StateUpdated","0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::DepositEvent"]
+deposit 2.0 SUI: balanceChanges=[{"address":"0xb2c0f73a9edfb23b064b2cfd08b979bca50ab7daabc14702e9f18f58ab5c32f9","coinType":"0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI","amount":"-2011395760"}]
+withdraw_v2 0.5 SUI: digest=FHomPfSPKtu5hJw6bMMXuR9JdtWacmGHXmJL24FQVWY3 status={"success":true}
+withdraw_v2 0.5 SUI: balanceChange(user)=498868642 MIST, balance 2998604240 -> 3497472882 (delta 498868642), implied gas+fees=1131358 MIST
+withdraw_v2 0.5 SUI: events=["0xc2d49bf5e75d2258ee5563efa527feb6155de7ac6f6bf025a23ee88cd12d5a83::oracle::PriceUpdated","0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::StateUpdated","0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::PoolWithdraw","0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::WithdrawEvent"]
+withdraw_v2 0.5 SUI: balanceChanges=[{"address":"0xb2c0f73a9edfb23b064b2cfd08b979bca50ab7daabc14702e9f18f58ab5c32f9","coinType":"0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI","amount":"498868642"}]
+borrow_v2 0.1 SUI probe: digest=2wKPVAiucAS41WBkC9uqtufNoePqfxrN69wfFfRMYrUx status={"success":true}
+borrow_v2 0.1 SUI probe: balanceChange(user)=97020089 MIST, balance 3497472882 -> 3594492971 (delta 97020089), implied gas+fees=2979911 MIST
+borrow_v2 0.1 SUI probe: events=["0xc2d49bf5e75d2258ee5563efa527feb6155de7ac6f6bf025a23ee88cd12d5a83::oracle::PriceUpdated","0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::StateUpdated","0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::PoolWithdraw","0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::BorrowEvent"]
+borrow_v2 0.1 SUI probe: balanceChanges=[{"address":"0xb2c0f73a9edfb23b064b2cfd08b979bca50ab7daabc14702e9f18f58ab5c32f9","coinType":"0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI","amount":"97020089"}]
+repay 0.1 SUI: digest=F7AHRKtLHG3RLgLYWfnwhFjTddye7tkE72D7b55SXeQn status={"success":true}
+repay 0.1 SUI: balanceChange(user)=-101122150 MIST, balance 3594492971 -> 3493370821 (delta -101122150), implied gas+fees=1122150 MIST
+repay 0.1 SUI: events=["0xc2d49bf5e75d2258ee5563efa527feb6155de7ac6f6bf025a23ee88cd12d5a83::oracle::PriceUpdated","0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::PoolDeposit","0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::StateUpdated","0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::RepayEvent","0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::PoolWithdraw"]
+repay 0.1 SUI: balanceChanges=[{"address":"0xb2c0f73a9edfb23b064b2cfd08b979bca50ab7daabc14702e9f18f58ab5c32f9","coinType":"0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI","amount":"-101122150"}]
+withdraw_v2 final 1400000000 MIST: digest=8ehWKKTAAjawetRFGCWA1Vvex631NondzZHBihWXyMDP status={"success":true}
+withdraw_v2 final 1400000000 MIST: balanceChange(user)=1398868305 MIST, balance 3493370821 -> 4892239126 (delta 1398868305), implied gas+fees=1131695 MIST
+withdraw_v2 final 1400000000 MIST: events=["0xc2d49bf5e75d2258ee5563efa527feb6155de7ac6f6bf025a23ee88cd12d5a83::oracle::PriceUpdated","0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::StateUpdated","0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::PoolWithdraw","0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::WithdrawEvent"]
+withdraw_v2 final 1400000000 MIST: balanceChanges=[{"address":"0xb2c0f73a9edfb23b064b2cfd08b979bca50ab7daabc14702e9f18f58ab5c32f9","coinType":"0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI","amount":"1398868305"}]
+final balance 4892239126 MIST; expected from balanceChanges sum 4892239126 MIST
+principal summary: funded=5010000000 deposit=2000000000 withdraw1=500000000 borrowOk=true repaid=true finalWithdraw=1400000000
+[PASS] navi-withdraw (gas: 19937073, 43379ms)
+1 passed, 0 failed
+🔴 RED — payout path only — privileged exploit steps, not proven permissionless
+  - exploit-phase validator-read — validator state was read inside the exploit — the fork validator set is fictional (DECISION §3 N2) (validator-read: execute touches input object 0x5 (SuiSystemState)) (×3)
+  - setup-phase deal — setup deal was a real whale-funded transfer (funds real, sender consent manufactured by impersonation) — amounts may differ from what an attacker can obtain (deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0xb2c0f73a9edfb23b064b2cfd08...) (×2)
+run record: /home/hatch/workspace/suiforge-proof-navi-withdraw/.suiforge/runs/run-20261211T173836-1v10.json
+report:     /home/hatch/workspace/suiforge-proof-navi-withdraw/.suiforge/runs/run-20261211T173836-1v10.md
+
+--- live mainnet dry-run comparison (deposit leg, gRPC simulateTransaction) ---
+Same entry_deposit<SUI> 2.0 SUI, sender = whale 0x3da9008b...c0494,
+simulated against live mainnet at ~checkpoint 354861657
+(2026-12-11T17:40:17Z, pin was 354861165 — checkpoint had not aged out;
+simulation is against current mainnet state, not the pin).
+effects status {"success":true}
+gasUsed {"computationCost":"182000","storageCost":"656754000","storageRebate":"645540240","nonRefundableStorageFee":"64560"}
+  net gas = 182000 + 656754000 - 645540240 = 11395760 MIST
+balanceChanges [{"address":"0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494","coinType":"0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI","amount":"-2011395760"}]
+events ["...::event::PoolDeposit","...::event::StateUpdated","...::event::DepositEvent"]
+Fork deposit (pin 354861165): balanceChange -2011395760 MIST, implied
+gas+fees 11395760 MIST, same 3 events. EXACT MATCH on all three.
+Script: navi-deposit-dryrun.mjs (manual shared-object/gas resolution;
+@mysten/sui gRPC/GraphQL clients do not support tx resolution, and
+client.core.dryRunTransaction throws in parseTransaction — raw
+transactionExecutionService.simulateTransaction used instead).

@@ -365,7 +365,7 @@ for.
 
 ## Is SuiForge on npm? How do I install it?
 
-**Yes.** SuiForge 0.1.0 is on npm as
+**Yes.** SuiForge is on npm as
 [`suiforge`](https://www.npmjs.com/package/suiforge):
 `npm install -D suiforge`, then `npx suiforge …`.
 
@@ -379,7 +379,7 @@ node bin/suiforge init --checkpoint 354795672
 node bin/suiforge start
 ```
 
-A packed tarball (`suiforge-0.1.0.tgz`, produced by `npm pack`) also
+A packed tarball (`suiforge-0.1.1.tgz`, produced by `npm pack`) also
 installs cleanly into a fresh directory — that path was executed and
 verified — after which the same commands are `npx suiforge …`. When/if
 the package is published, the intended shape is a single npm package
@@ -405,7 +405,7 @@ mysteriously.
 Options today: run SuiForge on a Linux machine, in a Linux VM, or in CI;
 or supply a native `sui-fork` build for your platform via
 `SUIFORGE_ENGINE=/path/to/sui-fork`. There is no native macOS engine
-binary in 0.1.0, and this document will not pretend otherwise.
+binary, and this document will not pretend otherwise.
 
 ## Can I advance the epoch?
 
@@ -431,7 +431,7 @@ against real state. Funding an address means moving coins that exist or
 minting through a real `TreasuryCap<T>`; pretending otherwise would
 manufacture balances a report cannot stand behind.
 
-What 0.1.0 actually does:
+What SuiForge actually does:
 
 - `fork.deal(addr, amountMist)` transfers **SUI** by impersonating a
   seeded whale (or `{ from }`) and split+transferring from its SUI
@@ -478,10 +478,9 @@ from `suiforge/move`):
 Upgrade: `upgradePackage` (library, `suiforge/move`) implements the
 canonical authorize → upgrade → commit PTB with original/latest ID
 discipline (calls target `latestId`; type identity stays at
-`originalId`). In 0.1.0 it is unit-tested with **no live end-to-end run
-yet**, there is no CLI upgrade command, and custom upgrade policies
-(timelock/multisig drivers) are not supported. Plan PoCs accordingly:
-publish is proven, upgrade is implemented-but-unproven-live.
+`originalId`). Publish and upgrade are live-proven on fork (Wave 7);
+there is no CLI upgrade command, and custom upgrade policies
+(timelock/multisig drivers) are not supported.
 
 You need a `sui` CLI for compilation (on `PATH` or `SUIFORGE_SUI`), and
 the publisher actor needs enough SUI — publish computation measured

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo.png" alt="SuiForge — anvil and droplet logo" width="340" />
+<img src="https://raw.githubusercontent.com/kaveyjoe/SuiForge/main/assets/logo.png" alt="SuiForge — anvil and droplet logo" width="340" />
 
 # SuiForge
 
@@ -105,7 +105,7 @@ what SuiForge is for.
 | Capability | Detail |
 |---|---|
 | **Checkpoint-pinned fork** | Mainnet state lazy-fetched byte-identically (object ID, version, digest, owner, contents) at a pinned checkpoint — never "latest" |
-| **Persistent writes** | Every transaction executes in Mysten's Move VM and is sealed in a local checkpoint; multi-transaction sequences behave as they would on chain |
+| **Persistent writes** | Every transaction executes in Mysten's Move VM and is sealed in a local checkpoint; multi-transaction sequences carry state across local checkpoints |
 | **Impersonation** | Act as any address — multisig, zkLogin, and UpgradeCap holders included. Signature verification is skipped; Move input checks, ownership, and capability semantics are not |
 | **Funding cheatcodes** | `deal` (SUI) and `dealCoin` (any coin type): whale-funded transfer first, verified TreasuryCap mint as fallback — never a fake balance |
 | **Time control** | Clock warp (`warp`) and checkpoint advance, journalled like every cheatcode |
@@ -302,8 +302,8 @@ always watermarks the report.
 | Stamp | Meaning | What to do |
 |---|---|---|
 | 🟢 **GREEN** | Exploit permissionless; no cheatcodes in the exploit phase; no detected randomness/system/epoch dependence (execute auto-journals `0x8` / `0x5` / epoch touches); fresh pin | Fileable evidence at the pinned checkpoint — not a mainnet guarantee. Transitive reads inside a called package are undetectable from the PTB |
-| 🟡 **YELLOW** | Cheatcodes confined to setup, and/or a stale or unknown-age pin, and/or no exploit steps recorded yet | Real path, but starting state, amounts, or timing may differ from mainnet today. Re-pin, rerun, and explain how setup state is obtainable permissionlessly |
-| 🔴 **RED** | Impersonation, epoch, randomness, or validator reads inside the exploit phase — or anything unclassifiable | The run depended on manufactured consent or fork artifacts. Rework it until the exploit phase is permissionless |
+| 🟡 **YELLOW** | Cheatcodes confined to setup, and/or a stale or unknown-age pin, and/or no exploit steps recorded yet, and/or a validator/system-state read inside the exploit (`validator-read`, 0x5 SuiSystemState — canonical protocols pass 0x5 permissionlessly, but the fork validator set is fictional so staking rates/rewards/amounts may differ; re-pin + rerun) | Real path, but starting state, amounts, or timing may differ from mainnet today. Re-pin, rerun, and explain how setup state is obtainable permissionlessly |
+| 🔴 **RED** | Impersonation, deal, warp, advance, epoch, or randomness inside the exploit phase — or anything unclassifiable | The run depended on manufactured consent or fork artifacts. Rework it until the exploit phase is permissionless |
 
 A stamp must never claim more than the journal proves. Rules exactly
 as computed: [docs/cheatcodes.md](docs/cheatcodes.md) and

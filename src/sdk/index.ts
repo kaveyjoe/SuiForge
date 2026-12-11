@@ -97,6 +97,22 @@ export interface TaintEntry {
   phase: Phase;
   detail: string;
   at: string;
+  strategy?: 'whale-transfer' | 'treasurycap-mint';
+}
+
+export interface JournalObjectRef {
+  id: string;
+  versionBefore?: string;
+  digestBefore?: string;
+  versionAfter?: string;
+  digestAfter?: string;
+  change?: string;
+}
+
+export interface JournalBalanceChange {
+  address?: string;
+  coinType?: string;
+  amount?: string;
 }
 
 export interface JournalEntry {
@@ -105,6 +121,18 @@ export interface JournalEntry {
   detail: string;
   at: string;
   gasUsed?: string;
+  /** Wave 7 structured provenance (cheatcodes stay in taint, executions here). */
+  phase?: Phase;
+  sender?: string;
+  impersonated?: boolean;
+  status?: 'success' | 'abort' | 'error';
+  targets?: string[];
+  objectInputs?: JournalObjectRef[];
+  objectChanges?: JournalObjectRef[];
+  balanceChanges?: JournalBalanceChange[];
+  checkpointBefore?: number;
+  checkpointAfter?: number;
+  strategy?: 'whale-transfer' | 'treasurycap-mint';
 }
 
 export interface GasCoin {
@@ -181,7 +209,11 @@ export interface ExecuteOptions {
   mutableObjects?: boolean;
   /** Internal: pre-selected gas coins (deal() already enumerated them). */
   _gasCoins?: GasCoin[];
-  /** Internal: suppress the execute taint entry (deal() logs its own). */
+  /**
+   * Internal: suppress the execute taint entry (deal() logs its own).
+   * Honored only for SDK-internal callers; passing it from user code
+   * does not silence impersonation taint.
+   */
   _taintExecute?: boolean;
 }
 
@@ -525,7 +557,9 @@ export async function selectCoinObjects(
   }
   const coins: GasCoin[] = [];
   const seen = new Set<string>();
+  const seenCursors = new Set<string>();
   let cursor: string | null = null;
+  let truncated = false;
   for (let page = 0; page < 20; page++) {
     const res: any = await core.getOwnedObjects({
       address: owner,
@@ -549,6 +583,23 @@ export async function selectCoinObjects(
     }
     cursor = res?.cursor ?? null;
     if (!res?.hasNextPage || !cursor) break;
+    if (seenCursors.has(cursor)) {
+      throw new Error(
+        `SuiForge: owned-object pagination cursor loop for ${owner}; ` +
+          'refusing to return a possibly double-counted coin list',
+      );
+    }
+    seenCursors.add(cursor);
+    if (page === 19) truncated = true;
+  }
+  if (truncated) {
+    // Wave 7 Track 3: never silently return a partial coin list — deal/
+    // gas totals computed from it would be wrong for >1000-object owners.
+    throw new Error(
+      `SuiForge: ${owner} owns more than 1000 objects; coin enumeration ` +
+        'truncated at the 20-page cap and totals would be wrong. Seed ' +
+        'specific coin objects via seed_objects or use a less fragmented whale.',
+    );
   }
   coins.sort((a, b) =>
     a.balance === b.balance
@@ -596,16 +647,36 @@ export async function fetchBalance(
   }
   let total = 0n;
   let cursor: string | null = null;
+  const seenCursors = new Set<string>();
+  const seenTypes = new Set<string>();
   for (let page = 0; page < 20; page++) {
     const res: any = await getAllBalances({ address: owner, limit: 50, cursor });
     const balances: any[] = Array.isArray(res?.balances) ? res.balances : [];
     for (const entry of balances) {
-      if (normalizeCoinType(String(entry?.coinType ?? '')) === wanted) {
+      const type = normalizeCoinType(String(entry?.coinType ?? ''));
+      if (type === wanted) {
+        if (seenTypes.has(type)) {
+          throw new Error(
+            `SuiForge: duplicate balance entry for ${type} (${owner}); ` +
+              'refusing to double-count',
+          );
+        }
+        seenTypes.add(type);
         total += BigInt(entry.balance);
       }
     }
     cursor = res?.cursor ?? null;
     if (!res?.hasNextPage || !cursor) break;
+    if (seenCursors.has(cursor)) {
+      throw new Error(`SuiForge: balance pagination cursor loop for ${owner}`);
+    }
+    seenCursors.add(cursor);
+    if (page === 19) {
+      throw new Error(
+        `SuiForge: balance enumeration for ${owner} truncated at 20 pages; ` +
+          'refusing to return a partial balance',
+      );
+    }
   }
   return total;
 }
@@ -640,6 +711,60 @@ function toMistOrZero(amount: bigint | number): bigint {
   throw new Error(
     `SuiForge: expected balance must be a bigint or safe-integer, got ${JSON.stringify(amount)}`,
   );
+}
+
+/**
+ * Independent state verification (Wave 7 Track 3): compare an object's
+ * version/digest on the fork against Sui GraphQL object(atCheckpoint: pin).
+ * Checkpoint/epoch/timestamp agreement alone is not object-level proof.
+ */
+export async function verifyObjectAtCheckpoint(
+  fork: Fork,
+  objectId: string,
+  checkpoint: number,
+  opts?: { graphqlUrl?: string; fetchFn?: typeof fetch },
+): Promise<{
+  objectId: string;
+  checkpoint: number;
+  forkVersion: string;
+  forkDigest: string;
+  mainnetVersion: string;
+  mainnetDigest: string;
+  matches: boolean;
+}> {
+  const id = normalizeObjectId(objectId);
+  const { objects, missing } = await fetchObjects(fork, [id]);
+  if (missing.length > 0) {
+    throw new Error(`SuiForge verify: ${id} not found on fork (seed it first)`);
+  }
+  const obj = objects.get(id) as FetchedObject;
+  const fetchFn = opts?.fetchFn ?? fetch;
+  const res = await fetchFn(opts?.graphqlUrl ?? 'https://graphql.mainnet.sui.io/graphql', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      query: `query { object(address: "${id}", atCheckpoint: ${checkpoint}) { version digest } }`,
+    }),
+  });
+  const body: any = await res.json();
+  const mainnet = body?.data?.object;
+  if (!mainnet) {
+    throw new Error(
+      `SuiForge verify: GraphQL has no object ${id} at checkpoint ${checkpoint}: ` +
+        JSON.stringify(body?.errors ?? body).slice(0, 300),
+    );
+  }
+  const forkVersion = String(obj.version);
+  const mainnetVersion = String(mainnet.version);
+  return {
+    objectId: id,
+    checkpoint,
+    forkVersion,
+    forkDigest: obj.digest,
+    mainnetVersion,
+    mainnetDigest: String(mainnet.digest),
+    matches: forkVersion === mainnetVersion && obj.digest === mainnet.digest,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -920,8 +1045,10 @@ export function resolveUnresolvedObjects(
 // SuiSystemState object 0x5 / validator state (fictional validator
 // set, N2), the AuthenticatorState 0x7 (JWKs rotate per epoch, N3),
 // framework calls into 0x2::random, 0x3::sui_system / validator
-// modules, and 0x2::tx_context epoch reads. In the exploit phase any
-// of these stamps RED; in setup, YELLOW. Without this, a
+// modules, and 0x2::tx_context epoch reads. In the exploit phase
+// randomness/epoch stamp RED and validator-read (0x5, a canonical
+// permissionless argument) stamps YELLOW; in setup, all YELLOW.
+// Without this, a
 // permissionless-looking exploit consuming frozen randomness stamped
 // silent GREEN.
 //
@@ -1035,19 +1162,121 @@ export function detectFidelitySignals(data: any): FidelitySignal[] {
 }
 
 // ---------------------------------------------------------------------------
+// Execution provenance extraction (Wave 7): structured journal fields so
+// stamp/report never have to parse prose to know what executed.
+// ---------------------------------------------------------------------------
+
+export function provenanceFromTxData(data: any): {
+  targets: string[];
+  objectInputs: JournalObjectRef[];
+} {
+  const targets: string[] = [];
+  const commands: any[] = Array.isArray(data?.commands) ? data.commands : [];
+  for (const command of commands) {
+    const mc = command?.$kind === 'MoveCall' ? command.MoveCall : null;
+    if (!mc) continue;
+    const pkg = typeof mc.package === 'string' ? mc.package : '?';
+    targets.push(`${pkg}::${mc.module ?? '?'}::${mc.function ?? '?'}`);
+  }
+  const objectInputs: JournalObjectRef[] = [];
+  const inputs: any[] = Array.isArray(data?.inputs) ? data.inputs : [];
+  for (const input of inputs) {
+    const o = input?.Object;
+    const ref =
+      o?.ImmOrOwnedObject ?? o?.SharedObject ?? o?.Receiving ?? input?.UnresolvedObject;
+    if (!ref || typeof ref.objectId !== 'string') continue;
+    const entry: JournalObjectRef = { id: ref.objectId };
+    const v = ref.version ?? ref.initialSharedVersion;
+    if (v !== undefined && v !== null) entry.versionBefore = String(v);
+    if (typeof ref.digest === 'string') entry.digestBefore = ref.digest;
+    objectInputs.push(entry);
+  }
+  return { targets, objectInputs };
+}
+
+export function provenanceFromResult(result: any): {
+  objectChanges: JournalObjectRef[];
+  balanceChanges: JournalBalanceChange[];
+  checkpointAfter?: number;
+} {
+  const objectChanges: JournalObjectRef[] = [];
+  const rawChanges: any[] =
+    result?.objectChanges ?? result?.effects?.objectChanges ?? result?.effects?.changedObjects ?? [];
+  if (Array.isArray(rawChanges)) {
+    for (const c of rawChanges) {
+      const id = c?.objectId ?? c?.id ?? c?.object_id;
+      if (typeof id !== 'string') continue;
+      const entry: JournalObjectRef = { id };
+      const before = c?.versionBefore ?? c?.inputVersion ?? c?.previousVersion;
+      const after = c?.versionAfter ?? c?.outputVersion ?? c?.version;
+      if (before !== undefined && before !== null) entry.versionBefore = String(before);
+      if (after !== undefined && after !== null) entry.versionAfter = String(after);
+      if (typeof c?.digestBefore === 'string') entry.digestBefore = c.digestBefore;
+      const dAfter = c?.digestAfter ?? c?.digest;
+      if (typeof dAfter === 'string') entry.digestAfter = dAfter;
+      const change = c?.change ?? c?.type ?? c?.kind;
+      if (typeof change === 'string') entry.change = change;
+      objectChanges.push(entry);
+    }
+  }
+  const balanceChanges: JournalBalanceChange[] = [];
+  const rawBalances: any[] = result?.balanceChanges ?? result?.balance_changes ?? [];
+  if (Array.isArray(rawBalances)) {
+    for (const b of rawBalances) {
+      const entry: JournalBalanceChange = {};
+      const addr = b?.address ?? b?.owner?.AddressOwner ?? b?.owner;
+      if (typeof addr === 'string') entry.address = addr;
+      const ct = b?.coinType ?? b?.coin_type;
+      if (typeof ct === 'string') entry.coinType = ct;
+      if (b?.amount !== undefined && b?.amount !== null) entry.amount = String(b.amount);
+      if (Object.keys(entry).length > 0) balanceChanges.push(entry);
+    }
+  }
+  const cp = result?.checkpoint ?? result?.effects?.checkpoint;
+  const checkpointAfter =
+    typeof cp === 'number' && Number.isSafeInteger(cp)
+      ? cp
+      : typeof cp === 'string' && /^\d+$/.test(cp)
+        ? Number(cp)
+        : undefined;
+  return { objectChanges, balanceChanges, checkpointAfter };
+}
+
+// ---------------------------------------------------------------------------
 // Actor
 // ---------------------------------------------------------------------------
 
+/**
+ * Module-private capability token: only SDK-internal call sites can
+ * create a genuinely non-impersonated actor (fork.ephemeral) or suppress
+ * the impersonated-execute taint entry (deal paths, which log their own
+ * 'deal' entry). Without it, `new Actor(fork, whale, false)` would be a
+ * forged own-funds actor executing as any mainnet address with zero
+ * taint, and `{ _taintExecute: false }` would silence exploit-phase
+ * impersonation (Wave 7 Track 5 laundering audit L1/L2).
+ */
+const INTERNAL = Symbol('suiforge.internal');
+
 export class Actor {
   readonly address: string;
-  /** True when created via fork.as() (impersonating an existing address). */
+  /**
+   * True unless created by fork.ephemeral() (fresh address, deal-funded).
+   * The constructor's `impersonated` argument is not trusted: passing
+   * false directly still yields an impersonated actor, because only
+   * ephemeral() can prove the address is fresh and self-funded.
+   */
   readonly impersonated: boolean;
   private readonly fork: Fork;
 
-  constructor(fork: Fork, address: string, impersonated: boolean) {
+  constructor(
+    fork: Fork,
+    address: string,
+    impersonated: boolean,
+    internalToken?: symbol,
+  ) {
     this.fork = fork;
     this.address = normalizeAddress(address);
-    this.impersonated = impersonated;
+    this.impersonated = !(impersonated === false && internalToken === INTERNAL);
   }
 
   /**
@@ -1072,7 +1301,7 @@ export class Actor {
    * balanceChanges, events, checkpoint}. Throws TransactionAbortError
    * (result attached) when Move aborts; RPC/validation errors propagate.
    */
-  async execute(tx: any, opts?: ExecuteOptions): Promise<any> {
+  async execute(tx: any, opts?: ExecuteOptions, internalToken?: symbol): Promise<any> {
     const fork = this.fork;
     let bytes: Uint8Array;
     let bytesSender: string | undefined;
@@ -1167,6 +1396,14 @@ export class Actor {
       fork.logJournal(
         'execute-error',
         `sender=${this.address} error=${err instanceof Error ? err.message : String(err)}`,
+        undefined,
+        undefined,
+        {
+          sender: this.address,
+          impersonated: this.impersonated,
+          status: 'error',
+          ...provenanceFromTxData(txData),
+        },
       );
       throw err;
     }
@@ -1181,8 +1418,15 @@ export class Actor {
       result?.digest,
       (() => { const g = result?.effects?.gasUsed; if (!g) return undefined;
         try { return (BigInt(g.computationCost ?? 0) + BigInt(g.storageCost ?? 0) - BigInt(g.storageRebate ?? 0)).toString(); } catch { return undefined; } })(),
+      {
+        sender: this.address,
+        impersonated: this.impersonated,
+        status: abort ? 'abort' : 'success',
+        ...provenanceFromTxData(txData),
+        ...provenanceFromResult(result),
+      },
     );
-    if (this.impersonated && opts?._taintExecute !== false) {
+    if (this.impersonated && !(opts?._taintExecute === false && internalToken === INTERNAL)) {
       fork.logTaint(
         'execute',
         `impersonated execute as ${this.address}` +
@@ -1199,6 +1443,21 @@ export class Actor {
       data = typeof tx.getData === 'function' ? tx.getData() : null;
     } catch {
       data = null;
+    }
+    // Preset gas owner != actor is sponsored execution: someone else's
+    // consent/funds pay for this tx. The raw-bytes path taints this;
+    // the Transaction path must too (laundering audit L3), before build
+    // so a later failure cannot launder it.
+    const presetGasOwner = data?.gasData?.owner;
+    if (typeof presetGasOwner === 'string' && presetGasOwner !== '') {
+      let ownerNorm: string | undefined;
+      try { ownerNorm = normalizeAddress(presetGasOwner); } catch { ownerNorm = undefined; }
+      if (ownerNorm !== this.address) {
+        this.fork.logTaint(
+          'execute',
+          `impersonated execute gas-owner ${presetGasOwner} (sponsored tx, actor ${this.address})`,
+        );
+      }
     }
     tx.setSender(this.address);
 
@@ -1389,15 +1648,38 @@ export class Fork {
     return this.engine?.resolvedBinary ?? this.lastResolved;
   }
 
-  logJournal(kind: string, detail: string, digest?: string, gasUsed?: string): void {
-    const entry: JournalEntry = { kind, detail, at: nowIso() };
+  logJournal(
+    kind: string,
+    detail: string,
+    digest?: string,
+    gasUsed?: string,
+    extra?: Partial<JournalEntry>,
+  ): void {
+    const entry: JournalEntry = {
+      kind,
+      detail,
+      at: nowIso(),
+      phase: this.currentPhase,
+      ...extra,
+    };
     if (digest) entry.digest = digest;
     if (gasUsed) entry.gasUsed = gasUsed;
     this.journal.push(entry);
   }
 
-  logTaint(kind: TaintEntry['kind'], detail: string): void {
-    this.taint.push({ kind, phase: this.currentPhase, detail, at: nowIso() });
+  logTaint(
+    kind: TaintEntry['kind'],
+    detail: string,
+    opts?: { strategy?: TaintEntry['strategy'] },
+  ): void {
+    const entry: TaintEntry = {
+      kind,
+      phase: this.currentPhase,
+      detail,
+      at: nowIso(),
+    };
+    if (opts?.strategy) entry.strategy = opts.strategy;
+    this.taint.push(entry);
   }
 
   /** Set the phase subsequent taint entries are recorded under. */
@@ -1440,7 +1722,7 @@ export class Fork {
     const address = `0x${randomBytes(32).toString('hex')}`;
     await this.deal(address, amountMist, { from: this.whale });
     this.logJournal('ephemeral', `ephemeral ${address} funded from whale ${this.whale}`);
-    return new Actor(this, address, false);
+    return new Actor(this, address, false, INTERNAL);
   }
 
   /**
@@ -1486,19 +1768,35 @@ export class Fork {
     const [coin] = tx.splitCoins(tx.gas, [amount]);
     tx.transferObjects([coin], recipient);
     const source = new Actor(this, from, true);
-    const result = await source.execute(tx, {
-      // Split amount + gas headroom in coin objects (splitCoins cannot
-      // spend address balance; gas itself can be topped up from it).
-      minGasCoinTotal: amount + 2_000_000n,
-      _gasCoins: coins,
-      _taintExecute: false,
-    });
+    const result = await source.execute(
+      tx,
+      {
+        // Split amount + gas headroom in coin objects (splitCoins cannot
+        // spend address balance; gas itself can be topped up from it).
+        minGasCoinTotal: amount + 2_000_000n,
+        _gasCoins: coins,
+        _taintExecute: false,
+      },
+      INTERNAL,
+    );
     const digest = result?.digest;
+    // Taint BEFORE the digest check: the transfer executed, so a missing
+    // digest must not leave a catchable error over an untainted deal (L5).
+    this.logTaint(
+      'deal',
+      `deal ${amount} MIST ${from} -> ${recipient} digest=${
+        typeof digest === 'string' && digest !== '' ? digest : 'unknown'
+      }`,
+      { strategy: 'whale-transfer' },
+    );
+    this.logJournal(
+      'deal',
+      `deal ${amount} MIST ${from} -> ${recipient}`,
+      typeof digest === 'string' && digest !== '' ? digest : undefined,
+    );
     if (typeof digest !== 'string' || digest === '') {
       throw new Error('SuiForge: deal() executed but returned no digest');
     }
-    this.logTaint('deal', `deal ${amount} MIST ${from} -> ${recipient} digest=${digest}`);
-    this.logJournal('deal', `deal ${amount} MIST ${from} -> ${recipient}`, digest);
     return digest;
   }
 
@@ -1600,33 +1898,69 @@ export class Fork {
 
     const failures: string[] = [];
     for (const strategy of attempts) {
+      let digest: string;
       try {
-        const digest =
+        digest =
           strategy.kind === 'whale-transfer'
             ? await this.dealCoinFromWhale(strategy, recipient, whaleCoins, opts)
             : await this.dealCoinByMint(strategy, recipient, opts);
+      } catch (err) {
+        // Executed-but-unrecordable (no digest in result): funds already
+        // moved. Taint it and stop — falling through to the next
+        // strategy would double-fund with the first leg untainted (L4).
+        if ((err as { executedWithoutDigest?: unknown })?.executedWithoutDigest === true) {
+          this.logTaint(
+            'deal',
+            `deal ${amountBig} ${normalizedType} via ${strategy.kind} -> ${recipient} digest=unknown`,
+            { strategy: strategy.kind as 'whale-transfer' | 'treasurycap-mint' },
+          );
+          this.logJournal(
+            'deal',
+            `deal ${amountBig} ${normalizedType} via ${strategy.kind} -> ${recipient}`,
+          );
+          throw new DealError(
+            `SuiForge: dealCoin ${strategy.kind} executed but returned no ` +
+              'digest; the transfer is taint-logged and no fallback strategy ' +
+              'was attempted (it would double-fund the recipient).',
+            'execution-failed',
+            plan,
+          );
+        }
+        failures.push(
+          `${strategy.kind}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        continue;
+      }
+      // Execution succeeded: recording failure must never trigger a
+      // second strategy. Fall back to a plain deal taint entry (L4).
+      try {
         recordStrategy(this.taint, strategy, {
           phase: this.currentPhase,
           recipient,
           digest,
         });
-        this.logJournal(
+      } catch (recordErr) {
+        this.logTaint(
           'deal',
-          `deal ${amountBig} ${normalizedType} via ${strategy.kind} -> ${recipient}`,
-          digest,
-        );
-        return {
-          digest,
-          strategy: strategy.kind as DealCoinResult['strategy'],
-          coinType: normalizedType,
-          amount: amountBig,
-          recipient,
-        };
-      } catch (err) {
-        failures.push(
-          `${strategy.kind}: ${err instanceof Error ? err.message : String(err)}`,
+          `deal ${amountBig} ${normalizedType} via ${strategy.kind} -> ${recipient} ` +
+            `digest=${digest} (recordStrategy failed: ${
+              recordErr instanceof Error ? recordErr.message : String(recordErr)
+            })`,
+          { strategy: strategy.kind as 'whale-transfer' | 'treasurycap-mint' },
         );
       }
+      this.logJournal(
+        'deal',
+        `deal ${amountBig} ${normalizedType} via ${strategy.kind} -> ${recipient}`,
+        digest,
+      );
+      return {
+        digest,
+        strategy: strategy.kind as DealCoinResult['strategy'],
+        coinType: normalizedType,
+        amount: amountBig,
+        recipient,
+      };
     }
     throw new DealError(
       `SuiForge: cannot deal ${amountBig} of ${normalizedType} to ` +
@@ -1695,13 +2029,16 @@ export class Fork {
     }
     tx.transferObjects([coinArg], recipient);
     const source = new Actor(this, whale, true);
-    const result = await source.execute(tx, {
-      gasBudget: opts?.gasBudget,
-      _taintExecute: false,
-    });
+    const result = await source.execute(
+      tx,
+      { gasBudget: opts?.gasBudget, _taintExecute: false },
+      INTERNAL,
+    );
     const digest = result?.digest;
     if (typeof digest !== 'string' || digest === '') {
-      throw new Error('whale-transfer executed but returned no digest');
+      const err = new Error('whale-transfer executed but returned no digest');
+      (err as { executedWithoutDigest?: boolean }).executedWithoutDigest = true;
+      throw err;
     }
     return digest;
   }
@@ -1771,13 +2108,16 @@ export class Fork {
     });
     tx.transferObjects([coin as any], recipient);
     const source = new Actor(this, owner, true);
-    const result = await source.execute(tx, {
-      gasBudget: opts?.gasBudget,
-      _taintExecute: false,
-    });
+    const result = await source.execute(
+      tx,
+      { gasBudget: opts?.gasBudget, _taintExecute: false },
+      INTERNAL,
+    );
     const digest = result?.digest;
     if (typeof digest !== 'string' || digest === '') {
-      throw new Error('treasurycap-mint executed but returned no digest');
+      const err = new Error('treasurycap-mint executed but returned no digest');
+      (err as { executedWithoutDigest?: boolean }).executedWithoutDigest = true;
+      throw err;
     }
     return digest;
   }
@@ -1943,9 +2283,11 @@ export class Fork {
           '(engine restart attempted)',
       );
     }
-    await this.restartEngine();
+    // Taint before restart: the snapshot exists on disk even if the
+    // engine fails to come back, and a catch must not launder it (L5).
     this.logTaint('snapshot', `snapshot ${id}`);
     this.logJournal('snapshot', `snapshot ${id} dataDir=${dataDir}`);
+    await this.restartEngine();
     return id;
   }
 
@@ -2048,9 +2390,12 @@ export class Fork {
           (restarted ? 'engine restarted.' : 'engine restart also failed.'),
       );
     }
-    await this.restartEngine();
+    // Taint before restart: state already reverted even if the engine
+    // fails to come back (L5). Taint/journal themselves are in-memory
+    // and are never reverted — history survives across reverts.
     this.logTaint('revert', `revert ${id}`);
     this.logJournal('revert', `revert ${id} dataDir=${dataDir}`);
+    await this.restartEngine();
   }
 
   /**
@@ -2355,7 +2700,7 @@ export { balanceDelta, expectDrain, expectBricked, expectFrozen, expectWorks, me
 export type { BalanceLike, SignedDeltaLike, DrainOptions, DrainResult, FrozenResult, FrozenOptions, BrickedOptions, ImpactOptions, MeasureDeltaResult, ImpactKind } from './impact.js';
 export { planDeal, firstViableStrategy, noViableStrategyError, isSuiDealCoinType, recordStrategy, DealError, DEAL_STRATEGY_ORDER } from './deal-strategies.js';
 export type { DealPlanInput, DealStrategy, DealStrategyKind, DealErrorCode, RecordStrategyOptions, DealPhase, DealTaintEntry, DealTaintLog } from './deal-strategies.js';
-export { fetchObjects, parseObjectOwner, normalizeObjectId, objectContentBytes } from './objects.js';
+export { fetchObjects, parseObjectOwner, normalizeObjectId, objectContentBytes, contentUidOffset } from './objects.js';
 export type { FetchedObject, FetchObjectsResult, ObjectOwnerInfo } from './objects.js';
 export { listDynamicFields, getDynamicField, dynamicFieldClosure, DYNAMIC_FIELD_SEED_WARNING } from './dynamic-fields.js';
 export type { DynamicFieldEntry, DynamicFieldNameInput, ListDynamicFieldsResult, GetDynamicFieldResult, DynamicFieldClosureResult } from './dynamic-fields.js';

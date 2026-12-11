@@ -170,8 +170,9 @@ test('writeRunRecord/readRunRecord roundtrip + unsafe id rejected', () => {
   const rec = baseRecord();
   const path = writeRunRecord(join(dir, 'runs'), rec);
   assert.equal(path, join(dir, 'runs', 'run-2026-12-11-001.json'));
-  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), rec);
-  assert.deepEqual(readRunRecord(path), rec);
+  // Wave 7: writeRunRecord stamps schemaVersion 1.
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { schemaVersion: 1, ...rec });
+  assert.deepEqual(readRunRecord(path), { schemaVersion: 1, ...rec });
   assert.throws(
     () => writeRunRecord(dir, baseRecord({ id: '../escape' })),
     /unsafe run id/,

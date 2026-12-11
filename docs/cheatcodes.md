@@ -1,6 +1,7 @@
 # SuiForge cheatcodes
 
-SuiForge is "Foundry for Sui" in workflow, not in mechanism. Ethereum
+SuiForge borrows Foundry's workflow shape; it is not a proven Foundry
+equivalent, and the mechanism differs. Ethereum
 cheatcodes work because Anvil owns the EVM and can rewrite storage, balances,
 and `block.timestamp` at will. SuiForge wraps Mysten's `sui-fork` engine
 running real Move execution against real mainnet state at a pinned
@@ -35,7 +36,7 @@ seeding in [configuration.md](configuration.md); CLI in
 | `vm.mockCall` / `vm.mockFunction` | — | **No equivalent.** Calls execute real Move against real objects. If a dependency's behaviour is the thing you need to change, that is a different (privileged) experiment — record it as such. |
 | `vm.store` / `vm.load` (storage slots) | — | **No equivalent.** Sui state is objects, not slots, and SuiForge does not rewrite object contents. Arrange state with real transactions (impersonated setup if needed, taint-logged). |
 | `vm.ffi`, `vm.env*`, `vm.readFile` | Plain Node.js | Tests are ordinary Node modules; use `node:fs`, `process.env`, etc. directly. Nothing is sandboxed — and nothing you do outside the SDK is journal-logged unless you record it (see [Recording steps SuiForge cannot see](#recording-steps-suiforge-cannot-see)). |
-| `vm.recordLogs` / traces | `fork.journal`, run record + report | Every SDK action is journal-logged (kind, detail, digest, net gas when reported). There is no step-level Move trace or `forge -vvvv` equivalent in 0.1.0. |
+| `vm.recordLogs` / traces | `fork.journal`, run record + report | Every SDK action is journal-logged (kind, detail, digest, net gas when reported). There is no step-level Move trace or `forge -vvvv` equivalent. |
 | `deal(token, addr, amount)` (ERC-20) | `fork.dealCoin(addr, coinType, amount, opts?)` | Whale-transfer of real `Coin<T>` first, TreasuryCap mint (new supply) as fallback, explicit `DealError` otherwise — never a faked balance. One `deal` taint entry under the current phase (setup YELLOW, exploit RED). SUI delegates to `fork.deal()` and can never mint. |
 
 ## The cheatcodes, one by one
@@ -157,7 +158,7 @@ Seeding more never taints a run; seeding too little silently falsifies one.
 Every run has two phases. `setup` arranges the starting state (fund the
 attacker, publish the attacker package, warp to the interesting time,
 impersonate a position holder). `exploit` is the sequence claimed to be
-permissionless on mainnet. `fork.currentPhase` starts at `'setup'`;
+permissionless against mainnet state. `fork.currentPhase` starts at `'setup'`;
 `fork.phase('exploit')` switches it. The runner never switches for you —
 the split is your explicit claim, and the stamp holds you to it.
 
@@ -226,8 +227,9 @@ would only fool your own stamp, and the report shows the journal. Second,
 the standalone `TaintJournal` class (exported from `suiforge`) is the
 append-only, validated form for recording steps yourself: copies out,
 unknown kinds throw, serialization round-trips, and it additionally accepts
-the `epoch` / `randomness` / `validator-read` kinds the stamp treats as
-privileged. `Fork` does not use it internally in 0.1.0.
+the `epoch` / `randomness` (RED in exploit) and `validator-read`
+(YELLOW in exploit — canonical 0x5 argument) kinds. `Fork` does not
+use it internally.
 
 ### Recording steps SuiForge cannot see
 
@@ -271,7 +273,11 @@ proves.
 - 🟡 **YELLOW** — real path, but the starting state, amounts, or timing may
   differ from mainnet today. Triggers: any cheatcode confined to setup
   (`impersonate`, `deal`, `warp`, `advance`, `epoch`, `randomness`,
-  `validator-read`, or an unrecognised setup kind); pin freshness that is
+  `validator-read`, or an unrecognised setup kind); a
+  validator/system-state read inside the exploit (`validator-read`,
+  0x5 — canonical protocols pass 0x5 permissionlessly, but the fork
+  validator set is fictional so staking rates/rewards/amounts may
+  differ; re-pin + rerun); pin freshness that is
   stale or not positively verifiable (age over `staleAfterMs`, default 24h,
   or an unparseable/negative/infinite/far-future pin age — when both
   `pinnedAt`/`checkpointAgeMs` are supplied the staler source wins; the
@@ -279,11 +285,14 @@ proves.
   in the run record, and judges age at run start, so stale or unknown
   pins downgrade CLI stamps and regenerated reports alike); or
   **no exploit-phase steps recorded**
-  (nothing is proven yet — an empty journal is YELLOW, never GREEN).
+  (nothing is proven yet — an empty journal is YELLOW, never GREEN;
+  counting is journal-aware when `opts.journal` is passed, and the
+  legacy taint-only call's reason names that blind spot).
 - 🔴 **RED** — payout path only, not proven permissionless. Triggers: any
   privileged kind in the exploit phase (`impersonate`, `deal`, `warp`,
-  `advance`, `epoch`, `randomness`, `validator-read`, including detail
-  markers); a setup-labelled cheatcode **interleaved between exploit steps**
+  `advance`, `epoch`, `randomness`, including detail markers — but not
+  `validator-read`, which is YELLOW above); a setup-labelled cheatcode
+  **interleaved between exploit steps**
   (phase flipping cannot launder a mid-exploit cheatcode — setup entries
   after the last exploit step stay YELLOW, since they cannot have affected
   the proven sequence); any **unrecognised** exploit-phase kind (GREEN means
@@ -318,8 +327,9 @@ Mechanics worth knowing:
 - **Epoch advance / validator rotation / staking rewards.** Not available:
   warp moves the Clock only, and the fork validator set is fictional from
   the start. Epoch-dependent logic can be exercised only at the pin's epoch;
-  word reports that way. Recording an `epoch` or `validator-read` step (via
-  `TaintJournal`/detail markers) stamps it honestly if you rely on one.
+  word reports that way. Recording an `epoch` step stamps RED and a
+  `validator-read` step stamps YELLOW (via `TaintJournal`/detail
+  markers) if you rely on one.
 - **Randomness.** `0x8` on the fork has no DKG; values are frozen/
   predictable, not mainnet's future randomness. A randomness-dependent
   exploit cannot be proven permissionless on the fork — at best it shows the

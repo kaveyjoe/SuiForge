@@ -49,6 +49,11 @@ import type {
   MoveFork,
 } from './index.js';
 import {
+  SUI_COIN_TYPE,
+  fetchBalance,
+  selectGasCoins,
+} from '../sdk/index.js';
+import {
   assertNotPublishedToml,
   assertSafeLeaf,
   assertSafeManagedPath,
@@ -117,7 +122,7 @@ export interface UpgradeOptions extends BuildPackageOptions {
   /** Where to append the [[upgrade]] record. Default
    *  <cwd>/.suiforge/Pub.fork.toml; null skips recording. */
   recordPath?: string | null;
-  /** Gas budget forwarded to actor.execute. Default 0.5 SUI request. */
+  /** Gas budget forwarded to actor.execute. Default 2 SUI request. */
   gasBudget?: bigint | number;
   /**
    * UpgradeCap preflight against fork.client when one is present.
@@ -152,7 +157,14 @@ export interface UpgradeResult {
   warnings: string[];
 }
 
-export const DEFAULT_UPGRADE_GAS_BUDGET = 500_000_000n;
+/**
+ * Upgrade budget request: 2 SUI, mirroring publish. Wave 7 live e2e:
+ * the previous 500M default aborted InsufficientGas upgrading the
+ * 1-module move-counter on the fork @354795672 (publish computation
+ * alone measured 1,030,100,000 MIST at gas price 100). Unused budget
+ * is not spent; capped at actor total balance when readable.
+ */
+export const DEFAULT_UPGRADE_GAS_BUDGET = 2_000_000_000n;
 
 // ---------------------------------------------------------------------------
 // ID helpers
@@ -660,6 +672,8 @@ function ownerAddressOfAny(owner: any): string | undefined {
  * JSON-RPC ({data:{objectId,type,owner,content:{fields}}}), or a plain
  * fields object. BCS layout of 0x2::package::UpgradeCap:
  * id: UID(32) || package: ID(32) || version: u64 LE || policy: u8.
+ * NOTE: gRPC content prefixes type/owner metadata before the fields;
+ * the parser anchors on the cap UID, never on offset 0.
  */
 export async function parseUpgradeCapObject(
   obj: any,
@@ -680,14 +694,35 @@ export async function parseUpgradeCapObject(
   }
   if (info.packageId === undefined && o.content !== undefined) {
     try {
-      const bytes: Uint8Array =
+      const raw: any =
         o.content instanceof Uint8Array ? o.content : await o.content;
+      const bytes: Uint8Array | undefined =
+        raw instanceof Uint8Array ? raw : raw?.value;
       if (bytes instanceof Uint8Array && bytes.length >= 73) {
-        info.packageId = `0x${Buffer.from(bytes.slice(32, 64)).toString('hex')}`;
-        info.version = Number(
-          Buffer.from(bytes.slice(64, 72)).readBigUInt64LE(0),
-        );
-        info.policy = bytes[72];
+        // Wave 7 live-e2e find: core.getObjects content is the FULL
+        // serialized object — type/owner metadata precedes the struct
+        // fields, so bare-offset BCS reads the type string as
+        // cap.package (garbage containing "package::UpgradeCap") and
+        // preflight then refuses every real upgrade as 'cap-mismatch'.
+        // Locate the cap's own UID bytes; fields follow it. Bare BCS
+        // (UID at offset 0, unit-test shape) is the same rule.
+        const uid = Buffer.from(info.capId.slice(2), 'hex');
+        const at = Buffer.from(bytes).indexOf(uid);
+        const f = at >= 0 ? at + 32 : -1;
+        if (f > 0 && bytes.length >= f + 41) {
+          const version = Number(
+            Buffer.from(bytes.slice(f + 32, f + 40)).readBigUInt64LE(0),
+          );
+          const policy = bytes[f + 40];
+          // Sanity-gate: an implausible version/policy means this was
+          // not the field layout — leave packageId unset (unreadable)
+          // rather than preflighting against garbage.
+          if (version >= 1 && version <= 1_000_000 && [0, 128, 192].includes(policy)) {
+            info.packageId = `0x${Buffer.from(bytes.slice(f, f + 32)).toString('hex')}`;
+            info.version = version;
+            info.policy = policy;
+          }
+        }
       }
     } catch {
       // Content unreadable: type/owner alone still preflight-useful.
@@ -1246,6 +1281,46 @@ export async function upgradePackage(
   }
 
   const tx = buildUpgradeTx(handle, built, { policy });
+  // Preset gas payment + budget backed by coin objects + address
+  // balance, mirroring publishPackage: a seeded mainnet actor may hold
+  // almost all SUI as address balance, and Actor.execute otherwise
+  // caps the budget at gas-coin total (live InsufficientGas, Wave 7).
+  if ((fork as any)?.client) {
+    try {
+      const coins = await selectGasCoins((fork as any).client, actor.address);
+      if (coins.length > 0) {
+        const desired =
+          opts.gasBudget !== undefined
+            ? BigInt(opts.gasBudget)
+            : DEFAULT_UPGRADE_GAS_BUDGET;
+        let available = coins.reduce((sum, c) => sum + c.balance, 0n);
+        try {
+          const total = await fetchBalance(
+            fork as any,
+            actor.address,
+            SUI_COIN_TYPE,
+          );
+          if (total > available) available = total;
+        } catch {
+          // Balance read is seed-bounded/best-effort; coin total stands.
+        }
+        tx.setGasPayment(
+          coins.slice(0, 256).map((c) => ({
+            objectId: c.objectId,
+            version: c.version,
+            digest: c.digest,
+          })),
+        );
+        tx.setGasPrice(100);
+        tx.setGasBudget(
+          available > 0n && available < desired ? available : desired,
+        );
+      }
+    } catch {
+      // Gas pre-selection is best-effort; Actor.execute will select and
+      // surface its own clear error if the actor cannot pay.
+    }
+  }
   journal(
     fork,
     `upgrading ${built.dir ? basename(built.dir) : basename(resolve(dir || '.'))} ` +

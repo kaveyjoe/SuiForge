@@ -1,0 +1,12 @@
+# Pin = canonical proof run 2026-12-11T17:38:38.597Z. Re-pin fresh before
+# re-running: PriceInfo publish time must be within 60s of pin Clock.
+network = "mainnet"
+checkpoint = 354861236
+port = 19179
+seed_addresses = ["0xc69be1643c03894535d653664282da5ef18ecce0c996c634d2cf012f0c66eb6f"]
+seed_objects = [
+  "0x84030d26d85eaa7035084a057f2f11f701b7e2e4eda87551becbc7c97505ece1",
+  "0x89b2add829cb6fcd017153fff428bc9faec4d06d643ecfc435af5b55a9e987f0",
+  "0x6ddfc6f9921e55998cbc2e68f78eba897981d79ac17f66c5277bc38954a2a3f8",
+]
+whale = "0xc69be1643c03894535d653664282da5ef18ecce0c996c634d2cf012f0c66eb6f"

@@ -477,6 +477,9 @@ function sharedArg(
     );
   }
   if (ref.mutable === undefined) ref.mutable = defaultMutable;
+  // System shared objects have initialSharedVersion 1; encoding it here
+  // means the explicit mutability is never silently dropped (Wave 7 G1).
+  if (ref.initialSharedVersion === undefined) ref.initialSharedVersion = '1';
   return objectId(idValue, ref);
 }
 
@@ -622,6 +625,15 @@ export function encodeArg(
           version: String(ref.version),
           digest: ref.digest,
         });
+      }
+      if (ref?.mutable !== undefined) {
+        // Wave 7 Track 4 G1: never silently drop explicit mutability.
+        throw new InvalidPtbArgumentError(
+          `SuiForge ptb-helpers: object ${arg.objectId} specifies ` +
+            `mutable=${ref.mutable} without initialSharedVersion; pass ` +
+            '{ initialSharedVersion, mutable } for a shared ref, or omit ' +
+            'mutable to let the fork resolver derive it from the MoveCall.',
+        );
       }
       return tx.object(arg.objectId);
     }

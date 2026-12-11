@@ -17,11 +17,12 @@ import {
   lstatSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   statSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import {
@@ -56,7 +57,7 @@ import {
   SafeWriteError,
 } from '../fs/safe-write.js';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.1';
 
 export const FIDELITY_BANNER =
   'Exact state, exact execution — not exact network, time, randomness, or economics.';
@@ -735,18 +736,28 @@ async function writeRecord(
   const stampMod = await loadStamp();
   // GAP 4: judge pin age at run start (startedAt − checkpointTimestamp),
   // never fork-start/config time; unknown pin fails closed to YELLOW.
-  const equivalenceStamp = stampMod.computeStamp(
-    acq.fork.taint ?? [],
-    stampMod.stampOptionsForPin(acq.pinTimestampMs, startedAt.getTime()),
-  );
+  const equivalenceStamp = stampMod.computeStamp(acq.fork.taint ?? [], {
+    ...stampMod.stampOptionsForPin(acq.pinTimestampMs, startedAt.getTime()),
+    journal: acq.fork.journal ?? [],
+    forkedAtCheckpoint: checkpoint > 0 ? checkpoint : null,
+  });
   const record: RunRecord = {
+    schemaVersion: 1,
+    suiforgeVersion: VERSION,
+    forkedAtCheckpoint: checkpoint > 0 ? checkpoint : undefined,
+    requestedCheckpoint: acq.loaded.config.checkpoint ?? null,
+    configSnapshot: {
+      whale: acq.loaded.config.whale,
+      port: acq.loaded.config.port,
+      network: acq.loaded.config.network,
+    },
     id: `run-${stamp}-${rand}`,
     startedAt: startedAt.toISOString(),
     network: acq.loaded.config.network,
     checkpoint,
     pinTimestampMs: acq.pinTimestampMs,
     engineVersion: acq.engineVersion,
-    engineBinaryPath: acq.binary?.path,
+    engineBinaryPath: acq.binary?.path?.split('/').pop(),
     engineBinarySource: acq.binary?.source,
     engineBinarySha256: acq.binary?.sha256,
     engineBinaryPinned: acq.binary?.pinned,
@@ -1099,7 +1110,7 @@ async function cmdDoctor(ctx: Ctx, args: string[]): Promise<number> {
         if (h.name === 'port') healthPortReported = true;
         checks.push({
           name: `engine ${h.name}`,
-          status: h.ok ? 'ok' : 'fail',
+          status: !h.ok ? 'fail' : h.warn ? 'warn' : 'ok',
           detail: h.detail,
         });
       }
@@ -1418,22 +1429,44 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
   }
 }
 
-// Self-execute only when invoked as the CLI (bin/suiforge imports this
-// module; `node dist/cli/main.js` also works). Importing from tests must
-// not run anything.
-const entry = process.argv[1] ? resolve(process.argv[1]) : '';
-const entryBase = basename(entry);
-const invokedAsCli =
-  entryBase === 'suiforge' ||
-  (entryBase === 'main.js' && entry.includes(`${join('cli', 'main.js')}`));
-if (invokedAsCli && process.env.SUIFORGE_NO_AUTORUN !== '1') {
-  main(process.argv.slice(2)).then(
+/**
+ * Run the CLI to completion and set process.exitCode. A ref'd
+ * keepalive interval guards the await: if some path ever awaits a
+ * promise backed only by unref'd handles (detached engine child),
+ * the event loop must not drain and exit 0 silently mid-command —
+ * a hang with internal timeouts firing is loud, a silent 0 is a
+ * false green. Cleared the moment main() settles.
+ */
+export function runCli(argv: string[]): void {
+  const keepalive = setInterval(() => undefined, 1 << 30);
+  main(argv).then(
     (code) => {
+      clearInterval(keepalive);
       process.exitCode = code;
     },
     (err) => {
-      process.stderr.write(`suiforge: ${(err as Error).message}\n`);
+      clearInterval(keepalive);
+      process.stderr.write(
+        `suiforge: ${err instanceof Error ? err.message : String(err)}\n`,
+      );
       process.exitCode = EXIT.INFRA;
     },
   );
+}
+
+// Self-execute only when this module IS the process entry
+// (`node dist/cli/main.js`). bin/suiforge imports main() and invokes
+// it explicitly, so a renamed/symlinked/shimmed bin can never exit 0
+// silently because argv[1]'s basename did not match a sniffed name
+// (the old guard did exactly that). Importing from tests runs nothing.
+const entry = process.argv[1] ? resolve(process.argv[1]) : '';
+let invokedAsCli = false;
+try {
+  invokedAsCli =
+    entry !== '' && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+} catch {
+  invokedAsCli = false;
+}
+if (invokedAsCli && process.env.SUIFORGE_NO_AUTORUN !== '1') {
+  runCli(process.argv.slice(2));
 }

@@ -1,10 +1,12 @@
 # SuiForge quickstart — zero to a fork PoC report
 
-SuiForge by SuiZero is a mainnet fork for Sui, the way Anvil is a mainnet
-fork for Ethereum: real mainnet state at a **pinned checkpoint**, real
-Mysten Move execution, persistent multi-transaction writes, impersonation
-of any address, and Clock control — built for turning a suspected mainnet
-vulnerability into a reproducible fork PoC with a submission-ready report.
+SuiForge by SuiZero lets you **execute transactions against a locally
+forked Sui mainnet state**: real mainnet state at a **pinned checkpoint**,
+real Mysten Move execution, persistent multi-transaction writes,
+impersonation of any address, and Clock control — built for turning a
+suspected mainnet vulnerability into a reproducible fork PoC with a
+report draft you verify before submitting. (Workflow inspiration from
+Foundry/Anvil is positioning, not a proven equivalence claim.)
 
 Not simulation. Not `devInspect`. Not a fresh-genesis localnet.
 
@@ -52,32 +54,31 @@ documentation map, see [index.md](index.md).
 
 ## 2. Zero to a running fork
 
-In your own project: `npm install -D suiforge`, then `npx suiforge …`.
-From a source checkout, the commands below use `node bin/suiforge`
-from the repo root — same flow either way.
+Install from npm in your own project:
 
 ```bash
-git clone https://github.com/kaveyjoe/SuiForge.git
-cd SuiForge
-npm install
-npm run build
+npm install -D suiforge
 
 # 1. Pull the pinned engine binary (sha256-verified, no Docker)
-node bin/suiforge engine pull
+npx suiforge engine pull
 
 # 2. Initialise config (suiforge.toml) — pin a checkpoint, declare seeds
-node bin/suiforge init --checkpoint 354795672
+npx suiforge init --checkpoint 354795672
 
 # 3. Check your environment before blaming the fork
-node bin/suiforge doctor
+npx suiforge doctor
 
 # 4. Start the fork (loopback only; prints the fidelity banner)
-node bin/suiforge start
+npx suiforge start
 
 # 5. Inspect it
-node bin/suiforge status
-node bin/suiforge status --json
+npx suiforge status
+npx suiforge status --json
 ```
+
+From a source checkout instead: `git clone
+https://github.com/kaveyjoe/SuiForge.git && cd SuiForge && npm install &&
+npm run build`, then substitute `node bin/suiforge` for `npx suiforge`.
 
 Notes that matter:
 
@@ -426,9 +427,9 @@ and ordering."*
 
 | Stamp | Meaning | Typical triggers |
 |---|---|---|
-| 🟢 **GREEN** | Fork pass = mainnet pass at the pinned checkpoint. Exploit phase is plain `execute` only — permissionless, own funded account, no cheatcodes. | Exploit-phase transactions only; pin fresh (≤ 24 h by default); snapshot/revert housekeeping does not downgrade. Reasons list is empty. |
-| 🟡 **YELLOW** | Real path, but setup cheatcodes and/or a stale pin — amounts/timing may differ from mainnet today. Re-pin and rerun. | Any cheatcode confined to `setup` (`impersonate`, `deal`, `warp`, `advance`, `epoch`, `randomness`, `validator-read`); pin older than 24 h (default budget); **no exploit-phase steps recorded** — nothing is proven yet. |
-| 🔴 **RED** | Payout path only — privileged steps inside the exploit itself. Not proven permissionless. | `impersonate` / `deal` / `warp` / `advance` / `epoch` / `randomness` / `validator-read` **in the exploit phase**; an unrecognised exploit-phase kind; a malformed journal entry. |
+| 🟢 **GREEN** | Permissionless exploit at the pinned checkpoint (evidence, not a mainnet guarantee). Exploit phase is plain `execute` only — permissionless, own funded account, no cheatcodes. | Exploit-phase transactions only; pin fresh (≤ 24 h by default); snapshot/revert housekeeping does not downgrade. Reasons list is empty. |
+| 🟡 **YELLOW** | Real path, but setup cheatcodes, a stale pin, and/or a validator/system-state (0x5) read in the exploit — amounts/timing may differ from mainnet today. Re-pin and rerun. | Any cheatcode confined to `setup` (`impersonate`, `deal`, `warp`, `advance`, `epoch`, `randomness`, `validator-read`); `validator-read` (0x5, canonical permissionless argument; fictional validator set may skew rates/rewards/amounts) **in the exploit phase**; pin older than 24 h (default budget); **no exploit-phase steps recorded** — nothing is proven yet. |
+| 🔴 **RED** | Payout path only — privileged steps inside the exploit itself. Not proven permissionless. | `impersonate` / `deal` / `warp` / `advance` / `epoch` / `randomness` **in the exploit phase**; an unrecognised exploit-phase kind; a malformed journal entry. |
 
 Rules worth internalising:
 
@@ -444,8 +445,9 @@ Rules worth internalising:
   manufactured consent, funds, or time. It does **not** mean the same
   amounts are available on mainnet now (state moves — hence the stale
   rule), that ordering/races behave the same (no consensus on the fork),
-  or that epoch/randomness/validator-dependent legs were proven (they
-  cannot be — see §7). A GREEN stamp on a stale pin is impossible by
+  or that epoch/randomness-dependent legs were proven (they cannot be
+  — see §7; a 0x5 validator/system read stamps YELLOW, not GREEN).
+  A GREEN stamp on a stale pin is impossible by
   construction; a GREEN stamp is still not a guarantee of a payout.
 - **YELLOW is the normal colour of a good PoC in progress.** Funding an
   attacker via `deal` in setup, or impersonating a victim to arrange a
@@ -490,7 +492,7 @@ Pass pin age (`checkpointAgeMs` / `pinnedAt`) if you want the stale-pin
 rule evaluated; without it, no stale reason is emitted — record which
 inputs you used. Absence of a stamp is never a licence to claim GREEN.
 
-## 7. Honest gaps — what SuiForge 0.1.0 does not prove
+## 7. Honest gaps — what SuiForge does not prove
 
 None of these are hidden behind the word "exact":
 

@@ -1,0 +1,28 @@
+fork status: {"epoch":1338,"checkpoint":354859942,"timestampMs":1797010410257,"forkedAtCheckpoint":354859942,"rpcUrl":"http://127.0.0.1:19165"}
+user 0x05ce6503b00aaff8f1cd7059bc2838166cea5d741268cad6e18ca8fcec438f95
+SUI after setup 3010000000
+deposit digest DBCPD6sCVey2WdkxtvFxb4QnCFEP57hPhCo6Uj61179A {"success":true}
+deposit eventTypes ["0xefe8b36d5b2e43728cc323298626b83177803521d195cfb11e15b910e892fddf::mint::MintEvent"]
+deposit balanceChanges [{"address":"0x05ce6503b00aaff8f1cd7059bc2838166cea5d741268cad6e18ca8fcec438f95","coinType":"0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI","amount":"-1001601813"},{"address":"0x05ce6503b00aaff8f1cd7059bc2838166cea5d741268cad6e18ca8fcec438f95","coinType":"0xaafc4f740de0dd0dde642a31148fb94517087052f19afb0f7bed1dc41a50c77b::scallop_sui::SCALLOP_SUI","amount":"896985030"}]
+deposit gasUsed {"computationCost":"138000","storageCost":"351560800","storageRebate":"350096987","nonRefundableStorageFee":"35013"}
+sSUI minted (balanceChange) 896985030
+SUI delta deposit (incl gas) -1001601813
+balances after deposit: SUI 2008398187 sSUI 896985030
+sSUI coin objects [{"objectId":"0xb23d5128571e76a70eefecef45950b64de555e195c1ec916666c0f5704b2977e","version":"1140236884","digest":"2vc797RjJZq8JTzEhwn21uswP8NS2qoSngm89zPHtSsJ","balance":"896985030"}]
+withdraw digest C68nC92W7rfcQxneeci6LTdPFup6fPvdMwndqUVDgJnG {"success":true}
+withdraw eventTypes ["0xefe8b36d5b2e43728cc323298626b83177803521d195cfb11e15b910e892fddf::redeem::RedeemEvent"]
+withdraw balanceChanges [{"address":"0x05ce6503b00aaff8f1cd7059bc2838166cea5d741268cad6e18ca8fcec438f95","coinType":"0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI","amount":"1000322279"},{"address":"0x05ce6503b00aaff8f1cd7059bc2838166cea5d741268cad6e18ca8fcec438f95","coinType":"0xaafc4f740de0dd0dde642a31148fb94517087052f19afb0f7bed1dc41a50c77b::scallop_sui::SCALLOP_SUI","amount":"-896985030"}]
+withdraw gasUsed {"computationCost":"100000","storageCost":"184756000","storageRebate":"185178280","nonRefundableStorageFee":"18520"}
+sSUI burned (balanceChange) -896985030
+SUI delta withdraw (out - gas) 1000322279
+balances after withdraw: SUI 3008720466 sSUI 0
+redeemed SUI principal (delta+gas) 999999999 withdraw gas -322280
+round-trip vs 1 SUI deposited: -1 MIST
+BORROW PROBE: ABORTED/FAILED: TransactionAbortError: SuiForge: transaction aborted on fork (digest C1yZ8qfc2FueG1G95gdJ8aCHbFTUmuYCLNBHKvPxNBTT) abort code 1025: MoveAbort(MoveLocation { module: ModuleId { address: 560a9732944dbed51a46036558e452431c25392765e7e3da02506bc6a226c825, name: Identifier("price") }, function: 0, instruction: 35, function_name: Some("get_price") }, 1025) in command 3
+final SUI balance 3008603930
+[PASS] scallop-deposit (gas: 3572267, 70295ms)
+1 passed, 0 failed
+🟡 YELLOW — real path, but setup cheatcodes/stale pin — amounts/timing may differ; re-pin + rerun
+  - setup-phase deal — setup deal was a real whale-funded transfer (funds real, sender consent manufactured by impersonation) — amounts may differ from what an attacker can obtain (deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x05ce6503b00aaff8f1cd7059bc...) (×2)
+run record: /home/hatch/workspace/suiforge-proof-scallop/.suiforge/runs/run-20261211T173718-nb0o.json
+report:     /home/hatch/workspace/suiforge-proof-scallop/.suiforge/runs/run-20261211T173718-nb0o.md

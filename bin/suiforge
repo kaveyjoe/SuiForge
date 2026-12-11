@@ -1,3 +1,7 @@
 #!/usr/bin/env node
-// SuiForge CLI entry. dist/cli/main.js self-executes when invoked via this bin.
-import '../dist/cli/main.js';
+// SuiForge CLI entry. Invokes runCli() explicitly — never rely on
+// argv[1] basename sniffing, which exits 0 silently under a renamed
+// symlink/shim (measured; regression-tested in test/cli.test.mjs).
+import { runCli } from '../dist/cli/main.js';
+
+runCli(process.argv.slice(2));
