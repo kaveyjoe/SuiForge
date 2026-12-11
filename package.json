@@ -1,0 +1,69 @@
+{
+  "author": "SuiZero team",
+  "bin": {
+    "forksui": "bin/forksui"
+  },
+  "dependencies": {
+    "@mysten/sui": "1.45.2"
+  },
+  "description": "ForkSUI by SuiZero \u2014 exact mainnet fork for Sui: real mainnet state at a pinned checkpoint, persistent local writes, impersonation, warp, and submission-ready PoC reports. Exact state, exact execution \u2014 not exact network, time, randomness, or economics.",
+  "devDependencies": {
+    "@types/node": "^20",
+    "typescript": "^5"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": "./dist/sdk/index.js",
+    "./test": "./dist/runner/index.js",
+    "./move": "./dist/move/index.js",
+    "./stamp": "./dist/stamp/index.js",
+    "./proxy": "./dist/proxy/index.js",
+    "./oracle": "./dist/oracle/index.js",
+    "./engine": "./dist/engine/index.js"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "examples/basic.fork.js",
+    "examples/impersonate-warp.fork.js",
+    "examples/move-counter/Move.toml",
+    "examples/move-counter/Move.lock",
+    "examples/move-counter/README.md",
+    "examples/move-counter/ACCEPTANCE.md",
+    "examples/move-counter/counter.fork.js",
+    "examples/move-counter/sources",
+    "templates",
+    "docs",
+    "scripts",
+    "tests",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "keywords": [
+    "sui",
+    "mainnet-fork",
+    "fork",
+    "sui-fork",
+    "move",
+    "smart-contract-security",
+    "bug-bounty",
+    "poc",
+    "foundry",
+    "anvil",
+    "testing"
+  ],
+  "license": "MIT",
+  "main": "./dist/sdk/index.js",
+  "name": "forksui",
+  "scripts": {
+    "build": "tsc",
+    "start": "node bin/forksui start",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "type": "module",
+  "types": "./dist/sdk/index.d.ts",
+  "version": "0.1.0"
+}
