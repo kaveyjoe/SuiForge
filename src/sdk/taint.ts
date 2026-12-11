@@ -22,16 +22,20 @@
  * into a clean-looking journal.
  */
 
+import { privilegedMarkerKinds } from '../stamp/index.js';
+
 export type Phase = 'setup' | 'exploit';
 
 /**
  * Recordable kinds. The first seven are the SDK cheatcodes/execution;
- * 'epoch' and 'randomness' are extra privileged steps the stamp treats
- * as RED in exploit, and 'validator-read' (0x5) grades YELLOW in
- * exploit (canonical protocols pass SuiSystemState permissionlessly;
- * the fictional validator set may skew rates/rewards/amounts) — they
- * are recordable here so those steps have somewhere honest to go
- * instead of being shoehorned into 'execute'.
+ * 'epoch', 'randomness' and 'bridge-read' (0x9, fictional bridge
+ * committee/limiter) are extra privileged steps the stamp treats as
+ * RED in exploit, and 'validator-read' (0x5) / 'denylist-read'
+ * (0x403, real seeded state, updates frozen at the pin) grade
+ * YELLOW in exploit (canonical protocols pass them permissionlessly;
+ * the fictional validator set / frozen deny-list may skew amounts
+ * or who is denied) — they are recordable here so those steps have
+ * somewhere honest to go instead of being shoehorned into 'execute'.
  */
 export type TaintKind =
   | 'impersonate'
@@ -43,7 +47,9 @@ export type TaintKind =
   | 'execute'
   | 'epoch'
   | 'randomness'
-  | 'validator-read';
+  | 'validator-read'
+  | 'denylist-read'
+  | 'bridge-read';
 
 export interface TaintEntry {
   kind: TaintKind;
@@ -53,6 +59,9 @@ export interface TaintEntry {
   at: string;
   /** Deal funding strategy (Wave 7): real transfer vs manufactured supply. */
   strategy?: 'whale-transfer' | 'treasurycap-mint';
+  /** Shared journal/taint sequence number (SDK entries carry one;
+   *  preserved through serialize/deserialize so ordering survives). */
+  seq?: number;
 }
 
 /** Wire format of serialize() / toJSON(). Versioned for forward compat. */
@@ -83,13 +92,15 @@ export const TAINT_KINDS: readonly TaintKind[] = [
   'epoch',
   'randomness',
   'validator-read',
+  'denylist-read',
+  'bridge-read',
 ];
 
 /**
  * Cheatcode/taint kinds: in setup they taint the starting state (stamp
- * YELLOW); in exploit all but 'validator-read' make the exploit
- * privileged (stamp RED) — 'validator-read' stays YELLOW there (see
- * TaintKind). 'execute' is the permissionless path itself and
+ * YELLOW); in exploit all but 'validator-read'/'denylist-read' make
+ * the exploit privileged (stamp RED) — those two stay YELLOW there
+ * (see TaintKind). 'execute' is the permissionless path itself and
  * 'snapshot'/'revert' are fork housekeeping — neither is a cheatcode
  * in either phase. Mirrors src/stamp exactly; if the two ever
  * disagree, the stamp is the one shown to reviewers, so keep them in sync.
@@ -102,6 +113,8 @@ export const CHEATCODE_KINDS: readonly TaintKind[] = [
   'epoch',
   'randomness',
   'validator-read',
+  'denylist-read',
+  'bridge-read',
 ];
 
 const KIND_SET = new Set<string>(TAINT_KINDS);
@@ -109,10 +122,12 @@ const CHEATCODE_SET = new Set<string>(CHEATCODE_KINDS);
 
 /**
  * Detail markers for taint riding on an 'execute' entry rather than
- * having its own kind (mirrors src/stamp). The trailing colon is required
- * so a detail merely mentioning randomness/validators does not count.
+ * having its own kind. This uses the stamp's exact marker vocabulary
+ * (privilegedMarkerKinds) — the previous local subset
+ * (randomness:/validator-read: only) meant an exploit-phase
+ * 'impersonated execute as 0x…' entry reported
+ * privilegedExploit() === false while the stamp graded it RED.
  */
-const DETAIL_MARKERS = ['randomness:', 'validator-read:', 'validator_read:'];
 
 function assertPhase(p: unknown): Phase {
   if (p !== 'setup' && p !== 'exploit') {
@@ -139,20 +154,23 @@ function normalizeKind(kind: unknown): TaintKind {
 }
 
 function hasDetailMarker(detail: string): boolean {
-  const lower = detail.toLowerCase();
-  return DETAIL_MARKERS.some((marker) => lower.includes(marker));
+  return privilegedMarkerKinds(detail).length > 0;
 }
 
-/** RED-in-exploit kinds (all cheatcodes except YELLOW validator-read). */
+/** YELLOW-in-exploit kinds (canonical-argument system reads). */
+const YELLOW_CHEATCODE_SET = new Set<string>(['validator-read', 'denylist-read']);
+
+/** RED-in-exploit kinds (all cheatcodes except the YELLOW reads). */
 const RED_CHEATCODE_SET = new Set<string>(
-  CHEATCODE_KINDS.filter((k) => k !== 'validator-read'),
+  CHEATCODE_KINDS.filter((k) => !YELLOW_CHEATCODE_SET.has(k)),
 );
 
 /** Is this entry stamp-RED privilege if it sits in the exploit phase? */
 function isRedCheatcode(entry: TaintEntry): boolean {
+  const detail = entry.detail.toLowerCase();
   return (
     RED_CHEATCODE_SET.has(entry.kind) ||
-    entry.detail.toLowerCase().includes('randomness:')
+    privilegedMarkerKinds(entry.detail).some((k) => !YELLOW_CHEATCODE_SET.has(k))
   );
 }
 
@@ -169,6 +187,7 @@ function copy(entry: TaintEntry): TaintEntry {
     at: entry.at,
   };
   if (entry.strategy) out.strategy = entry.strategy;
+  if (entry.seq !== undefined) out.seq = entry.seq;
   return out;
 }
 
@@ -180,58 +199,80 @@ function parseEntry(raw: unknown, index: number): TaintEntry {
   }
   const e = raw as Record<string, unknown>;
   for (const key of Object.keys(e)) {
-    if (key !== 'kind' && key !== 'phase' && key !== 'detail' && key !== 'at' && key !== 'strategy') {
+    if (key !== 'kind' && key !== 'phase' && key !== 'detail' && key !== 'at' && key !== 'strategy' && key !== 'seq') {
       throw new TypeError(`SuiForge: ${where} has unknown field ${JSON.stringify(key)}`);
     }
   }
+  // Snapshot every field exactly once: a getter that flips between
+  // validation and storage must not smuggle an unvalidated value in
+  // (verified: detail validated 'clean', stored 'impersonated…').
+  const kindRaw = e.kind;
+  const phaseRaw = e.phase;
+  const detailRaw = e.detail;
+  const atRaw = e.at;
+  const strategyRaw = e.strategy;
+  const seqRaw = e.seq;
   let kind: TaintKind;
   let phase: Phase;
   try {
-    kind = normalizeKind(e.kind);
-    phase = assertPhase(e.phase);
+    kind = normalizeKind(kindRaw);
+    phase = assertPhase(phaseRaw);
   } catch (err) {
     throw new TypeError(`SuiForge: ${where}: ${(err as Error).message}`);
   }
-  if (typeof e.detail !== 'string') {
+  if (typeof detailRaw !== 'string') {
     throw new TypeError(`SuiForge: ${where}.detail must be a string`);
   }
-  if (typeof e.at !== 'string' || Number.isNaN(Date.parse(e.at))) {
+  if (typeof atRaw !== 'string' || Number.isNaN(Date.parse(atRaw))) {
     throw new TypeError(`SuiForge: ${where}.at must be an ISO-8601 timestamp string`);
   }
   if (
-    e.strategy !== undefined &&
-    e.strategy !== 'whale-transfer' &&
-    e.strategy !== 'treasurycap-mint'
+    strategyRaw !== undefined &&
+    strategyRaw !== 'whale-transfer' &&
+    strategyRaw !== 'treasurycap-mint'
   ) {
     throw new TypeError(`SuiForge: ${where}.strategy is invalid`);
   }
-  const out: TaintEntry = { kind, phase, detail: e.detail, at: e.at };
-  if (e.strategy) out.strategy = e.strategy as TaintEntry['strategy'];
+  if (
+    seqRaw !== undefined &&
+    (typeof seqRaw !== 'number' || !Number.isInteger(seqRaw) || seqRaw < 0)
+  ) {
+    throw new TypeError(`SuiForge: ${where}.seq is invalid`);
+  }
+  const out: TaintEntry = { kind, phase, detail: detailRaw, at: atRaw };
+  if (strategyRaw) out.strategy = strategyRaw as TaintEntry['strategy'];
+  if (seqRaw !== undefined) out.seq = seqRaw as number;
   return out;
 }
 
 export class TaintJournal {
-  private currentPhase: Phase;
-  private readonly log: TaintEntry[] = [];
-  private readonly now: () => Date | number | string;
+  // #private storage (not TS-only `private`): the log and phase are
+  // not reachable/mutable at runtime through the instance.
+  #currentPhase: Phase;
+  readonly #log: TaintEntry[] = [];
+  readonly #now: () => Date | number | string;
+  /** Next seq, once any entry carries one (restored SDK journal). */
+  #nextSeq: number | null = null;
 
   constructor(opts: TaintJournalOptions = {}) {
-    this.currentPhase =
-      opts.phase === undefined ? 'setup' : assertPhase(opts.phase);
-    if (opts.now !== undefined && typeof opts.now !== 'function') {
+    const phaseOpt = opts.phase;
+    const nowOpt = opts.now;
+    this.#currentPhase =
+      phaseOpt === undefined ? 'setup' : assertPhase(phaseOpt);
+    if (nowOpt !== undefined && typeof nowOpt !== 'function') {
       throw new TypeError('SuiForge: TaintJournal now option must be a function');
     }
-    this.now = opts.now ?? (() => new Date());
+    this.#now = nowOpt ?? (() => new Date());
   }
 
   /** Phase subsequent record() calls are tagged with. */
   get phase(): Phase {
-    return this.currentPhase;
+    return this.#currentPhase;
   }
 
   /** Switch phase (setup -> exploit once the claimed sequence begins). */
   setPhase(p: Phase): void {
-    this.currentPhase = assertPhase(p);
+    this.#currentPhase = assertPhase(p);
   }
 
   /**
@@ -239,14 +280,14 @@ export class TaintJournal {
    * Throws on an unknown kind or non-string detail — a step that cannot
    * be classified must stop the run, not vanish from the journal.
    */
-  record(kind: TaintKind, detail = '', opts?: { strategy?: TaintEntry['strategy'] }): TaintEntry {
+  record(kind: TaintKind, detail = '', opts?: { strategy?: TaintEntry['strategy']; seq?: number }): TaintEntry {
     const normalizedKind = normalizeKind(kind);
     if (typeof detail !== 'string') {
       throw new TypeError(
         `SuiForge: taint detail must be a string, got ${JSON.stringify(detail)}`,
       );
     }
-    const rawAt = this.now();
+    const rawAt = this.#now();
     const at =
       rawAt instanceof Date
         ? rawAt.toISOString()
@@ -258,39 +299,71 @@ export class TaintJournal {
         `SuiForge: TaintJournal clock returned an invalid time: ${JSON.stringify(rawAt)}`,
       );
     }
+    // Snapshot opts fields once (getter-flip safe).
+    const strategy = opts?.strategy;
+    const seqOpt = opts?.seq;
     if (
-      opts?.strategy !== undefined &&
-      opts.strategy !== 'whale-transfer' &&
-      opts.strategy !== 'treasurycap-mint'
+      strategy !== undefined &&
+      strategy !== 'whale-transfer' &&
+      strategy !== 'treasurycap-mint'
     ) {
       throw new TypeError('SuiForge: taint strategy is invalid');
     }
+    if (
+      seqOpt !== undefined &&
+      (typeof seqOpt !== 'number' || !Number.isInteger(seqOpt) || seqOpt < 0)
+    ) {
+      throw new TypeError('SuiForge: taint seq is invalid');
+    }
     const entry: TaintEntry = {
       kind: normalizedKind,
-      phase: this.currentPhase,
+      phase: this.#currentPhase,
       detail,
       at,
     };
-    if (opts?.strategy) entry.strategy = opts.strategy;
-    this.log.push(entry);
+    if (strategy) entry.strategy = strategy;
+    // Preserve shared-seq ordering: explicit seq wins; a journal
+    // restored from seq-carrying entries continues the counter so
+    // new entries never tie with or precede restored ones.
+    if (seqOpt !== undefined) {
+      entry.seq = seqOpt;
+      this.#nextSeq = Math.max(this.#nextSeq ?? 0, seqOpt + 1);
+    } else if (this.#nextSeq !== null) {
+      entry.seq = this.#nextSeq++;
+    }
+    this.#log.push(Object.freeze(entry));
     return copy(entry);
   }
 
   /** All entries in record order. Copies — mutating them changes nothing. */
   entries(): TaintEntry[] {
-    return this.log.map(copy);
+    return this.#log.map(copy);
   }
 
   /**
    * True iff any RED cheatcode (impersonate/deal/warp/advance/epoch/
-   * randomness, incl. the randomness: detail marker) was recorded in
+   * randomness/bridge-read, incl. detail markers) was recorded in
    * the exploit phase — the stamp-RED condition. A validator-read
-   * (0x5) in exploit is YELLOW, not privileged: canonical protocols
-   * pass SuiSystemState permissionlessly. Plain exploit 'execute'
+   * (0x5) or denylist-read (0x403) in exploit is YELLOW, not
+   * privileged: canonical protocols pass them permissionlessly.
+   * Plain exploit 'execute'
    * and snapshot/revert housekeeping are likewise not privileged.
    */
   privilegedExploit(): boolean {
-    return this.log.some((e) => e.phase === 'exploit' && isRedCheatcode(e));
+    if (this.#log.some((e) => e.phase === 'exploit' && isRedCheatcode(e))) {
+      return true;
+    }
+    // Phase-flip parity with the stamp: a setup-labelled RED
+    // cheatcode interleaved between exploit steps is privileged
+    // whatever its label says.
+    const isStep = (e: TaintEntry) =>
+      e.phase === 'exploit' && e.kind !== 'snapshot' && e.kind !== 'revert';
+    const firstStep = this.#log.findIndex(isStep);
+    const lastStep = this.#log.map(isStep).lastIndexOf(true);
+    return this.#log.some(
+      (e, i) =>
+        e.phase === 'setup' && isRedCheatcode(e) && i > firstStep && i < lastStep,
+    );
   }
 
   /**
@@ -299,14 +372,26 @@ export class TaintJournal {
    * without privilege.
    */
   setupCheatcodes(): TaintEntry[] {
-    return this.log
-      .filter((e) => e.phase === 'setup' && isCheatcode(e))
+    // Interleaved setup-labelled cheatcodes are exploit privilege
+    // (see privilegedExploit), not setup cheatcodes — matching the
+    // stamp's counts.setupCheatcodes.
+    const isStep = (e: TaintEntry) =>
+      e.phase === 'exploit' && e.kind !== 'snapshot' && e.kind !== 'revert';
+    const firstStep = this.#log.findIndex(isStep);
+    const lastStep = this.#log.map(isStep).lastIndexOf(true);
+    return this.#log
+      .filter(
+        (e, i) =>
+          e.phase === 'setup' &&
+          isCheatcode(e) &&
+          !(i > firstStep && i < lastStep),
+      )
       .map(copy);
   }
 
   /** Serializable snapshot: { version, phase, entries }. */
   toJSON(): SerializedTaintJournal {
-    return { version: 1, phase: this.currentPhase, entries: this.entries() };
+    return { version: 1, phase: this.#currentPhase, entries: this.entries() };
   }
 
   /** JSON string of toJSON(); round-trips through deserialize(). */
@@ -342,9 +427,10 @@ export class TaintJournal {
       rawEntries = parsed;
     } else if (parsed !== null && typeof parsed === 'object') {
       const obj = parsed as Record<string, unknown>;
-      if (obj.version !== undefined && obj.version !== 1) {
+      const versionRaw = obj.version;
+      if (versionRaw !== undefined && versionRaw !== 1) {
         throw new TypeError(
-          `SuiForge: unsupported taint journal version ${JSON.stringify(obj.version)}`,
+          `SuiForge: unsupported taint journal version ${JSON.stringify(versionRaw)}`,
         );
       }
       rawEntries = obj.entries;
@@ -359,7 +445,7 @@ export class TaintJournal {
       throw new TypeError('SuiForge: taint journal entries must be an array');
     }
 
-    const entries = rawEntries.map((raw, i) => parseEntry(raw, i));
+    const entries = Array.from(rawEntries as unknown[], (raw, i) => parseEntry(raw, i));
     const phase =
       rawPhase !== undefined
         ? assertPhase(rawPhase)
@@ -368,7 +454,9 @@ export class TaintJournal {
           : 'setup';
 
     const journal = new TaintJournal({ phase, now: opts.now });
-    journal.log.push(...entries);
+    journal.#log.push(...entries.map((e) => Object.freeze(e)));
+    const seqs = entries.flatMap((e) => (e.seq !== undefined ? [e.seq] : []));
+    if (seqs.length > 0) journal.#nextSeq = Math.max(...seqs) + 1;
     return journal;
   }
 }

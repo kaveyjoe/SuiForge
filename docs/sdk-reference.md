@@ -1,6 +1,6 @@
 # SuiForge SDK reference
 
-Every public export of the `suiforge` package (0.1.1), grounded in `src/` and
+Every public export of the `suiforge` package (0.1.2), grounded in `src/` and
 the `exports` map in `package.json`. Node ≥20 (Node 24 targeted; `.fork.ts`
 tests need its type stripping). The only runtime dependency is
 `@mysten/sui` 1.45.2.
@@ -24,9 +24,9 @@ reference. CLI: [cli-reference.md](cli-reference.md). Config file:
 | `suiforge/proxy` | `src/proxy/index.ts` | Seed-guarded balance compat proxy |
 | `suiforge/oracle` | `src/oracle/index.ts` | Oracle staleness detection and refresh planning |
 | `suiforge/engine` | `src/engine/index.ts` (+ `autoseed.ts`, `seed-guard.ts`, `health.ts`) | Engine process manager, binary discovery/pull, seed helpers |
+| `suiforge/report` | `src/report/index.ts` | Run-record validation/write/read and Markdown report generation |
 
-There are no other public entry points. In particular the report generator
-(`src/report/`), the CLI internals (`src/cli/` — including `validateConfig`
+There are no other public entry points. The CLI internals (`src/cli/` — including `validateConfig`
 and `CONFIG_SCHEMA`), and the trace formatter (`src/cli/trace.ts`) are **not**
 package exports; importing them requires a path into the installed
 package's `dist/` and is not a supported API.
@@ -51,16 +51,22 @@ import { createFork, expectAbort, expectBalance } from 'suiforge';
 function createFork(opts?: CreateForkOptions): Promise<Fork>
 
 interface CreateForkOptions {
-  network?: string;          // default 'mainnet'
+  network?: 'mainnet' | 'testnet' | 'devnet';  // default 'mainnet'; validated, anything else throws
   checkpoint?: number;       // pin; omitted = engine forks latest at boot
   port?: number;             // default 9000 (owned mode)
   dataDir?: string;          // default '.suiforge/data' (owned mode)
   seedAddresses?: string[];  // owned mode boot seeds
   seedObjects?: string[];    // owned mode boot seeds
+  expectedSeedObjects?: Record<string, { version?: string|number|bigint; digest?: string }>;
+                             // owned mode: pin refs verified at boot
   binaryPath?: string;       // explicit sui-fork binary
   rpcUrl?: string;           // attach mode; must be loopback
   whale?: string;            // seeded, funded address deal()/ephemeral() draw from
+  treasuryCapId?: string;    // seeded TreasuryCap for dealCoin mint fallback
+  binarySource?: string;     // provenance label for binaryPath (trust gate)
+  binarySha256?: string;     // expected engine digest; mismatch refuses
   start?: boolean;           // owned mode only; false = construct, don't start
+  client?: any;              // CUSTOM RPC client: disclosed, stamp capped YELLOW (below)
 }
 ```
 
@@ -69,8 +75,14 @@ Two modes:
 - **Attach mode** (`rpcUrl` given): `assertLoopbackRpc` runs first — a
   mainnet or any non-loopback endpoint throws `MainnetRefusalError` before a
   client exists. The fork is assumed already running (e.g. via
-  `suiforge start`). `checkpoint`/`port`/`dataDir`/`seed*` are ignored in this
-  mode (seeds are a boot-time property of the running fork); `whale`,
+  `suiforge start`). Seeds are a boot-time property of the running fork and
+  **cannot be applied on attach**: passing non-empty
+  `seedAddresses`/`seedObjects` with `rpcUrl` throws (restart the fork with
+  those seeds, or omit them to attach with the running fork's actual
+  manifest — the CLI verifies that manifest against `suiforge.toml` and
+  refuses a mismatch). `checkpoint`/`port`/`dataDir` do not reconfigure the
+  running fork (passing `expectedSeedObjects` with `rpcUrl` also
+  throws); `whale`,
   `network`, and `binaryPath` are kept. `close()` is a no-op and
   `snapshot()`/`revert()` throw. `warp`/`advanceCheckpoint`/`status` shell
   out to the `sui-fork` binary, so attach mode still needs the binary
@@ -82,11 +94,32 @@ Two modes:
   Starting requires the engine binary (see `suiforge/engine` discovery);
   missing binary, invalid port/checkpoint/seeds, a different fork already
   pinned on the port, or a seed-manifest mismatch in an existing `dataDir`
-  all throw `Error` with the cause in the message.
+  all throw `Error` with the cause in the message. After boot, every
+  seeded object is verified against actual fork state (presence +
+  well-formed version/digest, plus `expectedSeedObjects` refs when
+  given); a missing/malformed/wrong-ref seed stops the engine and
+  throws `SeedIntegrityError` listing all problems — partial protocol
+  state never reads as a successful boot. `fork.verifySeedObjects(ids,
+  expected?)` runs the same check on demand (pure read).
 
 `whale` is normalized (invalid address throws) but not checked against the
 seed lists here — if it is not seeded at boot, `deal()` fails later with the
-coin-object balance it could enumerate (see `Fork.deal`).
+coin-object balance it could enumerate (see `Fork.deal`). There is no
+default whale on any network; on testnet/devnet fund one from the faucet
+(`faucet.testnet.sui.io` / `faucet.devnet.sui.io`), seed it, and pass it as
+`whale` (devnet whales evaporate at reset).
+
+`network` selects which chain's state is forked. Only `mainnet` carries
+the mainnet-equivalence stamp: testnet/devnet runs stamp at most YELLOW
+with the network named, reports link that network's explorer, and
+`verifyObjectAtCheckpoint` queries that network's GraphQL. In attach mode
+`network` declares the running fork's network (the CLI verifies it against
+`.suiforge/state.json`; bare SDK attach records the declared network in the
+journal). Bootability is bounded by the pinned engine's protocol ceiling —
+see [limitations §18/§23](limitations.md#23-multi-network-bounds-testnetdevnet).
+Network helpers are exported: `NETWORKS`, `assertNetwork`,
+`graphqlUrlForNetwork`, `explorerUrlForNetwork`, `explorerCheckpointUrl`,
+`explorerObjectUrl`, `networkCaveat`, `defaultGasPriceForNetwork`.
 
 ### `class Fork`
 
@@ -94,29 +127,53 @@ coin-object balance it could enumerate (see `Fork.deal`).
 class Fork {
   constructor(opts: ForkOptions)
   readonly rpcUrl: string
-  client: any                 // SuiGrpcClient unless injected
+  client: any                 // stock SuiGrpcClient unless custom (below)
+  readonly customClientUsed: boolean    // latched: any custom client this run
+  readonly customClientActive: boolean  // currently installed client is custom
   engine: Engine | null       // null in attach mode
-  readonly taint: TaintEntry[]
-  readonly journal: JournalEntry[]
+  readonly taint: readonly TaintEntry[]     // frozen snapshot copy per read
+  readonly journal: readonly JournalEntry[] // frozen snapshot copy per read
   readonly whale?: string
   readonly network: string    // default 'mainnet'
+  readonly currentPhase: Phase // getter-only, starts 'setup'; set via phase()
+  readonly network: 'mainnet' | 'testnet' | 'devnet'  // default 'mainnet'
   currentPhase: Phase         // starts 'setup'
 }
 
 interface ForkOptions {
   rpcUrl: string              // required; loopback asserted in constructor
-  client?: any                // inject a client (tests/advanced)
+  client?: any                // CUSTOM client (tests/advanced): disclosed, YELLOW cap
   engine?: Engine | null
   whale?: string
-  network?: string
+  network?: 'mainnet' | 'testnet' | 'devnet'
   binaryPath?: string
 }
 ```
 
 Constructing `Fork` directly is supported (that is how `createFork` builds
 one); the constructor asserts loopback before creating any client.
-`taint` and `journal` are live arrays — the run record and stamp are computed
-from them, so treat them as read-only (see [cheatcodes.md](cheatcodes.md)).
+`taint` and `journal` are **frozen snapshot copies**: storage is private,
+each read returns a fresh frozen array of frozen entries (nested journal
+fields deep-frozen), and a retained view does not grow. Mutating a view,
+assigning `fork.currentPhase`, or replacing/deleting these properties
+throws in strict mode — history grows only via `logTaint`/`logJournal`
+and the phase moves only via `fork.phase(p)`. Reads (`length`, iteration,
+`find`/`filter`/`map`, `JSON.stringify`, passing to `computeStamp`) work
+as before (see [cheatcodes.md](cheatcodes.md)).
+`taint` and `journal` are the run record/stamp inputs — treat them as
+read-only (see [cheatcodes.md](cheatcodes.md)).
+
+**Custom RPC clients are disclosed, never silent.** Passing `client` to
+`createFork`/`new Fork`, or assigning `fork.client = …` mid-run (even a
+`SuiGrpcClient` you built yourself — its endpoint was not verified),
+installs a custom client: it is journal-logged as kind `custom-client`,
+latched on `fork.customClientUsed`, written to the run record as
+`customClientUsed`, printed prominently in the report, and **caps the
+stamp at YELLOW** because its digests/balances are client-asserted, not
+engine-verified. Executes through it carry `customClient: true` in the
+journal. Omit `client` (stock loopback client) for a GREEN-eligible
+run. Calling `fork.client` directly bypasses journal/stamp either way.
+See [security.md](security.md#trust-boundary-custom-rpc-clients-and-in-process-pocs).
 
 #### `fork.phase(p)`
 
@@ -126,7 +183,34 @@ phase(p: 'setup' | 'exploit'): void
 
 Sets the phase subsequent taint entries are recorded under; journal-logged.
 Throws `Error` for any other value. Starts at `'setup'`; there is no
-automatic switching — tagging is the author's claim.
+automatic switching — tagging is the author's claim. Synchronous and
+unlocked: it relabels only future submissions (see operation lock below).
+
+#### Operation lock (concurrency semantics)
+
+`Actor.execute()`, `fork.deal()`, `fork.dealCoin()`, `fork.ephemeral()`,
+`fork.warp()`, `fork.advanceCheckpoint()`, `fork.snapshot()`,
+`fork.revert()`, and `publishPackage()` / `upgradePackage()`
+(`suiforge/move`, when passed this fork) serialize on a per-Fork FIFO
+mutex: concurrent submissions execute one at a time in submission
+order, each observing the previous operation's completed state, and
+journal/taint `seq` order matches submission order. Phase binds at
+**submission**, before enqueueing — a phase flip while an operation
+is queued neither downgrades a queued exploit operation nor upgrades
+a queued setup one. Internal compositions (ephemeral/dealCoin →
+deal/execute, publish/upgrade → execute) reenter inline under the
+outer hold and inherit its bound phase; that reentrancy requires an
+SDK-internal token user code cannot forge, so submitting an operation
+from inside a running operation's callback (e.g. a tx build plugin)
+rejects with a nested-operation error rather than deadlocking or
+interleaving. The lock releases on throw/abort/RPC error. There is no
+cancellation: queued operations run even if unawaited, and validation
+occurs at the front of the queue. Reads, `as()`, `phase()`, and
+`close()` are not serialized. The mutex is per `Fork` instance in one
+process — a second attached `Fork`, direct RPC, or CLI cheatcodes
+bypass it. `publishPackage(null, actor, ...)` /
+`upgradePackage(null, actor, ...)` have no fork lock to take; an SDK
+actor's inner `execute()` still serializes on its own Fork.
 
 #### `fork.as(address)`
 
@@ -293,7 +377,10 @@ If the copy fails during `snapshot()`, an engine restart is attempted and the
 error says so; if the replace fails during `revert()`, the snapshot is
 preserved and the engine is left stopped — the error names the snapshot
 path. Both are taint-logged (`snapshot`/`revert`, stamp-neutral housekeeping)
-and journal-logged. Note the restart resumes without seed arguments (the
+and journal-logged; the journal/taint themselves are never reverted.
+Both throw on a closed fork (they restart the engine, which would
+resurrect a fork `close()` shut down), and a snapshot whose engine
+restart fails names the snapshot id that landed in its error. Note the restart resumes without seed arguments (the
 data dir's seed manifest carries the scope), which rewrites `state.json`'s
 seed lists empty.
 
@@ -314,12 +401,13 @@ logTaint(kind: TaintEntry['kind'], detail: string): void
 ```
 
 Append to `journal` / `taint` (taint stamped with `currentPhase`). These are
-the same hooks the SDK itself uses; `suiforge/move` journals through them when
+the **only** append paths into the private provenance storage, and the same
+hooks the SDK itself uses; `suiforge/move` journals through them when
 present. Recording a privileged step you performed outside the SDK (e.g. a
 manual oracle refresh) via `logTaint` is the honest way to keep the stamp
 truthful — see [cheatcodes.md](cheatcodes.md#recording-steps-suiforge-cannot-see).
-`logTaint` does not validate `kind` at runtime; the stamp fails closed on
-unrecognised kinds.
+`logTaint` validates `kind`/`phase`/`strategy` at runtime and throws on
+unrecognised values; the stamp also fails closed on unrecognised kinds.
 
 ### `class Actor`
 
@@ -351,7 +439,9 @@ interface ExecuteOptions {
 ```
 
 Execute a `@mysten/sui` `Transaction` as this actor with empty signatures.
-Sets the sender; auto gas: price `DEFAULT_GAS_PRICE` (100), budget
+Sets the sender; auto gas: price = the fork network's reference gas price
+(mainnet `DEFAULT_GAS_PRICE` 100; testnet/devnet 1000 — `gasPrice`
+overrides), budget
 `DEFAULT_GAS_BUDGET` (50,000,000 MIST) capped at the actor's total SUI (coin
 objects + address balance) when smaller, and the fewest/largest SUI coin
 objects needed as gas payment (address balance tops up gas payment but
@@ -442,11 +532,28 @@ function fetchBalance(fork: Fork, address: string,
 ```
 
 Balance of one coin type (default `SUI_COIN_TYPE`) via the client's
-`getAllBalances` surface (stock `getBalance` is broken against the fork),
-paging up to 20 pages of 50 and summing entries whose normalized coin type
-matches. A missing entry means 0 — but reads are seed-bounded, so an
-unseeded address reads empty. Throws if the client exposes no
-`getAllBalances`.
+`listBalances`/`getAllBalances` surface (stock `getBalance` is broken
+against the fork), paging up to 20 pages of 50. A missing entry means
+0 — but reads are seed-bounded, so an unseeded address reads empty.
+Incomplete pagination **throws** (missing/invalid/repeated cursor,
+malformed page/entry, page-limit exhaustion) — it
+never returns a partial result. Throws if the client exposes neither `listBalances`
+nor `getAllBalances`.
+
+**Duplicate entries throw, everywhere.** A balance enumeration carries
+at most one entry per coin type — each entry is already that type's
+total (coin objects + address balance), not a part to be summed. A
+second entry for the same normalized coin type anywhere in the
+enumeration (same page or a later page; short/padded/spacing variants
+count as the same type; the queried type or any other) is malformed
+upstream data and throws `duplicate balance entry … refusing to
+double-count`. The identical rule and core message apply in SDK
+`fetchBalance`/`expectBalance`, runner `t.expectBalance` (both the
+SDK-delegated and fallback paths), and `BalanceProxy`
+`getBalance`/`listBalances`/`getAllBalances`. Summing is reserved for
+distinct `Coin<T>` *objects* (e.g. `selectCoinObjects` totals, the
+proxy's `getOwnedObjects` fallback), where each object is a part of a
+total — never for balance-enumeration entries.
 
 #### `selectGasCoins(client, address, opts?)`
 
@@ -461,7 +568,32 @@ Enumerate an address's SUI coin objects via `getOwnedObjects` (stock
 `getCoins` is broken against the fork), decoding each balance from the coin's
 BCS content, sorted largest-first (ties by object id). Pages up to 20×50
 objects. Seed-bounded: an unseeded address enumerates silently empty.
-Throws if `client.core.getOwnedObjects` is unavailable.
+Incomplete/malformed pagination, foreign-owned or conflicting-duplicate
+coins, and undecodable balances **throw** — never a partial list. Throws
+if `client.core.getOwnedObjects` is unavailable.
+
+#### `selectCoinObjects(client, address, coinType, opts?)`
+
+Same enumeration as `selectGasCoins` for an arbitrary `Coin<T>` type,
+with the same fail-closed pagination/ownership semantics.
+
+#### `verifyObjectAtCheckpoint(fork, objectId, checkpoint, opts?)`
+
+Compare an object's version/digest on the fork against the **fork
+network's** Sui GraphQL (`graphql.<network>.sui.io`)
+`object(atCheckpoint: checkpoint)` — a testnet fork is verified against
+testnet, never mainnet, and an explicit `{ network }` that disagrees with
+`fork.network` throws. `{ graphqlUrl }` overrides the endpoint (e.g. an
+archive provider for the same network). The checkpoint must equal the
+fork's actual starting checkpoint (`fork.status().forkedAtCheckpoint`) — a
+mismatch, or an unestablishable pin, throws, so a comparison against the
+wrong checkpoint cannot be mistaken for initial-state verification.
+Pass `{ allowArbitraryCheckpoint: true }` for an explicit
+arbitrary-checkpoint comparison. Returns `{ objectId, checkpoint,
+forkedAtCheckpoint, network, graphqlUrl, forkVersion, forkDigest,
+upstreamVersion, upstreamDigest, matches }` (`mainnetVersion`/
+`mainnetDigest` remain as deprecated aliases of the upstream values — on
+a testnet/devnet fork they hold that network's values, not mainnet's).
 
 #### `extractAbort(result)`
 
@@ -664,7 +796,9 @@ All planner types (`DealPlanInput`, `DealStrategy`, `DealStrategyKind`,
 `DealTaintLog`) are re-exported from `suiforge`. Note `recordStrategy`
 defaults `phase` to `'setup'` — executors must pass the fork's current
 phase explicitly or exploit-phase deals launder to YELLOW; `dealCoin`
-does.
+does. It appends to a caller-owned mutable array; `fork.taint` is a
+frozen snapshot, so `recordStrategy(fork.taint, …)` throws — on a live
+fork record via `fork.logTaint('deal', …)` instead.
 
 ### `class TaintJournal`
 
@@ -694,14 +828,17 @@ class TaintJournal {
 
 `TaintKind` here is wider than the SDK's: `'impersonate' | 'warp' | 'deal' |
 'advance' | 'snapshot' | 'revert' | 'execute' | 'epoch' | 'randomness' |
-'validator-read'`. Kinds are canonicalised (`' Validator_Read '` →
-`'validator-read'`); unknown kinds/phases and non-string details throw
-`TypeError` at record time. `privilegedExploit()` is true iff any RED
-cheatcode (including the `randomness:` detail marker) was recorded in
-the exploit phase — the stamp-RED condition. A `validator-read` (0x5)
-in exploit is YELLOW, not privileged: canonical protocols pass
-SuiSystemState permissionlessly, but the fictional validator set may
-skew staking rates/rewards/amounts. `serialize()` round-trips
+'validator-read' | 'denylist-read' | 'bridge-read'`. Kinds are
+canonicalised (`' Validator_Read '` → `'validator-read'`); unknown
+kinds/phases and non-string details throw `TypeError` at record
+time. `privilegedExploit()` is true iff any RED cheatcode (including
+detail markers) was recorded in the exploit phase — the stamp-RED
+condition. A `validator-read` (0x5) or `denylist-read` (0x403) in
+exploit is YELLOW, not privileged: canonical protocols pass
+SuiSystemState/DenyList permissionlessly, but the fictional
+validator set may skew staking rates/rewards/amounts and deny-list
+updates are frozen at the pin. A `bridge-read` (0x9) in exploit is
+RED: the fork bridge committee/limiter is fictional. `serialize()` round-trips
 through `deserialize()`, which also accepts the parsed object, a bare
 `TaintEntry[]` (a run record's `taint` field), or `{entries, phase?,
 version?}`; when no phase is stored it is inferred from the last entry
@@ -712,7 +849,8 @@ cannot be parsed never degrades into an empty, clean-looking one.
 `TAINT_KINDS`, `CHEATCODE_KINDS`, `SerializedTaintJournal`, and
 `TaintJournalOptions` are source-level exports of the taint module; only
 `TaintJournal` itself is re-exported from `suiforge`. The cheatcode kinds are
-`impersonate, deal, warp, advance, epoch, randomness, validator-read`;
+`impersonate, deal, warp, advance, epoch, randomness, validator-read,
+denylist-read, bridge-read`;
 `execute` is the permissionless path and `snapshot`/`revert` are housekeeping.
 
 ---
@@ -738,6 +876,7 @@ interface RunForkTestsOptions {
   dir: string
   fork: any
   isolation?: boolean
+  attached?: boolean
 }
 interface ForkTestResult {
   name: string
@@ -746,6 +885,21 @@ interface ForkTestResult {
   warning?: string
   gasUsed?: number | bigint
   durationMs?: number
+  provenance?: TestProvenance
+}
+interface TestProvenance {
+  testId: string
+  testName: string
+  snapshotId: string | null
+  journalIndexRange: [number, number] // [start, end) into fork.journal
+  taintIndexRange: [number, number]
+  journalSeqRange: [number, number] | null // inclusive seq min/max in slice
+  taintSeqRange: [number, number] | null
+  reverted: boolean
+  attached: boolean
+  isolation: { requested: boolean; available: boolean;
+               achieved: boolean; reason?: string }
+  complete?: boolean // false if journal/taint identity changed mid-test
 }
 ```
 
@@ -762,6 +916,22 @@ when the test throws). `isolation: false` opts out even when available;
 loud warning on every result. A snapshot failure also falls back to
 un-isolated with a warning; a **revert failure fails the test**. The runner
 never touches `fork.phase(...)` — phase tagging is the author's claim.
+
+Attached forks (`attached: true`, e.g. `suiforge test` against a
+`suiforge start` fork): snapshot/revert need an owned engine, so isolation
+cannot be achieved — but it is still **requested by default** and every
+result warns loudly and discloses `provenance.isolation`
+requested/available/achieved. It is never silently disabled; only an
+explicit `isolation: false` opts out (still disclosed).
+
+Every instrumented result carries `provenance` (above): the test's slice
+of the global journal/taint, its snapshot id, and whether it was
+reverted. Pass the slices to `computeStamp(taint, { journal, attached,
+provenance })` for per-test stamps plus a labelled aggregate stamp:
+exploit steps from separately-reverted tests cap the aggregate at YELLOW
+(they were not one continuous sequence), and attached runs cap at YELLOW
+(pre-attach state is not in the journal). Without `provenance`,
+`computeStamp` keeps the legacy whole-journal grading.
 
 Results carry `durationMs` (test body only) and `gasUsed` (sum of journal
 `gasUsed` added by the test; absent when no entry carried gas data — never
@@ -798,7 +968,7 @@ forms. `TestHelpers`:
 | `t.assertEqual` | `<T>(actual, expected, message?) => void` | Deep-strict equality (bigint-safe); throws showing both values. |
 | `t.expectAbort` | `(p \| (() => p), code?) => Promise<unknown>` | Like SDK `expectAbort`, but also accepts a thunk. Resolves with the caught error / abort result. |
 | `t.expectEvent` | `(result, typeIncludes) => any` | Synchronous; same semantics as SDK `expectEvent`. |
-| `t.expectBalance` | `(fork, address, coinType, expected) => Promise<void>` or bound `(address, coinType, expected)` | Exact balance; `expected` is `bigint \| number \| string`. Delegates to SDK `expectBalance` when importable, else reads `listBalances`/`getAllBalances` via `fork.client`. Seed-bounded like every balance read. |
+| `t.expectBalance` | `(fork, address, coinType, expected) => Promise<void>` or bound `(address, coinType, expected)` | Exact balance; `expected` is `bigint \| number \| string`. Delegates to SDK `expectBalance` when importable, else reads `listBalances`/`getAllBalances` via `fork.client`. Duplicate coin-type entries in the enumeration throw (never summed) on both paths, exactly as in SDK `fetchBalance`. Seed-bounded like every balance read. |
 | `t.expectObject` | `(fork, id, predicate) => Promise<any>` or bound `(id, predicate)` | Fetch an object by id via `fork.client` and assert `predicate` holds: a function `(obj) => boolean \| Promise<boolean>`, or an expected-subset object matched deeply (`ObjectPredicate`). Returns the fetched object. |
 
 ### `formatResults(results)`
@@ -841,6 +1011,11 @@ interface BuildPackageOptions {
   suiBin?: string             // explicit sui CLI path
   buildEnv?: string | null    // --build-env value; default 'mainnet'; null = never pass
   timeoutMs?: number          // compiler timeout; default 300_000
+  expectedSuiVersion?: string // opt-in strict compiler-version match
+  offline?: boolean           // refuse git-dependency builds; default SUIFORGE_OFFLINE=1
+  env?: Record<string, string | undefined> // env for SUIFORGE_OFFLINE
+  onWarn?: (message: string) => void       // git-dependency warning sink (default stderr)
+  fork?: MoveFork | null      // journal sink for the git-dependency warning
 }
 interface BuiltPackage {
   modules: string[]           // base64 bytecode, as emitted
@@ -851,6 +1026,7 @@ interface BuiltPackage {
   suiBin: string
   usedBuildEnv: boolean       // false on the no---build-env fallback retry
   stderr: string              // compiler stderr
+  gitDependencies: GitDependency[] // declared git deps found pre-build (may have fetched)
 }
 interface PublishOptions extends BuildPackageOptions {
   built?: BuiltPackage        // pre-built; skip compilation
@@ -881,6 +1057,18 @@ const CLOCK_OBJECT_ID: string             // padded 0x…06
   raw, error?}`. The pinned compiler is `SUI_COMPILER_PIN = '1.85.3'`;
   builds record `built.suiVersion`, and `expectedSuiVersion` opts into
   strict matching (throws before compiling).
+- Git dependencies: builds are **not network-free** when `Move.toml`
+  declares git dependencies — the compiler clones/fetches them before
+  compiling. `buildPackage`/`publishPackage`/`upgradePackage` scan
+  `Move.toml` pre-build (transitively through local path dependencies;
+  `dependencies`, `dev-dependencies`, `dep-replacements`), warn
+  prominently on stderr (`opts.onWarn`) and journal on the fork, and
+  throw `GitDependencyError` (`code: 'SUIFORGE_GIT_DEPENDENCIES'`,
+  carrying `.scan`) before compiling when `SUIFORGE_OFFLINE=1` or
+  `opts.offline`. Unscannable manifests fail closed offline.
+  `scanMoveDependencies(dir)`, `guardGitDependencies(dir, opts?)` and
+  `isOfflineEnv(env?)` are exported for preflight checks. Skipped when
+  `opts.built` is supplied (no compilation, nothing can fetch).
 - `buildPackage(dir, opts?): Promise<BuiltPackage>` — compile with
   `sui move build --dump-bytecode-as-base64 --no-tree-shaking --build-env
   mainnet --path <dir>`, retrying without `--build-env` only when the CLI
@@ -1195,7 +1383,8 @@ interface Stamp {
 }
 interface TaintEntry {           // stamp's wider view
   kind: 'impersonate' | 'warp' | 'deal' | 'advance' | 'snapshot' | 'revert'
-      | 'execute' | 'epoch' | 'randomness' | 'validator-read' | (string & {})
+      | 'execute' | 'epoch' | 'randomness' | 'validator-read'
+      | 'denylist-read' | 'bridge-read' | (string & {})
   phase: 'setup' | 'exploit' | (string & {})
   detail: string
   at: string
@@ -1219,8 +1408,10 @@ const STAMP_SUMMARIES: Record<StampColor, string>
   only for exploit-phase plain `execute` with at least one exploit
   step and a recorded fresh pin; setup cheatcodes / stale pin / no
   exploit steps / exploit-phase `validator-read` (0x5, canonical
-  permissionless argument, fictional validator set) are YELLOW;
-  privileged (impersonate/deal/warp/advance/epoch/randomness) or
+  permissionless argument, fictional validator set) /
+  `denylist-read` (0x403, real seeded state, updates frozen at the
+  pin) are YELLOW; privileged (impersonate/deal/warp/advance/epoch/
+  randomness/`bridge-read` 0x9, fictional bridge committee/limiter) or
   unrecognised exploit-phase steps, setup-labelled RED cheatcodes
   interleaved between exploit steps, impersonated-execute detail
   markers in the exploit phase, and malformed journals/entries are
@@ -1236,6 +1427,44 @@ const STAMP_SUMMARIES: Record<StampColor, string>
 - `formatStamp(stamp): string` — `🟢 GREEN — <summary>` plus indented
   reason lines. Fail-closed: an unknown colour renders RED, never green,
   and a GREEN stamp carrying downgrade reasons renders YELLOW.
+
+---
+
+## `suiforge/report` — run records and report generation
+
+```js
+import {
+  writeRunRecord, readRunRecord, generateReport,
+  computeRecordIntegrity, verifyRecordIntegrity, canonicalRecordJson,
+} from 'suiforge/report';
+```
+
+- `writeRunRecord(dir, rec): string` — validate and persist
+  `<dir>/<id>.json` (create-only, symlink-safe). Stamps schema v2
+  and computes the `integrity` block (below), overwriting any
+  caller-supplied schema version or chain. The caller's object is
+  not mutated; read the record back for the persisted form.
+- `readRunRecord(path): RunRecord` — shape-validate, then verify
+  the integrity chain. A tampered v2 record (edited/deleted/
+  reordered journal or taint entry; edited pin, seed manifest,
+  tests, or any other covered field; chain deleted) throws.
+  Pre-v2 records without a chain are returned as unverified-legacy.
+- `generateReport(rec): string` — Markdown report; recomputes the
+  stamp (never trusts the stored one) and verifies integrity
+  independently: failure forces RED plus an integrity-failure
+  watermark, legacy is marked **unverified-legacy** with the stamp
+  graded as before, verified prints the record digest.
+- `computeRecordIntegrity(rec)` / `verifyRecordIntegrity(rec)` —
+  the sha256 journal/taint hash-chains (genesis bound to run id +
+  startedAt + schema) and whole-record digest. Verification returns
+  `{ status: 'verified' | 'legacy' | 'failed', ok, legacy, reasons,
+  recordDigest?, journalHead?, taintHead? }` and never throws.
+  `canonicalRecordJson(value)` is the stable serialization both use
+  (sorted keys, JSON normalization; identical across a JSON
+  round-trip). Honest boundary: no signing key, so a wholly forged
+  self-consistent record verifies — the chain detects post-write
+  edits only against a digest trusted out-of-band. See
+  [security.md](security.md) Rail 5.
 
 ---
 
@@ -1330,11 +1559,16 @@ export default BalanceProxy
   e.g. after a revert removed a fresh on-fork address) and returns whether
   it was seeded.
 - `listBalances(owner)` / `getAllBalances(owner)` — all balances for a seeded
-  owner, aggregated across upstream pages and duplicate coin types, coin
-  types normalized, balances as decimal strings. Owner may be a string or
-  `{address}` / `{owner}`; `{limit, cursor}` pages over the aggregated list
-  (cursor is an opaque offset string from a previous call). Unseeded owner
-  throws `UnseededAddressError` — never a silent empty list.
+  owner, collected across upstream pages, coin types normalized, balances
+  as decimal strings. A duplicate coin type in the upstream enumeration
+  (any page, any address/spacing form) is malformed and throws
+  `BalanceProxyUnavailableError` (`duplicate balance entry … refusing to
+  double-count`) — duplicates are never summed, matching SDK
+  `fetchBalance`. Only the `getOwnedObjects` fallback sums, over distinct
+  coin objects. Owner may be a string or `{address}` / `{owner}`;
+  `{limit, cursor}` pages over the collected list (cursor is an opaque
+  offset string from a previous call). Unseeded owner throws
+  `UnseededAddressError` — never a silent empty list.
 - `getBalance(owner, coinType?)` — one coin type (default SUI), synthesized
   from `listBalances`; a missing entry is a true 0, but only because the
   owner is seeded. Returns `{coinType, balance, totalBalance}`.
@@ -1390,12 +1624,13 @@ interface PriceReading {
   validityMs?: number           // per-asset window; overrides call default
   timestampUnit?: TimestampUnit // unit of updatedAtMs when not ms
   source?: string               // object id / keeper API, for reports
+  epoch?: number | bigint | string // epoch recorded in, when the feed carries one
 }
 type PriceReadingInput = Omit<PriceReading, 'updatedAtMs' | 'price'> & {
   updatedAtMs: TimestampInput
   price: string | number | bigint
 }
-type StalenessStatus = 'fresh' | 'stale' | 'future-dated' | 'invalid-price'
+type StalenessStatus = 'fresh' | 'stale' | 'future-dated' | 'invalid-price' | 'epoch-mismatch'
 interface StalenessVerdict {
   asset: string
   price: string
@@ -1413,6 +1648,8 @@ interface StalenessVerdict {
   reason: string
   timestampUnitInferred?: TimestampUnit
   source?: string
+  epoch?: number                // reading epoch, when supplied
+  forkEpoch?: number            // fork epoch judged against, when supplied
 }
 interface CheckStalenessOptions {
   validityMs?: number
@@ -1420,6 +1657,7 @@ interface CheckStalenessOptions {
   futureSkewMs?: number         // default 0: any future date is flagged
   inferTimestampUnit?: boolean  // default: infer epoch-seconds
   requirePositivePrice?: boolean // default true
+  forkEpoch?: number | bigint | string // fork epoch at the pin (status().epoch)
 }
 ```
 
@@ -1437,8 +1675,15 @@ interface CheckStalenessOptions {
   are `invalid-price` (Navi aborts 1502 for those too) unless
   `requirePositivePrice: false`. Duplicate asset ids throw
   `OracleInputError` — two readings for one asset is a seeding bug.
+  When `forkEpoch` is passed, a reading carrying an `epoch` from a
+  different epoch is `epoch-mismatch` even if fresh by timestamp (the
+  fork epoch is frozen at the pin; warp does not advance it), and
+  `planOracleRefresh` routes epoch/future-dated-only verdicts to
+  `investigate-clock`. Hand-built/deserialized verdicts are
+  consistency-checked (`usable` must match `status`) in
+  summarize/plan/assert — a forged `stale`+`usable:true` verdict throws.
 - `summarizeStaleness(verdicts): StalenessSummary` — counts
-  (`total/fresh/stale/futureDated/invalidPrice`), `allUsable`,
+  (`total/fresh/stale/futureDated/invalidPrice/epochMismatch`), `allUsable`,
   `unusableAssets` in reading order, `worstAsset`, `maxAgeMs`,
   `minRemainingMs` (nulls when empty).
 - `formatDuration(ms): string` — human duration (`6,137s`, `15s`, `250ms`,
@@ -1568,13 +1813,19 @@ const ENGINE_BINARY_IN_IMAGE: 'usr/local/bin/sui-fork'
 ```ts
 class MainnetRefusalError extends Error
 function assertLoopbackRpc(url: string): void
+function normalizeLoopbackRpcUrl(url: string): string
 function assertLoopbackRpcAddr(rpcAddr: string): { host: string; port: number }
 ```
 
 Only `127.0.0.1`, `localhost`, and `::1` are allowed (http/https for the URL
-form; `host:port` / `[::1]:port` for the addr form, port 1–65535). Anything
-else — mainnet fullnodes, LAN addresses, `0.0.0.0`, other `127.0.0.0/8`
-addresses, unparseable input — throws `MainnetRefusalError`. A fork keeps
+form; `host:port` / `[::1]:port` for the addr form, port 1–65535).
+`normalizeLoopbackRpcUrl` returns the canonical endpoint actually used:
+numeric host (`localhost` → `127.0.0.1`, so no DNS lookup decides the
+destination), explicit port, no credentials/query/fragment (those are
+refused, as is port 0). `Fork.rpcUrl` is always this canonical form, and
+`assertLoopbackRpcAddr('localhost:9000')` returns host `127.0.0.1`.
+Anything else — mainnet fullnodes, LAN addresses, `0.0.0.0`, `[::]`, other
+`127.0.0.0/8` addresses, unparseable input — throws `MainnetRefusalError`. A fork keeps
 mainnet chain identity and Sui transactions carry no chain-id, so this is a
 hard safety rail, not a convenience.
 
@@ -1596,7 +1847,7 @@ itself also works); returns `null` when missing or corrupt.
 
 ```ts
 interface ForkConfig {
-  network?: string            // default 'mainnet'; must be non-empty
+  network?: 'mainnet' | 'testnet' | 'devnet'  // default 'mainnet'
   checkpoint?: number         // non-negative integer; omitted = latest
   port?: number               // default 9000
   dataDir: string             // required
@@ -1620,7 +1871,9 @@ class Engine {
 ```
 
 The constructor validates eagerly: `dataDir` required; port integer
-1–65535; checkpoint a non-negative integer when given; network non-empty;
+1–65535; checkpoint a non-negative integer when given; network one of
+`mainnet | testnet | devnet` (custom GraphQL URLs are fenced out — see
+[configuration](configuration.md#network));
 seed entries `0x` + 1–64 hex (deduplicated case-insensitively); `rpcAddr`
 loopback or `MainnetRefusalError`. State lives beside the data dir
 (`<dataDir>/../state.json`, `<dataDir>/../engine.log`).

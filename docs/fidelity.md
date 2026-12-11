@@ -147,12 +147,19 @@ better stamp and a worse report — reviewers will read the journal.
 
 | Stamp | Condition | Reading |
 |---|---|---|
+| 🟢 **GREEN** | Mainnet fork; exploit phase is plain `execute` only — permissionless, own funded account, no cheatcodes — and the pin is recorded and fresh (≤ 24 h old by default). | Evidence at the pinned checkpoint, subject to the non-guarantees below — not a mainnet guarantee. |
+| 🟡 **YELLOW** | Cheatcodes confined to setup (`impersonate` / `deal` / `warp` / `advance`, and likewise `epoch` / `randomness` / `validator-read` in setup), and/or a stale pin (> 24 h), and/or no exploit steps recorded yet, and/or a validator/system-state read inside the exploit (`validator-read`, 0x5 SuiSystemState — canonical protocols pass 0x5 permissionlessly, but the fork validator set is fictional so staking rates/rewards/amounts may differ; re-pin + rerun), and/or a non-mainnet fork network (testnet/devnet prove nothing about mainnet). | Real path, but starting state, amounts, or timing may differ from mainnet today. Re-pin and rerun; explain how setup state is obtainable permissionlessly. |
 | 🟢 **GREEN** | Exploit phase is plain `execute` only — permissionless, own funded account, no cheatcodes — and the pin is recorded and fresh (≤ 24 h old by default). | Evidence at the pinned checkpoint, subject to the non-guarantees below — not a mainnet guarantee. |
-| 🟡 **YELLOW** | Cheatcodes confined to setup (`impersonate` / `deal` / `warp` / `advance`, and likewise `epoch` / `randomness` / `validator-read` in setup), and/or a stale pin (> 24 h), and/or no exploit steps recorded yet, and/or a validator/system-state read inside the exploit (`validator-read`, 0x5 SuiSystemState — canonical protocols pass 0x5 permissionlessly, but the fork validator set is fictional so staking rates/rewards/amounts may differ; re-pin + rerun). | Real path, but starting state, amounts, or timing may differ from mainnet today. Re-pin and rerun; explain how setup state is obtainable permissionlessly. |
+| 🟡 **YELLOW** | Cheatcodes confined to setup (`impersonate` / `deal` / `warp` / `advance`, and likewise `epoch` / `randomness` / `validator-read` in setup), and/or a stale pin (> 24 h), and/or no exploit steps recorded yet, and/or a validator/system-state read inside the exploit (`validator-read`, 0x5 SuiSystemState — canonical protocols pass 0x5 permissionlessly, but the fork validator set is fictional so staking rates/rewards/amounts may differ; re-pin + rerun), and/or a **custom RPC client** was used (`opts.client` / `fork.client` assignment; journal kind `custom-client`, record field `customClientUsed`) — its evidence is client-asserted, not engine-verified, so the stamp is capped at YELLOW and the report discloses it; rerun with the stock client for GREEN. | Real path, but starting state, amounts, or timing may differ from mainnet today. Re-pin and rerun; explain how setup state is obtainable permissionlessly. |
 | 🔴 **RED** | A privileged step inside the exploit phase itself: impersonation, deal, warp, advance, epoch, or randomness. | Payout path only. Not proven permissionless. |
 
 Details that matter:
 
+- **Network-aware.** The stamp summary names the fork network
+  (`mainnet fork — …`, `testnet fork — …`). Only mainnet can stamp
+  GREEN; testnet/devnet cap at YELLOW, and an unknown/invalid recorded
+  network fails closed to YELLOW. Omitting `opts.network` is the legacy
+  call with the historical summary — the CLI and report always pass it.
 - **Fail-closed.** An entry whose phase is not explicitly `setup` is
   treated as exploit-phase. An unrecognised exploit-phase kind is RED —
   GREEN means exploit `execute` only. A malformed journal entry is RED.
@@ -324,6 +331,9 @@ never claimed as support.
 | Tx-bytes sender/gas-owner laundering | SUPPORTED | parsed + tainted at execute |
 | Stored-stamp tampering | SUPPORTED | report recomputes stamp from journal |
 | Stale-pin YELLOW | SUPPORTED | pin age wired at both CLI stamp and report-regeneration sites; unknown age fails closed YELLOW |
+| Post-write record tampering (edit/delete/reorder journal or taint; edit pin/seed-manifest/tests) | SUPPORTED | schema-v2 sha256 hash-chain + whole-record digest; read refuses, regeneration forces RED + integrity watermark |
+| Pre-v2 record without a chain | SUPPORTED (fenced) | readable, stamp graded as before, marked unverified-legacy in every report |
+| Wholly forged self-consistent record | NOT PREVENTED | no signing key — chain detects post-write edits only against a digest trusted out-of-band; see [security.md](security.md) Rail 5 |
 
 ## See also
 

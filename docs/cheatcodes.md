@@ -114,9 +114,11 @@ Owned-engine mode only. `snapshot()` stops the engine, copies the data dir
 to `<dataDir>.snapshots/<id>`, restarts, and returns the id; `revert(id)`
 replaces the data dir with the copy and restarts (snapshot kept). This is
 what `suiforge test` uses for per-test isolation when it booted the fork
-itself; attached forks cannot snapshot, so attached test runs share state.
+itself; attached forks cannot snapshot, so attached test runs share state —
+loudly warned per test and disclosed in the record/report, never silently
+(isolation is still requested unless `--no-isolation` is passed).
 
-Taint: `snapshot` / `revert` entries — stamp-neutral housekeeping in either
+Taint: `snapshot` / `revert` entries — housekeeping in either
 phase, and they do not count as exploit steps. The journal and taint arrays
 themselves are **not** reverted: they are the record of everything that
 happened, including across reverts. A cheatcode used before a revert still
@@ -187,6 +189,55 @@ Rules of thumb:
   and can happen in either phase — but remember reads are seed-bounded and
   pin-time.
 
+## Concurrency: operations serialize, phase binds at submission
+
+State-mutating operations on one `Fork` — `actor.execute()`,
+`fork.deal()`, `fork.dealCoin()`, `fork.ephemeral()`, `fork.warp()`,
+`fork.advanceCheckpoint()`, `fork.snapshot()`, `fork.revert()`, and
+`publishPackage()` / `upgradePackage()` from `suiforge/move` — run
+under a per-Fork FIFO mutex. Submitting several without awaiting
+(`Promise.all([...])`) is safe: they execute one at a time, in
+submission order, each seeing the previous one's completed state.
+A deal's coin enumeration cannot race another deal spending the same
+coin objects, a warp cannot move the Clock between an execute's gas
+selection and its submission, and a snapshot waits for a pending
+execute before stopping the engine. Journal/taint `seq` order is
+therefore the order operations were submitted in.
+
+Each operation's phase is bound **at submission** (when you call it),
+not when it reaches the front of the queue. Flipping phase while an
+operation is queued neither downgrades a queued exploit-phase
+operation to setup nor upgrades a queued setup operation to exploit:
+
+```js
+fork.phase('exploit');
+const execP = attacker.execute(tx); // exploit, even if queued
+fork.phase('setup');
+const warpP = fork.warp(60);        // setup, runs after the execute
+await Promise.all([execP, warpP]);  // setup warp between exploit
+                                    // steps still stamps RED
+```
+
+`fork.phase()` itself is synchronous and unlocked: it relabels only
+future submissions. Internal compositions (`ephemeral` → `deal` →
+`execute`, `dealCoin` → `deal`/`execute`, publish/upgrade →
+`execute`) run inline under the outer operation's hold and inherit
+its bound phase. The lock is released on throw, Move abort, and RPC
+error alike; queued operations then proceed.
+
+Limits: there is no cancellation — a queued operation runs even if
+you stop awaiting it, and argument validation happens when it reaches
+the front of the queue. Submitting an operation from *inside* a
+running operation's callback (e.g. a transaction build plugin) and
+awaiting it there rejects with a nested-operation error instead of
+deadlocking; submit it after the outer operation completes. Reads
+(`status`, `balance`, object/dynamic-field fetches), `fork.as()`,
+`fork.phase()`, and `fork.close()` are not serialized — a read can
+observe state mid-operation, and `close()` is a teardown escape
+hatch, so do not call it with operations pending. The mutex is
+per `Fork` instance in one process: a second `Fork` attached to the
+same fork RPC, direct RPC calls, and CLI cheatcodes bypass it.
+
 ## The taint journal
 
 `fork.taint` is the phase-tagged record of every privileged step, and the
@@ -207,12 +258,12 @@ What gets recorded, and when:
 | Step | Kind | Phase |
 | --- | --- | --- |
 | `fork.as(addr)` | `impersonate` (deduped per phase+address) | current |
-| Impersonated `actor.execute(tx)` | `execute` | current |
+| Impersonated `actor.execute(tx)` | `execute` | at submission |
 | Ephemeral `actor.execute(tx)` | — (journal only) | — |
-| `fork.deal(...)` (incl. inside `ephemeral`) | `deal` | current |
-| `fork.warp(...)` | `warp` | current |
-| `fork.advanceCheckpoint()` | `advance` | current |
-| `fork.snapshot()` / `fork.revert(id)` | `snapshot` / `revert` | current |
+| `fork.deal(...)` (incl. inside `ephemeral`) | `deal` | at submission |
+| `fork.warp(...)` | `warp` | at submission |
+| `fork.advanceCheckpoint()` | `advance` | at submission |
+| `fork.snapshot()` / `fork.revert(id)` | `snapshot` / `revert` | at submission |
 | `fork.logTaint(kind, detail)` | as given | current |
 
 `fork.journal` is the wider record: every action (attach/create, phase
@@ -221,15 +272,25 @@ switches, executes with digest and net gas, deals, warps, publishes via
 record written by `suiforge test`/`run` carries both arrays, the pin, the
 seeds, and the stamp; `suiforge report` renders them.
 
-Two integrity notes. First, on a live `Fork` the arrays are exposed directly
-(`fork.taint`, `fork.journal`) — treat them as read-only; rewriting history
-would only fool your own stamp, and the report shows the journal. Second,
+Two integrity notes. First, on a live `Fork` the provenance storage is
+private: `fork.taint` / `fork.journal` return a fresh **frozen snapshot
+copy** per read (entries frozen, nested journal fields deep-frozen) and
+`fork.currentPhase` is getter-only. `push`/`splice`/`delete` on a view,
+assigning `fork.currentPhase = 'setup'`, or replacing the properties
+throws in strict mode — history grows only via `fork.logTaint` /
+`fork.logJournal`, and the phase moves only via `fork.phase(p)`. A
+retained view does not grow; re-read the property for the current log.
+Second,
 the standalone `TaintJournal` class (exported from `suiforge`) is the
 append-only, validated form for recording steps yourself: copies out,
 unknown kinds throw, serialization round-trips, and it additionally accepts
-the `epoch` / `randomness` (RED in exploit) and `validator-read`
-(YELLOW in exploit — canonical 0x5 argument) kinds. `Fork` does not
-use it internally.
+the `epoch` / `randomness` / `bridge-read` (RED in exploit — 0x9's
+committee/limiter is fictional) and `validator-read` / `denylist-read`
+(YELLOW in exploit — canonical 0x5 / 0x403 arguments; DenyList is
+real seeded state with updates frozen at the pin) kinds. `Fork` does
+not use it internally. `Actor.execute` auto-journals all five
+fidelity kinds when a PTB detectably touches them (object inputs
+`0x5`/`0x7`/`0x8`/`0x9`/`0x403`, framework/bridge-package targets).
 
 ### Recording steps SuiForge cannot see
 
@@ -249,7 +310,8 @@ The stamp also recognises detail markers: privilege riding on an entry's
 detail text counts in that entry's phase, whatever the entry kind is.
 Markers exist for every privileged kind (`impersonate:`, `deal:`, `warp +…`,
 `advanceCheckpoint`, `epoch transition`, `randomness:`, `validator-read:`,
-…; a colon/`=` or the SDK's own phrasing is required, so prose merely
+`denylist-read:`, `bridge-read:`, …; a colon/`=` or the SDK's own
+phrasing is required, so prose merely
 mentioning randomness does not false-positive). So
 `fork.logTaint('execute', 'randomness: read 0x8')` in the exploit phase is
 RED, as it should be — and so is the SDK's own impersonated-execute entry
@@ -264,8 +326,10 @@ proves.
 
 - 🟢 **GREEN** — at least one exploit-phase step, every exploit-phase step
   is plain `execute` (snapshot/revert housekeeping aside), no setup
-  cheatcodes, and the pin is fresh. Fork pass = mainnet pass at the pinned
-  checkpoint, subject to the fidelity non-guarantees. Note what this
+  cheatcodes, the pin is fresh, the seed manifest is verified, and the
+  engine is the pinned build. Evidence at the pinned checkpoint on a
+  locally forked state — not a mainnet guarantee, and subject to the
+  fidelity non-guarantees. Note what this
   requires in practice: funding the attacker with `deal`/`ephemeral` is a
   setup cheatcode, so the common pattern stamps YELLOW, not GREEN. GREEN is
   for exploits run entirely from an already-funded, seeded account with no
@@ -273,11 +337,14 @@ proves.
 - 🟡 **YELLOW** — real path, but the starting state, amounts, or timing may
   differ from mainnet today. Triggers: any cheatcode confined to setup
   (`impersonate`, `deal`, `warp`, `advance`, `epoch`, `randomness`,
-  `validator-read`, or an unrecognised setup kind); a
-  validator/system-state read inside the exploit (`validator-read`,
-  0x5 — canonical protocols pass 0x5 permissionlessly, but the fork
-  validator set is fictional so staking rates/rewards/amounts may
-  differ; re-pin + rerun); pin freshness that is
+  `validator-read`, `denylist-read`, `bridge-read`, or an
+  unrecognised setup kind); a validator/system-state or deny-list
+  read inside the exploit (`validator-read`, 0x5 — canonical
+  protocols pass 0x5 permissionlessly, but the fork validator set is
+  fictional so staking rates/rewards/amounts may differ;
+  `denylist-read`, 0x403 — real seeded state, but deny-list
+  updates/activation are frozen at the pin so who is denied may
+  differ; re-pin + rerun either way); pin freshness that is
   stale or not positively verifiable (age over `staleAfterMs`, default 24h,
   or an unparseable/negative/infinite/far-future pin age — when both
   `pinnedAt`/`checkpointAgeMs` are supplied the staler source wins; the
@@ -290,8 +357,10 @@ proves.
   legacy taint-only call's reason names that blind spot).
 - 🔴 **RED** — payout path only, not proven permissionless. Triggers: any
   privileged kind in the exploit phase (`impersonate`, `deal`, `warp`,
-  `advance`, `epoch`, `randomness`, including detail markers — but not
-  `validator-read`, which is YELLOW above); a setup-labelled cheatcode
+  `advance`, `epoch`, `randomness`, `bridge-read` — 0x9's bridge
+  committee/limiter is fictional — including detail markers, but not
+  `validator-read`/`denylist-read`, which are YELLOW above); a
+  setup-labelled cheatcode
   **interleaved between exploit steps**
   (phase flipping cannot launder a mid-exploit cheatcode — setup entries
   after the last exploit step stay YELLOW, since they cannot have affected
@@ -317,10 +386,12 @@ Mechanics worth knowing:
 - Reasons are deduped per trigger with a `(×N)` count, RED reasons first.
   `formatStamp` renders the colour, summary, and reasons, and renders an
   unknown colour as RED.
-- The stamp judges the journal, not the chain: it cannot see unrecorded
-  privilege, unseeded reads, stale oracles, or a pin on the wrong network.
-  A GREEN stamp on a testnet fork or over unseeded state is still worthless
-  — the stamp is one line of the report, not the whole proof.
+- The stamp judges the journal plus the recorded network, not the chain:
+  it cannot see unrecorded privilege, unseeded reads, or stale oracles.
+  It is network-aware — only a mainnet fork can stamp GREEN; testnet/devnet
+  runs cap at YELLOW with the network named. A GREEN stamp over unseeded
+  state is still worthless — the stamp is one line of the report, not the
+  whole proof.
 
 ## What has no cheatcode, and what to do instead
 

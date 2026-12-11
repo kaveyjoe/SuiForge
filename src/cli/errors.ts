@@ -436,7 +436,7 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
       msg,
       [
         'SuiForge only ever talks to a loopback fork — impersonation transactions',
-        'carry mainnet chain identity and would be replayable on the real network.',
+        'carry the chain identity of the forked network and would be replayable there.',
         'Point it at the local fork instead:',
         '',
         'suiforge start',

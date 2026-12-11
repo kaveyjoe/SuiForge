@@ -17,7 +17,7 @@ This reference is grounded in `src/cli/main.ts` and `src/cli/publish-cmd.ts`
 suiforge [--json] <command> [options]
 
 Commands:
-  init [--checkpoint N] [--port P] [--network X] [--force]
+  init [--checkpoint N] [--port P] [--network mainnet|testnet|devnet] [--force]
                         write suiforge.toml + .suiforge/ layout
   start                 start the fork (prints the fidelity banner)
   stop                  stop the fork (idempotent)
@@ -116,7 +116,7 @@ human mode the error goes to stderr; stdout is left for results.
 
 ## Commands
 
-### `suiforge init [--checkpoint N] [--port P] [--network X] [--force]`
+### `suiforge init [--checkpoint N] [--port P] [--network mainnet|testnet|devnet] [--force]`
 
 Writes `suiforge.toml` in the current directory, creates the `.suiforge/`
 layout (`data/`, `runs/`, `bin/`, plus a `.suiforge/.gitignore` containing
@@ -127,7 +127,7 @@ smoke test at `tests/smoke.fork.js`.
 | --- | --- | --- | --- |
 | `--checkpoint N` | safe integer, `> 0` | *(omitted)* | Pin for reproducible reports. `0` is rejected (exit 2, nothing written). Omitted = a commented-out example line is written and the engine forks the latest checkpoint at boot. |
 | `--port P` | integer 1–65535 | `9000` | Loopback RPC port written to the config. |
-| `--network X` | string | `"mainnet"` | Validated against the `mainnet`/`testnet`/`devnet` enum before anything is written — a typo exits 2 with no config/layout created (see [configuration.md](configuration.md#network)). |
+| `--network X` | `mainnet`\|`testnet`\|`devnet` | `"mainnet"` | Validated against the enum before anything is written — a typo (or a custom GraphQL URL, which upstream accepts but SuiForge fences out) exits 2 with no config/layout created. Non-mainnet prints its caveat: stamp capped at YELLOW, protocol-ceiling/devnet-reset bounds (see [configuration.md](configuration.md#network), [limitations §23](limitations.md#23-multi-network-bounds-testnetdevnet)). |
 | `--force` | boolean | off | Overwrite an existing `suiforge.toml`. Without it, an existing file is an **infra error (exit 3)**: `suiforge.toml already exists (use --force to overwrite)`. |
 
 Seeds and whale are always written empty/commented — edit the file to add
@@ -152,9 +152,11 @@ output modes (stderr in JSON mode).
 - Requires the engine binary; if none is found it fails with exit 3 and the
   `suiforge engine pull` / `SUIFORGE_ENGINE` guidance.
 - **Idempotent**: if a fork is already answering on the configured port, it
-  prints `Fork already running.` plus status and exits 0. (If that fork is
-  pinned at a different checkpoint than the config, the engine refuses to
-  adopt it silently — stop it or change port.)
+  prints `Fork already running.` plus status and exits 0 — but only when
+  that fork's boot identity (seed manifest, checkpoint pin, network)
+  still matches `suiforge.toml`. A config edited after fork start is
+  refused (seed mismatch exit 4, checkpoint/network exit 3), never
+  silently adopted.
 - The engine is spawned detached and outlives the CLI; `stop` finds it via
   `.suiforge/state.json`. Engine output goes to `.suiforge/engine.log`.
 - Seed failures during boot classify to exit 4; other boot failures to 3,
@@ -184,7 +186,11 @@ Prints the running fork's `rpc` / `epoch` / `checkpoint (forked at …)` /
 `Fork is not running. Start it with \`suiforge start\`.` and exits **3**
 (JSON: `{"ok": false, "running": false}`). This makes `suiforge status` safe
 to use as a shell probe. `--json` on success:
-`{"ok": true, "running": true, "status": {...}}`.
+`{"ok": true, "running": true, "seedManifestVerified": bool,
+"configMismatch": string|null, "status": {...}}`. Status remains a
+probe (exit 0 = a fork answers), but a config that no longer matches
+the running fork is surfaced as a stderr warning plus `configMismatch`,
+never hidden.
 
 Note: `checkpoint` is the fork's current local checkpoint (it advances as
 transactions seal); `forkedAtCheckpoint` is the mainnet pin. `epoch` is the
@@ -198,7 +204,10 @@ validators, rewards, and reference gas price do **not** move, and oracle
 prices get *more* stale, not less.
 
 Requires a running fork (exit 3 otherwise, with start guidance) and the
-engine binary. Exactly one positional argument; a missing/extra argument or a
+engine binary. Warp/advance mutate the fork, so they apply the same
+boot-identity refusal as `test`/`run`/`publish`: if seeds, pin, or
+network in `suiforge.toml` no longer match the running fork, they
+refuse before mutating (seed mismatch exit 4, checkpoint/network 3). Exactly one positional argument; a missing/extra argument or a
 non-positive/non-numeric value is exit 2. (A negative value like `-5` is
 parsed as an unknown option and also exits 2.)
 
@@ -240,13 +249,25 @@ Discovers and runs fork tests sequentially against one fork.
   the command attaches to it and leaves it running afterwards. Otherwise it
   boots its own fork from `suiforge.toml` (banner printed; engine binary
   required, exit 3 without one) and closes it when done.
-- **Isolation**: per-test snapshot/revert is on by default **only when the
-  command booted the fork itself**. When attached to a `suiforge start` fork,
-  isolation is off (snapshot/revert need an owned engine) and tests share
-  state. `--no-isolation` forces shared state in owned mode too — use it when
-  entries deliberately build on each other. A snapshot failure runs the test
-  un-isolated with a loud warning on the result; a revert failure fails the
-  test.
+- **Isolation**: per-test snapshot/revert is requested by default in both
+  modes. When the command booted the fork itself it is achieved per test.
+  When attached to a `suiforge start` fork, snapshot/revert are unavailable
+  (they need an owned engine/dataDir; SuiForge does not stop or copy a fork
+  it did not boot), so tests share state — but this is **never silent**:
+  every result carries a loud `WITHOUT isolation` warning, and the run
+  record/report disclose `attached`, `isolationEnabled` (requested) and
+  per-test isolation actually achieved. `--no-isolation` is the explicit
+  opt-out (shared state, disclosed, no warning) — use it when entries
+  deliberately build on each other. A snapshot failure likewise runs the
+  test un-isolated with a warning; a revert failure fails the test.
+- **Stamps are per-test plus aggregate**: the record carries per-test
+  provenance (`testProvenance`: journal/taint index + seq ranges, snapshot
+  id, reverted, isolation requested/achieved) and a per-test stamp for
+  each test. The headline stamp is the **aggregate** over all tests,
+  labelled as such; exploit steps from separately-reverted tests never
+  aggregate into one GREEN continuous sequence (aggregate caps at YELLOW,
+  per-test stamps are authoritative). Attached runs cap at YELLOW:
+  pre-attach state/cheatcodes are not in the run's journal.
 - The runner never touches `fork.phase(...)`: tagging setup vs exploit is the
   test author's explicit claim (see [cheatcodes.md](cheatcodes.md)).
 
@@ -256,8 +277,9 @@ shown), a `N passed, M failed` summary, the mainnet-equivalence stamp, and
 the paths of the run record (`.suiforge/runs/run-*.json`) and generated report
 (`.suiforge/runs/run-*.md`). Both files are written even when tests fail.
 `--json`: `{"ok": true, "passed", "failed", "tests": [{name, ok, detail?,
-warning?, gasUsed?, durationMs?}], "attached": bool, "stamp": {color,
-reasons, summary}, "recordPath", "reportPath"}`. Note `"ok": true` means the
+warning?, gasUsed?, durationMs?, provenance?, stamp?}], "attached": bool,
+"isolationEnabled": bool, "stamp": {color, reasons, summary,
+scope: "aggregate", perTest: [...]}, "recordPath", "reportPath"}`. Note `"ok": true` means the
 command ran; test outcome is in `passed`/`failed` and the exit code.
 
 Exit: 0 when every test passes; 1 when any test fails; 2 for usage errors;
@@ -307,7 +329,13 @@ command fails with exit 3 and start guidance.
   and recorded in the journal and publish record
   (`compiler_version`/`compiler_build_env`); output carries
   `compilerVersion` (`--json`) / a `compiler:` line. A set-but-broken
-  `SUIFORGE_SUI` is reported broken, never replaced via `PATH`.
+  `SUIFORGE_SUI` is reported broken, never replaced via `PATH`. If
+  `Move.toml` declares git dependencies (directly or transitively
+  through local path dependencies), the compile may fetch code from
+  the network: a prominent warning goes to stderr and the fork
+  journal before building, `--json` carries `gitDependencies`, and
+  `SUIFORGE_OFFLINE=1` refuses pre-build with exit 2 (nothing
+  fetched, compiled or executed).
 - The publish record is appended to `.suiforge/Pub.fork.toml`. The package ID
   is a fork-local artifact, not a mainnet deployment; linkage is against the
   real mainnet framework and dependencies at the pin.
@@ -318,7 +346,8 @@ and `record` lines. `--json`: `{"ok": true, "packageId", "upgradeCapId"
 (or null), "digest" (or null), "publisher", "dir", "rpcUrl", "recordPath"
 (or null), "note": "fork-local publish; not a mainnet deployment"}`.
 
-Exit: 0; 2 usage (bad/missing args, no such package); 3 infra (fork
+Exit: 0; 2 usage (bad/missing args, no such package,
+`SUIFORGE_OFFLINE=1` git-dependency refusal); 3 infra (fork
 unreachable, compiler/module missing, non-loopback refusal); 4 when the
 publish transaction aborts.
 
@@ -341,7 +370,15 @@ running fork and does not re-run anything.
   `{"ok": true, "recordPath", "markdown"}` instead.
 - No run records yet is exit 3: `no run records yet — run \`suiforge test\`
   or \`suiforge run <file>\` first`. An unreadable/corrupt latest record is
-  also exit 3.
+  also exit 3. Regeneration uses the validated record reader (schema
+  version and field types checked; a record claiming a verified seed
+  manifest while recording it as unknown is refused), never a bare
+  JSON parse. Schema-v2 records also have their integrity hash-chain
+  verified on read: a record edited after writing (journal/taint
+  entry edited, deleted, or reordered; pin/seed-manifest/tests
+  changed; chain removed) is refused as unreadable (exit 3) rather
+  than regenerated clean. Pre-v2 records without a chain regenerate
+  with the stamp graded as before, marked **unverified-legacy**.
 
 `--json` (file mode): `{"ok": true, "recordPath", "reportPath"}`.
 
@@ -355,6 +392,7 @@ fail), then `Doctor: ready.` or `Doctor: N problem(s) to fix.`
 | `node` | Node ≥24 | Node 20–23 (`SuiForge targets Node 24`) | Node <20 |
 | `config` | `suiforge.toml` present and parses (detail shows network/port/checkpoint/seed counts) | no `suiforge.toml` — defaults in use | config file fails to parse |
 | `config semantics` | semantic validation passed | warnings only (unpinned checkpoint, no seeds, non-mainnet, …) | semantic errors (bogus network, whale not seeded, …) |
+| `network` | mainnet (detail: GraphQL endpoint, explorer checkpoint link, caveat) | testnet/devnet (same detail; non-mainnet caveat) | network not in the enum |
 | `engine binary` | binary found + authorised (detail shows path, source, sha256, pin-or-user-named) | — | not found, refused by the digest/provenance gate, or engine module failed to load |
 | `engine binary-exists` / `engine binary-executable` / `engine binary-digest` | present, executable, digest-verified (ambient) or user-named with digest recorded | — | missing / not executable / ambient binary fails the pin (reported, never executed) |
 | `engine version-runs` / `engine version-matches-pin` | `--version` runs and matches the pinned engine version | — | does not run (wrong-arch/non-Linux ELF is the usual cause), unparseable, or version mismatch |
@@ -386,10 +424,10 @@ semantically gated, and `stop` works even with an unparseable config
 Downloads the pinned `sui-fork` engine into `.suiforge/bin/` **without
 Docker**: anonymous Docker Hub registry token → `mysten/sui-tools` image
 manifest → the layer containing `usr/local/bin/sui-fork` → sha256
-verification against the pin → extract just that file. On amd64 the pin is
-tag `mainnet-v1.85.3` with pinned manifest and layer digests; on arm64 the
-`-arm64` tag suffix is used and layers are checked against their own
-manifest digests (no arm64 digests are pinned yet). Needs network access to
+verification against the pin → extract just that file. Both linux/amd64
+(tag `mainnet-v1.85.3`) and linux/arm64 (tag `mainnet-v1.85.3-arm64`) are
+pinned in code — manifest, layer, and extracted-binary sha256 — and pull
+refuses any mismatch. Needs network access to
 Docker Hub. Progress (`Pulling pinned engine …`) goes to stderr in human
 mode.
 
@@ -441,7 +479,9 @@ Snapshot data for SDK-owned forks lives beside the data dir as
 
 ## Environment variables
 
-The CLI itself reads two: `SUIFORGE_ENGINE` (engine binary path) and
-`SUIFORGE_SUI` (Sui compiler path, for `publish`). Full semantics, discovery
+The CLI itself reads three: `SUIFORGE_ENGINE` (engine binary path) and
+`SUIFORGE_SUI` (Sui compiler path, for `publish`) and
+`SUIFORGE_OFFLINE=1` (refuse Move builds that declare git
+dependencies). Full semantics, discovery
 order, and the example-only variables are in
 [configuration.md](configuration.md#environment-variables).

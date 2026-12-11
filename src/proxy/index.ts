@@ -12,7 +12,7 @@
 // This proxy synthesizes the three missing balance reads on top of the
 // surface that does work:
 //
-//   getBalance(owner, coinType?)  -> filtered/aggregated listBalances
+//   getBalance(owner, coinType?)  -> filtered listBalances
 //   listBalances(owner)           -> normalized, fully paginated balances
 //   getCoinInfo(coinType)         -> synthesized metadata (see below)
 //   getAllBalances / getCoins / getCoinMetadata: aliases for stock shapes
@@ -37,6 +37,9 @@
 //   opts.coinMetadata if you know them). `synthesized: true` says so.
 // Hardening (engineer 24): upstream data is never silently repaired.
 // Malformed pages/entries, a missing balance field, balances above u64,
+// duplicate coin-type entries in a balance enumeration (each entry is
+// already that type's total, so a repeat is malformed — never summed;
+// unified with SDK fetchBalance / runner expectBalance),
 // hasNextPage without a cursor, repeated/conflicting coin objects, objects
 // owned by someone else, and malformed Coin<T> types all fail loudly
 // instead of under-/over-reporting. Caller-supplied coin metadata is
@@ -393,7 +396,9 @@ export class BalanceProxy {
   }
 
   addSeedAddresses(addresses: Iterable<string>): this {
-    for (const address of addresses) this.addSeedAddress(address);
+    // Normalize all first: a bad entry must not leave a partial seed set.
+    const normalized = [...addresses].map((a) => normalizeAddress(a));
+    for (const address of normalized) this.#seeds.add(address);
     return this;
   }
 
@@ -412,11 +417,17 @@ export class BalanceProxy {
   }
 
   /**
-   * All balances for a seeded owner, aggregated across upstream pages and
-   * duplicate coin types, coin types normalized. With `limit`/`cursor`,
-   * pages over the aggregated list (cursor is an opaque offset string
-   * returned by a previous call). Throws UnseededAddressError for an
-   * unseeded owner — never a silent empty list.
+   * All balances for a seeded owner, collected across upstream pages,
+   * coin types normalized. A balance enumeration carries at most one
+   * entry per coin type (each entry is already that type's total), so
+   * a duplicate coin type — same page or later page, in any address/
+   * spacing form — is malformed upstream data and throws; duplicates
+   * are never summed. (The getOwnedObjects fallback is the one place
+   * summing is legitimate: distinct Coin<T> objects are parts of a
+   * total. See #allBalances.) With `limit`/`cursor`, pages over the
+   * collected list (cursor is an opaque offset string returned by a
+   * previous call). Throws UnseededAddressError for an unseeded owner
+   * — never a silent empty list.
    */
   async listBalances(
     ownerOrOptions:
@@ -428,7 +439,7 @@ export class BalanceProxy {
     // Validate paging args before any upstream call (and before the seed
     // check inside #allBalances, so a malformed call is reported as such).
     const pageSize =
-      limit === undefined && (cursor === undefined || cursor === null)
+      limit === undefined && (cursor === undefined || cursor === null || cursor === '')
         ? null
         : positiveInt(limit, 50, 'limit');
     const offset = parseOffsetCursor(cursor);
@@ -472,11 +483,7 @@ export class BalanceProxy {
     coinTypeArg?: string,
   ): Promise<GetBalanceResult> {
     const { owner } = parseOwnerArgs(ownerOrOptions);
-    const coinType = normalizeCoinType(
-      coinTypeArg ??
-        (typeof ownerOrOptions === 'object' ? ownerOrOptions.coinType : undefined) ??
-        SUI_COIN_TYPE,
-    );
+    const coinType = resolveCoinTypeArg(ownerOrOptions, coinTypeArg);
     const all = await this.#allBalances(owner);
     const entry = all.find((b) => b.coinType === coinType);
     const balance = entry?.balance ?? '0';
@@ -488,21 +495,48 @@ export class BalanceProxy {
    * (stock getCoins is broken on the fork — Gate0). All pages aggregated.
    */
   async getCoins(
-    ownerOrOptions: string | { address?: string; owner?: string; coinType?: string },
+    ownerOrOptions:
+      | string
+      | {
+          address?: string;
+          owner?: string;
+          coinType?: string;
+          limit?: number;
+          cursor?: string | null;
+        },
     coinTypeArg?: string,
   ): Promise<GetCoinsResult> {
-    const { owner } = parseOwnerArgs(ownerOrOptions);
+    const { owner, limit, cursor } = parseOwnerArgs(ownerOrOptions);
+    // Validate paging args before any upstream call; silently ignoring
+    // a caller's limit/cursor returned the whole set claiming
+    // hasNextPage=false (Wave 8 Track 6).
+    const pageSize =
+      limit === undefined && (cursor === undefined || cursor === null)
+        ? null
+        : positiveInt(limit, 50, 'limit');
+    const offset = parseOffsetCursor(cursor);
     this.#assertSeeded(owner);
-    const coinType = normalizeCoinType(
-      coinTypeArg ??
-        (typeof ownerOrOptions === 'object' ? ownerOrOptions.coinType : undefined) ??
-        SUI_COIN_TYPE,
-    );
-    const objects = (await this.#ownedObjects(owner)).filter(
-      (obj) => coinTypeOfObject(obj) === coinType,
+    const coinType = resolveCoinTypeArg(ownerOrOptions, coinTypeArg);
+    const all = (await this.#ownedObjects(owner)).filter(      (obj) => coinTypeOfObject(obj) === coinType,
     );
     // #ownedObjects already refused foreign-owned / malformed objects.
-    return { objects, hasNextPage: false, cursor: null };
+    if (pageSize === null) {
+      return { objects: all, hasNextPage: false, cursor: null };
+    }
+    if (offset > all.length) {
+      throw new Error(
+        `SuiForge BalanceProxy: getCoins cursor ${JSON.stringify(cursor)} ` +
+          `is past the end (${all.length} coin objects); refusing to ` +
+          'return a silent empty page for a cursor this proxy never issued',
+      );
+    }
+    const objects = all.slice(offset, offset + pageSize);
+    const next = offset + objects.length;
+    return {
+      objects,
+      hasNextPage: next < all.length,
+      cursor: next < all.length ? String(next) : null,
+    };
   }
 
   /**
@@ -586,13 +620,20 @@ export class BalanceProxy {
     const fetchPage =
       this.#method('listBalances') ?? this.#method('getAllBalances');
     const totals = new Map<string, bigint>();
-    const add = (coinType: string, amount: bigint) => {
+    // Summing is legitimate ONLY for the getOwnedObjects fallback below:
+    // each distinct Coin<T> object (ids already de-duplicated /
+    // conflict-checked in #ownedObjects) is a *part* of the owner's
+    // total for that type. A listBalances/getAllBalances entry, by
+    // contrast, is already the type's total, so the balance path must
+    // never route through this adder — a repeated coin type there is
+    // malformed upstream data and throws instead (see below).
+    const addCoinObject = (coinType: string, amount: bigint) => {
       const total = (totals.get(coinType) ?? 0n) + amount;
       if (total > MAX_U64) {
         throw new BalanceProxyUnavailableError(
           `SuiForge BalanceProxy: aggregated balance for ${coinType} ` +
-            `exceeds u64 (${total}); upstream entries are inconsistent ` +
-            '(e.g. a repeated page) — refusing to report it.',
+            `(summed over distinct coin objects) exceeds u64 (${total}); ` +
+            'upstream entries are inconsistent — refusing to report it.',
         );
       }
       totals.set(coinType, total);
@@ -608,7 +649,26 @@ export class BalanceProxy {
         });
         const entries = pageEntries(res, ['balances', 'data'], 'balance');
         for (const entry of entries) {
-          const rawType = entry?.coinType ?? entry?.coin_type ?? entry?.type;
+          // Alias fields must agree (Wave 9 c14): coinType naming SUI
+          // while coin_type names USDC, or balance=5 beside
+          // totalBalance=999, previously picked the first silently.
+          const typeAliases = [entry?.coinType, entry?.coin_type, entry?.type]
+            .filter((v) => v !== undefined && v !== null);
+          const rawType = typeAliases[0];
+          if (
+            typeAliases.length > 1 &&
+            new Set(
+              typeAliases.map((v) => {
+                try { return normalizeCoinType(v); } catch { return String(v); }
+              }),
+            ).size > 1
+          ) {
+            throw new BalanceProxyUnavailableError(
+              'SuiForge BalanceProxy: upstream balance entry carries ' +
+                `conflicting coin type aliases (${typeAliases.map((v) => JSON.stringify(v)).join(' vs ')}); ` +
+                'refusing to pick one.',
+            );
+          }
           if (typeof rawType !== 'string' || !rawType) {
             throw new BalanceProxyUnavailableError(
               'SuiForge BalanceProxy: upstream balance entry has no coin ' +
@@ -626,8 +686,37 @@ export class BalanceProxy {
                 'and under-report.',
             );
           }
-          const rawBalance =
-            entry.balance ?? entry.totalBalance ?? entry.amount;
+          const balanceAliases = [entry.balance, entry.totalBalance, entry.amount]
+            .filter((v) => v !== undefined && v !== null);
+          if (
+            balanceAliases.length > 1 &&
+            new Set(balanceAliases.map((v) => parseBalance(v, rawType))).size > 1
+          ) {
+            throw new BalanceProxyUnavailableError(
+              'SuiForge BalanceProxy: upstream balance entry for ' +
+                `${coinType} carries conflicting balance/totalBalance/amount ` +
+                `(${balanceAliases.map((v) => JSON.stringify(String(v))).join(' vs ')}); ` +
+                'refusing to pick one.',
+            );
+          }
+          const rawBalance = balanceAliases[0];
+          // An entry naming a different owner is not this owner's
+          // balance, however it arrived in the page.
+          const entryOwner =
+            entry.owner?.AddressOwner ?? entry.owner?.address ??
+            (typeof entry.owner === 'string' ? entry.owner : undefined) ??
+            entry.address;
+          if (entryOwner !== undefined && entryOwner !== null) {
+            let entryOwnerNorm: string | null = null;
+            try { entryOwnerNorm = normalizeAddress(entryOwner); } catch { /* below */ }
+            if (entryOwnerNorm !== owner) {
+              throw new BalanceProxyUnavailableError(
+                'SuiForge BalanceProxy: upstream balance entry for ' +
+                  `${coinType} names owner ${JSON.stringify(entryOwner)}, ` +
+                  `not the queried ${owner}; refusing to count it.`,
+              );
+            }
+          }
           if (rawBalance === undefined || rawBalance === null) {
             throw new BalanceProxyUnavailableError(
               `SuiForge BalanceProxy: upstream balance entry for ` +
@@ -635,7 +724,16 @@ export class BalanceProxy {
                 'it as 0.',
             );
           }
-          add(coinType, parseBalance(rawBalance, rawType));
+          const amount = parseBalance(rawBalance, rawType);
+          if (totals.has(coinType)) {
+            throw new BalanceProxyUnavailableError(
+              `SuiForge BalanceProxy: duplicate balance entry for ` +
+                `${coinType} (${owner}) in listBalances/getAllBalances ` +
+                'enumeration; refusing to double-count (a balance ' +
+                'enumeration carries at most one entry per coin type).',
+            );
+          }
+          totals.set(coinType, amount);
         }
         return res;
       });
@@ -644,7 +742,7 @@ export class BalanceProxy {
       for (const obj of await this.#ownedObjects(owner)) {
         const coinType = coinTypeOfObject(obj);
         if (!coinType) continue;
-        add(coinType, await coinObjectBalance(obj));
+        addCoinObject(coinType, await coinObjectBalance(obj));
       }
     } else {
       throw new BalanceProxyUnavailableError(
@@ -686,8 +784,16 @@ export class BalanceProxy {
         // shape Sui returns and are simply not coins.
         if (inner?.type !== 'package') coinTypeOfObject(obj);
         const rawId = inner?.id ?? inner?.objectId;
-        if (rawId !== undefined && rawId !== null) {
-          let id: string;
+        if (rawId === undefined || rawId === null) {
+          // Without an id, a repeated page entry is indistinguishable
+          // from a second coin: counting it could double-count, dropping
+          // it could under-count. Refuse either guess.
+          throw new BalanceProxyUnavailableError(
+            'SuiForge BalanceProxy: upstream object has no id/objectId; ' +
+              'refusing to enumerate it (a repeat could not be detected).',
+          );
+        }
+        {          let id: string;
           try {
             id = normalizeAddress(String(rawId));
           } catch {
@@ -700,13 +806,15 @@ export class BalanceProxy {
             inner?.type ?? null,
             inner?.version ?? null,
             inner?.digest ?? null,
-          ]);
+            inner?.balance ?? null,
+            inner?.content?.fields?.balance ?? inner?.fields?.balance ?? null,
+            inner?.owner ?? null,          ]);
           const prior = seenById.get(id);
           if (prior !== undefined) {
             if (prior !== fingerprint) {
               throw new BalanceProxyUnavailableError(
                 `SuiForge BalanceProxy: upstream returned object ${id} ` +
-                  'twice with different type/version/digest; refusing ' +
+                  'twice with different type/version/digest/balance/owner; refusing ' +
                   'to guess which is real.',
               );
             }
@@ -730,8 +838,16 @@ export class BalanceProxy {
     const seen = new Set<string>();
     for (let page = 0; page < this.#maxPages; page++) {
       const res: any = await fetchPage(cursor);
-      const next: unknown =
-        res?.cursor ?? res?.nextCursor ?? res?.nextPageToken ?? null;
+      const cursorAliases = [res?.cursor, res?.nextCursor, res?.nextPageToken]
+        .filter((v) => v !== undefined && v !== null && v !== '');
+      if (new Set(cursorAliases.map(String)).size > 1) {
+        throw new BalanceProxyUnavailableError(
+          'SuiForge BalanceProxy: upstream page carries conflicting ' +
+            `cursors (${cursorAliases.map((v) => JSON.stringify(v)).join(', ')}); ` +
+            'refusing to guess which page comes next.',
+        );
+      }
+      const next: unknown = cursorAliases[0] ?? null;
       if (
         res?.hasNextPage !== undefined &&
         typeof res.hasNextPage !== 'boolean'
@@ -809,6 +925,26 @@ function positiveInt(value: number | undefined, fallback: number, label: string)
   return value;
 }
 
+function resolveCoinTypeArg(
+  ownerOrOptions: string | { coinType?: string },
+  coinTypeArg?: string,
+): string {
+  const fromObject =
+    typeof ownerOrOptions === 'object' ? ownerOrOptions.coinType : undefined;
+  if (coinTypeArg !== undefined && fromObject !== undefined) {
+    const a = normalizeCoinType(coinTypeArg);
+    const b = normalizeCoinType(fromObject);
+    if (a !== b) {
+      throw new Error(
+        `SuiForge BalanceProxy: conflicting coinType values (${b} vs ${a}); ` +
+          'refusing to pick one silently',
+      );
+    }
+    return a;
+  }
+  return normalizeCoinType(coinTypeArg ?? fromObject ?? SUI_COIN_TYPE);
+}
+
 function parseOwnerArgs(
   ownerOrOptions: string | { address?: string; owner?: string; limit?: number; cursor?: string | null },
   maybeOptions?: { limit?: number; cursor?: string | null },
@@ -820,11 +956,42 @@ function parseOwnerArgs(
       cursor: maybeOptions?.cursor,
     };
   }
-  const raw = ownerOrOptions?.address ?? ownerOrOptions?.owner;
+  const rawAddress = ownerOrOptions?.address;
+  const rawOwner = ownerOrOptions?.owner;
+  if (
+    typeof rawAddress === 'string' &&
+    typeof rawOwner === 'string' &&
+    normalizeAddress(rawAddress) !== normalizeAddress(rawOwner)
+  ) {
+    throw new Error(
+      'SuiForge BalanceProxy: conflicting address and owner ' +
+        `(${rawAddress} vs ${rawOwner}); refusing to pick one silently`,
+    );
+  }
+  const raw = rawAddress ?? rawOwner;
   if (typeof raw !== 'string') {
     throw new Error(
       'SuiForge BalanceProxy: owner address is required ' +
         '(pass a string, or { address } / { owner })',
+    );
+  }
+  if (
+    maybeOptions?.limit !== undefined &&
+    ownerOrOptions.limit !== undefined &&
+    maybeOptions.limit !== ownerOrOptions.limit
+  ) {
+    throw new Error(
+      'SuiForge BalanceProxy: conflicting limit values ' +
+        `(${ownerOrOptions.limit} vs ${maybeOptions.limit}); refusing to pick one silently`,
+    );
+  }
+  if (
+    maybeOptions?.cursor !== undefined &&
+    ownerOrOptions.cursor !== undefined &&
+    maybeOptions.cursor !== ownerOrOptions.cursor
+  ) {
+    throw new Error(
+      'SuiForge BalanceProxy: conflicting cursor values; refusing to pick one silently',
     );
   }
   return {
@@ -912,16 +1079,57 @@ function pageEntries(res: any, keys: string[], label: string): any[] {
 function assertObjectOwner(inner: any, owner: string): void {
   const declared = inner?.owner;
   if (declared === undefined || declared === null) return;
+  // Contradictory owner spellings refuse (Wave 9 c14): an owner
+  // carrying both AddressOwner=<queried> and a Shared/ObjectOwner/
+  // Immutable claim previously counted as address-owned by
+  // precedence. Exactly one kind signal, and it must be
+  // address/consensus naming the queried owner.
+  const signals = new Set<string>();
+  const kindName = (v: unknown): string | undefined => {
+    if (typeof v === 'number') {
+      return { 1: 'address', 2: 'object', 3: 'shared', 4: 'immutable', 5: 'consensus' }[v as 1];
+    }
+    if (typeof v !== 'string') return undefined;
+    const k = v.trim().toLowerCase().replace(/[\s_-]+/g, '');
+    if (k === 'address' || k === 'addressowner') return 'address';
+    if (k === 'object' || k === 'objectowner') return 'object';
+    if (k === 'shared') return 'shared';
+    if (k === 'immutable') return 'immutable';
+    if (k.startsWith('consensus')) return 'consensus';
+    return undefined;
+  };
+  if (typeof declared === 'string') {
+    if (/^immutable$/i.test(declared.trim())) signals.add('immutable');
+    else signals.add('address');
+  } else if (typeof declared === 'object') {
+    for (const v of [declared.$kind, declared.kind]) {
+      if (v !== undefined) signals.add(kindName(v) ?? 'unknown');
+    }
+    if (declared.Shared !== undefined || declared.shared !== undefined) signals.add('shared');
+    if (declared.ConsensusAddressOwner !== undefined) signals.add('consensus');
+    if (declared.Immutable !== undefined && declared.Immutable !== false) signals.add('immutable');
+    if (declared.ObjectOwner !== undefined) signals.add('object');
+    if (declared.AddressOwner !== undefined) signals.add('address');
+    if (signals.size === 0 && declared.address !== undefined) signals.add('address');
+  } else {
+    signals.add('unknown');
+  }
   const addressOwner =
     typeof declared === 'string'
       ? declared
       : typeof declared?.AddressOwner === 'string'
         ? declared.AddressOwner
-        : typeof declared?.address === 'string'
-          ? declared.address
-          : null;
+        : typeof declared?.ConsensusAddressOwner?.owner === 'string'
+          ? declared.ConsensusAddressOwner.owner
+          : typeof declared?.address === 'string'
+            ? declared.address
+            : null;
   let matches = false;
-  if (addressOwner !== null) {
+  if (
+    signals.size === 1 &&
+    (signals.has('address') || signals.has('consensus')) &&
+    addressOwner !== null
+  ) {
     try {
       matches = normalizeAddress(addressOwner) === owner;
     } catch {
@@ -944,7 +1152,19 @@ function assertObjectOwner(inner: any, owner: string): void {
  * would under-report the balance.
  */
 function coinTypeOfObject(obj: any): string | null {
-  const type = unwrapObject(obj)?.type ?? unwrapObject(obj)?.objectType;
+  const inner = unwrapObject(obj);
+  if (
+    typeof inner?.type === 'string' &&
+    typeof inner?.objectType === 'string' &&
+    inner.type !== inner.objectType
+  ) {
+    throw new BalanceProxyUnavailableError(
+      'SuiForge BalanceProxy: upstream object carries conflicting ' +
+        `type/objectType (${JSON.stringify(inner.type)} vs ` +
+        `${JSON.stringify(inner.objectType)}); refusing to pick one.`,
+    );
+  }
+  const type = inner?.type ?? inner?.objectType;
   if (type === 'package') return null;
   if (typeof type !== 'string' || !type) {
     throw new BalanceProxyUnavailableError(
@@ -977,15 +1197,33 @@ function coinTypeOfObject(obj: any): string | null {
 async function coinObjectBalance(obj: any): Promise<bigint> {
   const inner = unwrapObject(obj);
   const label = String(inner?.type ?? 'coin object');
-  if (inner?.balance !== undefined && inner?.balance !== null) {
-    return parseBalance(inner.balance, label);
-  }
-  const fieldsBalance =
-    inner?.content?.fields?.balance ?? inner?.fields?.balance;
-  if (fieldsBalance !== undefined && fieldsBalance !== null) {
-    return parseBalance(fieldsBalance, label);
+  // Cross-check every balance spelling present (Wave 9 c14): an
+  // explicit field previously won over fields.balance / BCS
+  // unchecked, so conflicting upstream data reported whichever
+  // came first.
+  const explicit = [
+    inner?.balance,
+    inner?.content?.fields?.balance,
+    inner?.fields?.balance,
+  ].filter((v) => v !== undefined && v !== null);
+  const explicitSet = new Set(explicit.map((v) => parseBalance(v, label)));
+  if (explicitSet.size > 1) {
+    throw new BalanceProxyUnavailableError(
+      'SuiForge BalanceProxy: coin object carries conflicting ' +
+        `balance fields (${[...explicitSet].join(' vs ')}); refusing to pick one.`,
+    );
   }
   const content = await inner?.content;
+  if (
+    Array.isArray(content) &&
+    content.some((b) => !Number.isInteger(b) || b < 0 || b > 255)
+  ) {
+    // Uint8Array.from would silently wrap 256 -> 0, truncating a balance.
+    throw new BalanceProxyUnavailableError(
+      'SuiForge BalanceProxy: coin object BCS content array contains ' +
+        'a non-byte value; refusing to wrap/truncate it into a balance.',
+    );
+  }
   const bytes: Uint8Array | null =
     content instanceof Uint8Array
       ? content
@@ -994,15 +1232,31 @@ async function coinObjectBalance(obj: any): Promise<bigint> {
         : content?.bcs instanceof Uint8Array
           ? content.bcs
           : null;
-  if (!bytes || bytes.length !== 40) {
+  let bcs: bigint | undefined;
+  if (bytes && bytes.length === 40) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    bcs = view.getBigUint64(32, true);
+  }
+  const explicitBalance = explicitSet.size === 1 ? [...explicitSet][0] : undefined;
+  if (
+    explicitBalance !== undefined &&
+    bcs !== undefined &&
+    explicitBalance !== bcs
+  ) {
+    throw new BalanceProxyUnavailableError(
+      `SuiForge BalanceProxy: coin object balance field ${explicitBalance} ` +
+        `contradicts its BCS balance ${bcs}; refusing to report either.`,
+    );
+  }
+  const balance = explicitBalance ?? bcs;
+  if (balance === undefined) {
     throw new BalanceProxyUnavailableError(
       'SuiForge BalanceProxy: coin object has neither a balance field, ' +
         'fields.balance, nor exactly-40-byte BCS content to decode; ' +
         'refusing to report it as 0.',
     );
   }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  return view.getBigUint64(32, true);
+  return balance;
 }
 
 /**

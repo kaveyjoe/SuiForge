@@ -14,7 +14,7 @@
  * strings. Unknown keys are an error (typos must not silently unseed a
  * fork). A `[section]` header is an error: the file is flat by design.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { lstatSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface SuiForgeConfig {
@@ -94,15 +94,52 @@ function parseString(raw: string, key: string, lineNo: number): string {
       `suiforge.toml:${lineNo}: ${key} must be a quoted string, got: ${v}`,
     );
   }
-  // Only the escapes a config file plausibly needs.
-  return m[1].replace(/\\(.)/g, (_all, c: string) =>
-    c === 'n' ? '\n' : c === 't' ? '\t' : c,
+  if (v.startsWith("'")) return m[1]; // TOML literal string: no escapes
+  // TOML basic-string escapes. An unknown escape is an error, never a
+  // silently dropped backslash (network = "main\\xnet" used to parse
+  // as "mainxnet"); \\uXXXX / \\UXXXXXXXX decode properly.
+  return m[1].replace(
+    /\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.)/g,
+    (_all, esc: string) => {
+      switch (esc) {
+        case 'b': return '\b';
+        case 't': return '\t';
+        case 'n': return '\n';
+        case 'f': return '\f';
+        case 'r': return '\r';
+        case '"': return '"';
+        case '\\': return '\\';
+        default: {
+          if (esc[0] === 'u' || esc[0] === 'U') {
+            const cp = parseInt(esc.slice(1), 16);
+            if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+              throw new ConfigError(
+                `suiforge.toml:${lineNo}: ${key} has invalid unicode escape \\${esc}`,
+              );
+            }
+            return String.fromCodePoint(cp);
+          }
+          throw new ConfigError(
+            `suiforge.toml:${lineNo}: ${key} has invalid escape \\${esc} ` +
+              '(valid: \\b \\t \\n \\f \\r \\" \\\\ \\uXXXX \\UXXXXXXXX)',
+          );
+        }
+      }
+    },
   );
 }
 
 function parseInteger(raw: string, key: string, lineNo: number): number {
-  const v = raw.trim().replace(/_/g, '');
-  if (!/^-?\d+$/.test(v)) {
+  const trimmed = raw.trim();
+  // TOML decimal integer: optional sign, underscores only between
+  // digits (9__000, _9000, 9000_ are not integers).
+  if (!/^[+-]?\d(?:_?\d)*$/.test(trimmed)) {
+    throw new ConfigError(
+      `suiforge.toml:${lineNo}: ${key} must be an integer, got: ${trimmed}`,
+    );
+  }
+  const v = trimmed.replace(/_/g, '');
+  if (!/^[+-]?\d+$/.test(v)) {
     throw new ConfigError(
       `suiforge.toml:${lineNo}: ${key} must be an integer, got: ${raw.trim()}`,
     );
@@ -259,19 +296,24 @@ export function parseConfig(text: string): SuiForgeConfig {
 
 /** Render a config back to suiforge.toml text (used by `suiforge init`). */
 export function renderConfig(cfg: SuiForgeConfig): string {
+  // JSON.stringify produces a TOML-compatible basic string for the
+  // values a config can hold (quotes/backslashes/control chars are
+  // escaped, never raw): an unescaped render let a crafted network
+  // value inject extra config lines on round-trip.
+  const str = (x: string) => JSON.stringify(x);
   const arr = (xs: string[]) =>
-    xs.length === 0 ? '[]' : `[${xs.map((x) => `"${x}"`).join(', ')}]`;
+    xs.length === 0 ? '[]' : `[${xs.map(str).join(', ')}]`;
   const lines = [
     '# SuiForge — exact state, exact execution.',
     '# Not exact network, time, randomness, or economics.',
-    `network = "${cfg.network}"`,
+    `network = ${str(cfg.network)}`,
   ];
   if (cfg.checkpoint !== undefined) lines.push(`checkpoint = ${cfg.checkpoint}`);
   else lines.push('# checkpoint = 354795672   # pin for reproducible reports');
   lines.push(`port = ${cfg.port}`);
   lines.push(`seed_addresses = ${arr(cfg.seedAddresses)}`);
   lines.push(`seed_objects = ${arr(cfg.seedObjects)}`);
-  if (cfg.whale) lines.push(`whale = "${cfg.whale}"`);
+  if (cfg.whale) lines.push(`whale = ${str(cfg.whale)}`);
   else lines.push('# whale = "0x..."   # seeded address deal/ephemeral fund from');
   return lines.join('\n') + '\n';
 }
@@ -297,12 +339,50 @@ export function loadConfig(cwd: string): LoadedConfig {
     runsDir: join(stateDir, 'runs'),
     binDir: join(stateDir, 'bin'),
   };
-  if (!existsSync(configPath)) {
-    return {
-      config: { ...DEFAULT_CONFIG, seedAddresses: [], seedObjects: [] },
-      configPath: null,
-      ...base,
-    };
+  // lstat, not existsSync: a dangling suiforge.toml symlink is NOT an
+  // absent config — silently falling back to defaults (unpinned,
+  // unseeded mainnet) is exactly the wrong fork. A directory/FIFO in
+  // its place is likewise a config error (exit 2), not an EISDIR
+  // infra crash or a blocking read. A symlink to a regular file is
+  // followed (a legitimate shared config).
+  let lst;
+  try {
+    lst = lstatSync(configPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return {
+        config: { ...DEFAULT_CONFIG, seedAddresses: [], seedObjects: [] },
+        configPath: null,
+        ...base,
+      };
+    }
+    throw new ConfigError(
+      `suiforge.toml is unreadable (${configPath}): ${(err as Error).message}`,
+    );
   }
-  return { config: parseConfig(readFileSync(configPath, 'utf8')), configPath, ...base };
+  let isFile = lst.isFile();
+  if (lst.isSymbolicLink()) {
+    try {
+      isFile = statSync(configPath).isFile();
+    } catch {
+      throw new ConfigError(
+        `suiforge.toml is a dangling symlink (${configPath}); ` +
+          'fix the link or remove it — refusing to fall back to defaults',
+      );
+    }
+  }
+  if (!isFile) {
+    throw new ConfigError(
+      `suiforge.toml is not a regular file (${configPath})`,
+    );
+  }
+  let text: string;
+  try {
+    text = readFileSync(configPath, 'utf8');
+  } catch (err) {
+    throw new ConfigError(
+      `suiforge.toml is unreadable (${configPath}): ${(err as Error).message}`,
+    );
+  }
+  return { config: parseConfig(text), configPath, ...base };
 }

@@ -27,12 +27,15 @@ function baseRecord(overrides = {}) {
     startedAt: '2026-12-11T19:00:00.000Z',
     network: 'mainnet',
     checkpoint: 123_456_789,
+    forkedAtCheckpoint: 123_456_789,
     engineVersion: 'sui-fork 1.85.3',
     seedAddresses: ['0xabc'],
     seedObjects: ['0xdef'],
     journal: [
       {
         kind: 'execute',
+        phase: 'exploit',
+        impersonated: false,
         digest: 'ForkDigest111',
         detail: 'attacker drains pool | pipes escaped',
         at: '2026-12-11T19:00:01.000Z',
@@ -147,9 +150,9 @@ test('watermark logic: privileged exploit steps watermark; setup does not', () =
   // snapshot/revert/execute in exploit phase are harness/ordinary, no watermark.
   const harness = baseRecord({
     taint: [
-      { kind: 'snapshot', phase: 'exploit', detail: 'snap', at: 't' },
-      { kind: 'revert', phase: 'exploit', detail: 'rev', at: 't' },
-      { kind: 'execute', phase: 'exploit', detail: 'tx', at: 't' },
+      { kind: 'snapshot', phase: 'exploit', detail: 'snap', at: '2026-12-11T19:00:01.000Z' },
+      { kind: 'revert', phase: 'exploit', detail: 'rev', at: '2026-12-11T19:00:02.000Z' },
+      { kind: 'execute', phase: 'exploit', detail: 'tx', at: '2026-12-11T19:00:03.000Z' },
     ],
   });
   assert.equal(hasPrivilegedExploitSteps(harness), false);
@@ -170,9 +173,15 @@ test('writeRunRecord/readRunRecord roundtrip + unsafe id rejected', () => {
   const rec = baseRecord();
   const path = writeRunRecord(join(dir, 'runs'), rec);
   assert.equal(path, join(dir, 'runs', 'run-2026-12-11-001.json'));
-  // Wave 7: writeRunRecord stamps schemaVersion 1.
-  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { schemaVersion: 1, ...rec });
-  assert.deepEqual(readRunRecord(path), { schemaVersion: 1, ...rec });
+  // Wave 9: writeRunRecord stamps schemaVersion 2 + integrity chain.
+  const persisted = JSON.parse(readFileSync(path, 'utf8'));
+  assert.equal(persisted.schemaVersion, 2);
+  assert.equal(persisted.integrity.algorithm, 'sha256');
+  assert.equal(persisted.integrity.journalChain.length, rec.journal.length);
+  assert.equal(persisted.integrity.taintChain.length, rec.taint.length);
+  const { integrity, ...rest } = persisted;
+  assert.deepEqual(rest, { ...rec, schemaVersion: 2 });
+  assert.deepEqual(readRunRecord(path), persisted);
   assert.throws(
     () => writeRunRecord(dir, baseRecord({ id: '../escape' })),
     /unsafe run id/,

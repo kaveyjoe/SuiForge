@@ -82,7 +82,8 @@ Process manager and safety boundary for the pinned `sui-fork` binary
 `@mysten/sui 1.45.2`).
 
 - **Loopback guard.** `assertLoopbackRpc` / `assertLoopbackRpcAddr`
-  allow exactly `127.0.0.1` / `localhost` / `::1`; everything else —
+  allow exactly `127.0.0.1` / `localhost` / `::1` and canonicalise to a
+  numeric host before use (no DNS); everything else —
   mainnet fullnodes, LAN, `0.0.0.0`, other `127.0.0.0/8`, unparseable
   input — throws `MainnetRefusalError` before spawn/client creation.
   This is a hard rail, not a convenience (replay hazard, fidelity N12).

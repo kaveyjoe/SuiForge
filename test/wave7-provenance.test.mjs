@@ -46,7 +46,14 @@ test('unpinned / unrecorded pin can never be GREEN', () => {
   const exploitOnly = [{ kind: 'execute', phase: 'exploit', detail: 'drain', at }];
   assert.equal(computeStamp(exploitOnly, { journal }).color, 'YELLOW');
   assert.equal(computeStamp(exploitOnly, { ...fresh, journal, forkedAtCheckpoint: null }).color, 'YELLOW');
-  assert.equal(computeStamp(exploitOnly, { ...fresh, journal }).color, 'GREEN');
+  // Wave 8: the shared journal fixture contains a setup impersonated
+  // (deal) execute, which now grades YELLOW even without taint — so
+  // the GREEN pin assertion uses only its exploit executions.
+  assert.equal(computeStamp(exploitOnly, { ...fresh, journal }).color, 'YELLOW');
+  assert.equal(
+    computeStamp(exploitOnly, { ...fresh, journal: journal.filter((e) => e.phase === 'exploit') }).color,
+    'GREEN',
+  );
 });
 
 test('impersonated journal execute in exploit is RED even without taint', () => {

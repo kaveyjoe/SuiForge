@@ -26,7 +26,10 @@
  *
  * Safety: compilation goes through buildPackage() from ./index.ts
  * (compiler-only `sui move build`, Published.toml hash-guarded; NEVER
- * `sui client upgrade`). Execution is actor.execute() on the fork
+ * `sui client upgrade`). Builds are not network-free when Move.toml
+ * declares git dependencies: upgradePackage scans pre-build (also
+ * before an injected builder), warns + journals, and refuses under
+ * SUIFORGE_OFFLINE=1 (see ./git-deps.ts). Execution is actor.execute() on the fork
  * (empty signatures). The upgraded package exists only on the fork.
  * Hardening (engineer 25/30): UpgradeCap preflight (owner / cap.package
  * vs handle.latestId / locked policy vs requested policy / version),
@@ -51,8 +54,15 @@ import type {
 import {
   SUI_COIN_TYPE,
   fetchBalance,
+  parseObjectOwner,
   selectGasCoins,
 } from '../sdk/index.js';
+import { boundPhaseOf, executeAtBoundPhase, runForkOperation } from '../sdk/internal.js';
+import {
+  guardGitDependencies,
+  hasMoveToml,
+  type GitDependency,
+} from './git-deps.js';
 import {
   assertNotPublishedToml,
   assertSafeLeaf,
@@ -94,6 +104,9 @@ export interface BuiltLike {
    *  for injected fakes — recorded as `unknown`. */
   suiVersion?: string | null;
   usedBuildEnv?: boolean;
+  /** Git dependencies found by the pre-build Move.toml scan
+   *  (buildPackage always sets it; absent for injected fakes). */
+  gitDependencies?: GitDependency[];
 }
 
 export type UpgradePolicyName = 'compatible' | 'additive' | 'dep-only';
@@ -648,6 +661,8 @@ export interface UpgradeCapInfo {
   /** Object type as read, when present. */
   type?: string;
   owner?: string;
+  /** Owner kind as read ('address' | 'shared' | …), when declared. */
+  ownerKind?: string;
   /** cap.package — the CURRENT latest package id according to the cap. */
   packageId?: string;
   /** cap.version (1 at publish, +1 per committed upgrade). */
@@ -657,13 +672,10 @@ export interface UpgradeCapInfo {
 }
 
 function ownerAddressOfAny(owner: any): string | undefined {
-  if (!owner || typeof owner !== 'object') return undefined;
-  const addr =
-    owner.address ??
-    owner.AddressOwner ??
-    (owner.$kind === 'AddressOwner' ? owner.AddressOwner : undefined) ??
-    owner.owner?.address;
-  return typeof addr === 'string' ? normalizePackageId(addr) : undefined;
+  const parsed = parseObjectOwner(owner);
+  return parsed.kind === 'address' || parsed.kind === 'consensus'
+    ? parsed.address
+    : undefined;
 }
 
 /**
@@ -682,17 +694,61 @@ export async function parseUpgradeCapObject(
   const info: UpgradeCapInfo = { capId: normalizePackageId(capId) };
   const o = obj?.object ?? obj?.data ?? obj;
   if (!o || typeof o !== 'object') return info;
-  const type = o.type ?? o.objectType ?? o.content?.type;
-  if (typeof type === 'string') info.type = type;
+  // Identity (Wave 9 c14): an entry naming a different object must
+  // not donate its type/owner/package to this cap — preflight would
+  // pass against another cap's truth.
+  const declared = [o.id, o.objectId].filter(
+    (v) => v !== undefined && v !== null,
+  );
+  if (
+    declared.some(
+      (v) => typeof v !== 'string' || normalizePackageId(v) !== info.capId,
+    )
+  ) {
+    return info;
+  }
+  const typeAliases = [o.type, o.objectType, o.content?.type].filter(
+    (v) => typeof v === 'string' && v !== '',
+  );
+  if (new Set(typeAliases).size === 1) info.type = typeAliases[0];
+  const parsedOwner = parseObjectOwner(o.owner);
+  if (o.owner !== undefined && o.owner !== null) {
+    info.ownerKind = parsedOwner.kind;
+  }
   info.owner = ownerAddressOfAny(o.owner);
   const fields = o.content?.fields ?? o.fields ?? o.json ?? o.content?.json;
   if (fields && typeof fields === 'object') {
-    const pkg = fields.package ?? fields.package_id ?? fields.packageId;
-    if (typeof pkg === 'string') info.packageId = normalizePackageId(pkg);
-    if (fields.version !== undefined) info.version = Number(fields.version);
-    if (fields.policy !== undefined) info.policy = Number(fields.policy);
+    const pkgAliases = [fields.package, fields.package_id, fields.packageId]
+      .filter((v) => v !== undefined && v !== null);
+    const pkgSet = new Set(
+      pkgAliases.map((v) =>
+        typeof v === 'string' ? normalizePackageId(v) : 'invalid',
+      ),
+    );
+    if (pkgSet.size === 1 && !pkgSet.has('invalid')) {
+      info.packageId = [...pkgSet][0];
+    }
+    // NaN/garbage version/policy previously flowed into preflight
+    // comparisons (always false) and handle.version = NaN after a
+    // successful upgrade. Unreadable stays undefined.
+    const version = Number(fields.version);
+    if (
+      fields.version !== undefined &&
+      Number.isSafeInteger(version) &&
+      version >= 1 &&
+      version <= 1_000_000
+    ) info.version = version;
+    const policy = Number(fields.policy);
+    if (fields.policy !== undefined && [0, 128, 192].includes(policy)) {
+      info.policy = policy;
+    }
   }
-  if (info.packageId === undefined && o.content !== undefined) {
+  if (
+    (info.packageId === undefined ||
+      info.version === undefined ||
+      info.policy === undefined) &&
+    o.content !== undefined
+  ) {
     try {
       const raw: any =
         o.content instanceof Uint8Array ? o.content : await o.content;
@@ -718,9 +774,16 @@ export async function parseUpgradeCapObject(
           // not the field layout — leave packageId unset (unreadable)
           // rather than preflighting against garbage.
           if (version >= 1 && version <= 1_000_000 && [0, 128, 192].includes(policy)) {
-            info.packageId = `0x${Buffer.from(bytes.slice(f, f + 32)).toString('hex')}`;
-            info.version = version;
-            info.policy = policy;
+            const bcsPackage =
+              `0x${Buffer.from(bytes.slice(f, f + 32)).toString('hex')}`;
+            // Fields vs BCS disagreement: trust neither package id.
+            if (info.packageId !== undefined && info.packageId !== bcsPackage) {
+              info.packageId = undefined;
+            } else {
+              info.packageId = bcsPackage;
+              info.version ??= version;
+              info.policy ??= policy;
+            }
           }
         }
       }
@@ -749,14 +812,19 @@ export async function inspectUpgradeCap(
     if (typeof core.getObjects === 'function') {
       const res = await core.getObjects({ objectIds: [id] });
       const obj = (res?.objects ?? [])[0];
-      if (!obj || obj instanceof Error) return null;
-      return await parseUpgradeCapObject(obj, id);
+      if (!obj || obj instanceof Error || obj.error) return null;
+      const info = await parseUpgradeCapObject(obj, id);
+      // Wave 8: an object carrying no type/owner/fields proved nothing;
+      // returning it made preflight pass silently instead of warning
+      // "unreadable" (or throwing under preflight:'strict').
+      return info.type || info.owner || info.packageId ? info : null;
     }
     if (typeof core.getObject === 'function') {
       const res = await core.getObject({ objectId: id });
       const obj = res?.object ?? res?.data ?? res;
-      if (!obj || obj instanceof Error) return null;
-      return await parseUpgradeCapObject(obj, id);
+      if (!obj || obj instanceof Error || obj.error) return null;
+      const info = await parseUpgradeCapObject(obj, id);
+      return info.type || info.owner || info.packageId ? info : null;
     }
   } catch {
     return null;
@@ -777,12 +845,32 @@ export function syncHandleFromCap(
   validateHandle(handle);
   if (!cap.packageId) return false;
   const capPkg = normalizePackageId(cap.packageId);
+  // A cap pointing at zero/itself/the cap id is corrupt truth, not a
+  // sync target: previously handle.latestId could become the cap id
+  // (or zero) with version NaN (Wave 9 c14).
+  if (
+    capPkg === ZERO_ID ||
+    capPkg === normalizePackageId(handle.upgradeCapId) ||
+    (cap.capId !== undefined && capPkg === normalizePackageId(cap.capId))
+  ) {
+    throw new Error(
+      `SuiForge upgrade: cap.package ${capPkg} is not a package id ` +
+        '(zero or the UpgradeCap itself); refusing to sync the handle to it',
+    );
+  }
+  const capVersion =
+    cap.version !== undefined &&
+    Number.isSafeInteger(cap.version) &&
+    cap.version >= 1
+      ? cap.version
+      : undefined;
   const latest = normalizePackageId(handle.latestId);
   if (capPkg === latest) {
-    if (cap.version !== undefined) handle.version = cap.version;
+    if (capVersion !== undefined) handle.version = capVersion;
     return false;
   }
-  handle.history = [...(handle.history ?? [])];
+  const history = (handle.history ?? []).map((h) => normalizePackageId(h));
+  handle.history = [...new Set(history)];
   if (
     latest !== normalizePackageId(handle.originalId) &&
     !handle.history.includes(latest)
@@ -790,7 +878,7 @@ export function syncHandleFromCap(
     handle.history.push(latest);
   }
   handle.latestId = capPkg;
-  if (cap.version !== undefined) handle.version = cap.version;
+  if (capVersion !== undefined) handle.version = capVersion;
   return true;
 }
 
@@ -1054,6 +1142,17 @@ export function parseUpgradeEffects(
       continue;
     }
     if (exclude.has(id)) continue;
+    // Positively pre-existing entries are not the new package.
+    if (
+      entry?.type !== 'published' &&
+      ((entry?.idOperation !== undefined &&
+        entry.idOperation !== 2 &&
+        entry.idOperation !== 'CREATED') ||
+        (entry?.inputState !== undefined &&
+          entry.inputState !== 1 &&
+          entry.inputState !== 'DOES_NOT_EXIST') ||
+        ['mutated', 'deleted', 'wrapped', 'transferred'].includes(entry?.type))
+    ) continue;
     const owner = entry?.outputOwner ?? entry?.owner;
     const type = String(entry?.objectType ?? entry?.type ?? '');
     const isStrong =
@@ -1110,12 +1209,27 @@ function journal(
   fork: MoveFork | null | undefined,
   detail: string,
   digest?: string,
+  phase?: 'setup' | 'exploit',
+  kind: string = 'move-upgrade',
 ): void {
   try {
-    fork?.logJournal?.('move-upgrade', detail, digest);
+    fork?.logJournal?.(
+      kind,
+      detail,
+      digest,
+      undefined,
+      phase ? { phase } : undefined,
+    );
   } catch {
     // Journaling must never fail an upgrade that already executed.
   }
+}
+
+/** Exact framework UpgradeCap type (Wave 8: a user module named
+ *  `package` with struct `UpgradeCap` must not pass preflight). */
+function isUpgradeCapType(type: string): boolean {
+  const m = /^(0x[0-9a-fA-F]{1,64})::package::UpgradeCap$/.exec(type.trim());
+  return m !== null && normalizePackageId(m[1]) === normalizePackageId('0x2');
 }
 
 /**
@@ -1144,7 +1258,32 @@ export async function upgradePackage(
   handle: PackageHandle,
   opts: UpgradeOptions = {},
 ): Promise<UpgradeResult> {
+  // Phase bound at submission, before enqueueing on the fork
+  // operation lock and before compilation/preflight/gas awaits (see
+  // publishPackage): a flip while queued/pending must not downgrade
+  // an exploit-phase upgrade to setup, nor upgrade a queued setup
+  // upgrade. The whole upgrade serializes against other fork
+  // operations; its execute reenters via the internal token. A null
+  // fork has no lock to take here — an SDK actor's execute still
+  // serializes on its own Fork.
+  const phase = boundPhaseOf(fork);
+  return runForkOperation(
+    fork,
+    () => upgradePackageLocked(fork, actor, dir, handle, opts, phase),
+    false,
+  );
+}
+
+async function upgradePackageLocked(
+  fork: MoveFork | null,
+  actor: MoveActor,
+  dir: string,
+  handle: PackageHandle,
+  opts: UpgradeOptions,
+  phase: 'setup' | 'exploit' | undefined,
+): Promise<UpgradeResult> {
   validateHandle(handle);
+  const boundPhase = phase;
   if (!actor || typeof actor.execute !== 'function' || !actor.address) {
     throw new Error(
       'SuiForge upgradePackage: actor must be an SDK Actor ' +
@@ -1195,19 +1334,6 @@ export async function upgradePackage(
     }
   }
 
-  const built = validateBuilt(
-    opts.built ??
-      (await (await resolveBuildPackage(opts))(dir, {
-        suiBin: opts.suiBin,
-        buildEnv: opts.buildEnv,
-        timeoutMs: opts.timeoutMs,
-        expectedSuiVersion: opts.expectedSuiVersion,
-      })),
-    handle,
-  );
-
-  // --- UpgradeCap preflight (before gas): positively-read mismatches
-  // throw; an unreadable cap only warns (seed-bounded fork reads). ---
   const warnings: string[] = [];
   const warn = (m: string) => {
     warnings.push(m);
@@ -1217,6 +1343,48 @@ export async function upgradePackage(
       /* a broken warn sink must not fail the upgrade */
     }
   };
+
+  // Pre-build git-dependency guard (skipped for opts.built: no
+  // compilation, nothing can fetch; skipped when dir has no Move.toml
+  // so the builder produces its own missing-manifest error — an
+  // injected builder may not compile dir at all). Runs before an
+  // injected builder too, since that builder may fetch. Warns via
+  // warn() (warnings + stderr) and journals; SUIFORGE_OFFLINE=1
+  // refuses before compile/execute, handle untouched.
+  if (!opts.built && dir && hasMoveToml(dir)) {
+    await guardGitDependencies(dir, {
+      offline: opts.offline,
+      env: opts.env,
+      onWarn: warn,
+      context: 'upgradePackage',
+      journal: (detail) => journal(fork, detail, undefined, phase, 'move-build'),
+    });
+  }
+
+  const built = validateBuilt(
+    opts.built ??
+      (await (await resolveBuildPackage(opts))(dir, {
+        suiBin: opts.suiBin,
+        buildEnv:
+          opts.buildEnv ??
+          ((fork as { network?: string } | null)?.network === 'testnet' ||
+          (fork as { network?: string } | null)?.network === 'devnet'
+            ? (fork as { network?: string }).network
+            : 'mainnet'),
+        timeoutMs: opts.timeoutMs,
+        expectedSuiVersion: opts.expectedSuiVersion,
+        offline: opts.offline,
+        env: opts.env,
+        onWarn: opts.onWarn,
+        // Already warned/journaled above; the builder still re-scans
+        // and still refuses offline if the manifest changed under us.
+        warnGitDependencies: false,
+      })),
+    handle,
+  );
+
+  // --- UpgradeCap preflight (before gas): positively-read mismatches
+  // throw; an unreadable cap only warns (seed-bounded fork reads). ---
   let cap: UpgradeCapInfo | undefined;
   if (opts.preflight !== false && (fork as any)?.client) {
     cap = (await inspectUpgradeCap(fork, upgradeCapId)) ?? undefined;
@@ -1231,12 +1399,34 @@ export async function upgradePackage(
       }
       warn(m);
     } else {
-      if (cap.type && !/::package::UpgradeCap$/.test(cap.type)) {
+      if (cap.type && !isUpgradeCapType(cap.type)) {
         throw new UpgradeError(
           'not-upgrade-cap',
           `SuiForge upgrade: object ${upgradeCapId} is ${cap.type}, not ` +
             `0x2::package::UpgradeCap — handle.upgradeCapId is wrong.`,
           'Use the UpgradeCap id returned by publishPackage (handleFromPublish).',
+        );
+      }
+      if (
+        cap.ownerKind !== undefined &&
+        cap.ownerKind !== 'address' &&
+        cap.ownerKind !== 'consensus'
+      ) {
+        // Shared/frozen/object-owned/unknown-owner cap: no actor can
+        // spend it as the owned authorize_upgrade input. Previously
+        // owner was simply undefined and preflight passed silently.
+        throw new UpgradeError(
+          'cap-not-owned',
+          `SuiForge upgrade: UpgradeCap ${upgradeCapId} owner kind is ` +
+            `${cap.ownerKind}, not address-owned; the actor cannot ` +
+            'spend it as an owned input.',
+          'Use a cap owned by the actor (publishPackage transfers it there).',
+        );
+      }
+      if (cap.ownerKind === undefined) {
+        warn(
+          `SuiForge upgrade: UpgradeCap ${upgradeCapId} owner could not ` +
+            'be read; proceeding without owner preflight.',
         );
       }
       if (cap.owner && cap.owner !== normalizePackageId(actor.address)) {
@@ -1327,12 +1517,42 @@ export async function upgradePackage(
       `${previousLatestId} (original ${originalId}, cap ${upgradeCapId}, ` +
       `policy ${policy}, ${built.modules.length} module(s), ` +
       `compiler sui ${built.suiVersion ?? 'unknown'}) as ${actor.address}`,
+    undefined,
+    phase,
   );
+
+  // Foreign-actor phase-flip guard: SDK Actors taint under the bound
+  // phase via executeAtBoundPhase; a foreign MoveActor may not, so if
+  // phase flipped exploit->setup during preparation and the actor
+  // does not declare impersonation state, record the taint ourselves.
+  if (
+    boundPhase === 'exploit' &&
+    (fork as any)?.currentPhase === 'setup' &&
+    (actor as any).impersonated === undefined
+  ) {
+    if (typeof fork?.logTaint !== 'function') {
+      throw new Error(
+        'SuiForge upgradePackage: phase flipped exploit -> setup while the ' +
+          'transaction was being prepared and this fork cannot record ' +
+          'taint under the bound phase; refusing an execute that would ' +
+          'stamp as setup. Re-run in a single phase.',
+      );
+    }
+    fork.logTaint(
+      'execute',
+      `impersonated execute as ${actor.address} (upgradePackage submitted in ` +
+        'exploit phase; phase flipped to setup during preparation)',
+      { phase: 'exploit' },
+    );
+  }
   let result: any;
   try {
-    result = await actor.execute(tx, {
-      gasBudget: opts.gasBudget ?? DEFAULT_UPGRADE_GAS_BUDGET,
-    });
+    result = await executeAtBoundPhase(
+      actor,
+      tx,
+      { gasBudget: opts.gasBudget ?? DEFAULT_UPGRADE_GAS_BUDGET },
+      phase,
+    );
   } catch (err) {
     // Handle untouched: classify (compatibility / cap / linkage / ...)
     // with the original message preserved verbatim.
@@ -1398,6 +1618,7 @@ export async function upgradePackage(
     `upgraded original=${originalId} ${previousLatestId} -> ${packageId} ` +
       `cap=${upgradeCapId} upgrader=${actor.address}`,
     digest,
+    phase,
   );
 
   let recordPath: string | undefined;
@@ -1422,19 +1643,21 @@ export async function upgradePackage(
       policy: String(policy),
       upgrader: actor.address,
       digest,
-      build_digest:
-        built.digestHex ?? `0x${Buffer.from(digestBytes(built)).toString('hex')}`,
+      // Recomputed: caller-supplied digestHex lands in the record and
+      // must not be forgeable independently of the digest bytes.
+      build_digest: `0x${Buffer.from(digestBytes(built)).toString('hex')}`,
       compiler_version: built.suiVersion ?? 'unknown',
       compiler_build_env:
         built.usedBuildEnv === undefined
           ? 'unknown'
           : built.usedBuildEnv
-            ? 'mainnet'
+            ? ((built as { buildEnv?: string | null }).buildEnv ?? 'mainnet')
             : 'none',
+      fork_network: (fork as { network?: string } | null)?.network,
       fork_rpc: fork?.rpcUrl,
       forked_at_checkpoint: checkpoint,
       upgraded_at: new Date().toISOString(),
-      note: 'fork-local upgrade; not a mainnet deployment',
+      note: `fork-local upgrade; not a ${(fork as { network?: string } | null)?.network ?? 'mainnet'} deployment`,
     };
     try {
       const lines = ['[[upgrade]]'];

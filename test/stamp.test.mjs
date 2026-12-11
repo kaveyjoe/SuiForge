@@ -592,3 +592,48 @@ test('GAP 4: stampOptionsForPin — fresh/stale/unknown/future', async () => {
   assert.equal(future.color, 'YELLOW');
   assert.match(future.reasons.join(' '), /in the future/);
 });
+
+test('RED: phase flip vs JOURNAL exploit steps (ephemeral executes are journal-only)', () => {
+  const t = (s) => `2026-12-11T00:00:0${s}.000Z`;
+  const journalExec = (digest, at, extra = {}) => ({
+    kind: 'execute', phase: 'exploit', digest, impersonated: false, at, ...extra,
+  });
+  // Verified gap: setup deal interleaved between two journal-only
+  // exploit executes stamped YELLOW; it is a mid-exploit cheatcode.
+  const interleaved = computeStamp(
+    [{ kind: 'deal', phase: 'setup', detail: 'deal 100 MIST whale -> attacker', at: t(2), strategy: 'whale-transfer' }],
+    { journal: [journalExec('D1', t(1)), journalExec('D2', t(3))] },
+  );
+  assert.equal(interleaved.color, 'RED');
+  assert.match(interleaved.reasons[0], /after exploit steps began/);
+  assert.equal(interleaved.counts.exploitSteps, 2);
+  assert.equal(interleaved.counts.setupCheatcodes, 0);
+  // Seq ordering wins over tied timestamps.
+  const seqd = computeStamp(
+    [{ kind: 'warp', phase: 'setup', detail: 'warp +3600s', at: t(1), seq: 5 }],
+    { journal: [journalExec('D1', t(1), { seq: 4 }), journalExec('D2', t(1), { seq: 6 })] },
+  );
+  assert.equal(seqd.color, 'RED');
+  // Boundary: setup cheatcode after the LAST journal exploit step
+  // cannot have affected the proven sequence — YELLOW, as with taint.
+  const after = computeStamp(
+    [{ kind: 'deal', phase: 'setup', detail: 'deal 100 MIST', at: t(3), strategy: 'whale-transfer' }],
+    { journal: [journalExec('D1', t(1)), journalExec('D2', t(2))] },
+  );
+  assert.equal(after.color, 'YELLOW');
+  assert.match(after.reasons[0], /setup-phase deal/);
+  // Setup cheatcode before any journal exploit step: plain YELLOW.
+  const before = computeStamp(
+    [{ kind: 'deal', phase: 'setup', detail: 'deal 100 MIST', at: t(1), strategy: 'whale-transfer' }],
+    { journal: [journalExec('D1', t(2))] },
+  );
+  assert.equal(before.color, 'YELLOW');
+  // Impersonated execute in both taint (digest in detail) and journal
+  // counts once, not twice.
+  const imp = computeStamp(
+    [{ kind: 'execute', phase: 'exploit', detail: 'impersonated execute as 0xabc digest=D9', at: t(1) }],
+    { journal: [journalExec('D9', t(1), { impersonated: true })] },
+  );
+  assert.equal(imp.color, 'RED');
+  assert.equal(imp.counts.exploitSteps, 1);
+});

@@ -143,6 +143,7 @@ export interface DealTaintEntry {
   detail: string;
   at: string;
   strategy: 'whale-transfer' | 'treasurycap-mint';
+  seq?: number;
 }
 
 /**
@@ -156,6 +157,7 @@ export type DealTaintLog = {
   detail: string;
   at: string;
   strategy?: 'whale-transfer' | 'treasurycap-mint';
+  seq?: number;
 }[];
 
 export interface RecordStrategyOptions {
@@ -167,6 +169,8 @@ export interface RecordStrategyOptions {
   digest?: string;
   /** ISO timestamp override (deterministic tests). Default: now. */
   at?: string;
+  /** Shared journal/taint seq (SDK dealCoin passes its counter). */
+  seq?: number;
 }
 
 /** Canonical padded SUI coin type (kept local; index.ts owns the export). */
@@ -687,7 +691,8 @@ export function recordStrategy(
 ): DealTaintEntry {
   if (!Array.isArray(taint) || Object.isFrozen(taint)) {
     throw new DealError(
-      'SuiForge: recordStrategy taint must be a mutable array (fork.taint)',
+      'SuiForge: recordStrategy taint must be a mutable array ' +
+        '(fork.taint is a frozen snapshot — record via fork.logTaint)',
       'invalid-taint',
     );
   }
@@ -722,11 +727,16 @@ export function recordStrategy(
       'invalid-strategy',
     );
   }
-  const phase = opts.phase ?? 'setup';
+  const phaseOpt = opts.phase;
+  const recipientOpt = opts.recipient;
+  const atOpt = opts.at;
+  const digestOpt = opts.digest;
+  const seqOpt = opts.seq;
+  const phase = phaseOpt ?? 'setup';
   if (phase !== 'setup' && phase !== 'exploit') {
     throw new DealError(
       `SuiForge: recordStrategy phase must be 'setup' or 'exploit', ` +
-        `got ${JSON.stringify(opts.phase)}`,
+        `got ${JSON.stringify(phaseOpt)}`,
       'invalid-strategy',
     );
   }
@@ -770,8 +780,8 @@ export function recordStrategy(
       ? undefined
       : normalizeAddress(strategy.recipient, 'recipient address');
   const recipient =
-    opts.recipient !== undefined
-      ? normalizeAddress(opts.recipient, 'recipient address')
+    recipientOpt !== undefined
+      ? normalizeAddress(recipientOpt, 'recipient address')
       : plannedRecipient;
   if (
     plannedRecipient !== undefined &&
@@ -791,23 +801,23 @@ export function recordStrategy(
       'invalid-strategy',
     );
   }
-  const at = opts.at ?? new Date().toISOString();
+  const at = atOpt ?? new Date().toISOString();
   if (typeof at !== 'string' || Number.isNaN(Date.parse(at))) {
     throw new DealError(
-      `SuiForge: recordStrategy at must be an ISO-8601 timestamp, got ${JSON.stringify(opts.at)}`,
+      `SuiForge: recordStrategy at must be an ISO-8601 timestamp, got ${JSON.stringify(atOpt)}`,
       'invalid-strategy',
     );
   }
   // Digest goes into the taint detail the stamp/report renders: base58
   // only, so whitespace/newlines/markers cannot be smuggled into the log.
   if (
-    opts.digest !== undefined &&
-    (typeof opts.digest !== 'string' ||
-      !/^[1-9A-HJ-NP-Za-km-z]{1,64}$/.test(opts.digest))
+    digestOpt !== undefined &&
+    (typeof digestOpt !== 'string' ||
+      !/^[1-9A-HJ-NP-Za-km-z]{1,64}$/.test(digestOpt))
   ) {
     throw new DealError(
       `SuiForge: recordStrategy digest must be a base58 transaction digest, ` +
-        `got ${JSON.stringify(opts.digest)}`,
+        `got ${JSON.stringify(digestOpt)}`,
       'invalid-strategy',
     );
   }
@@ -818,9 +828,20 @@ export function recordStrategy(
     detail += ` cap=${treasuryCapId} (new supply minted)`;
   }
   if (recipient !== undefined) detail += ` -> ${recipient}`;
-  if (opts.digest !== undefined) detail += ` digest=${opts.digest}`;
+  if (digestOpt !== undefined) detail += ` digest=${digestOpt}`;
 
+  if (
+    seqOpt !== undefined &&
+    (typeof seqOpt !== 'number' || !Number.isInteger(seqOpt) || seqOpt < 0)
+  ) {
+    throw new DealError(
+      `SuiForge: recordStrategy seq must be a non-negative integer, got ${JSON.stringify(seqOpt)}`,
+      'invalid-strategy',
+    );
+  }
   const entry: DealTaintEntry = { kind: 'deal', phase, detail, at, strategy: strategy.kind };
+  if (seqOpt !== undefined) entry.seq = seqOpt;
+  Object.freeze(entry);
   try {
     taint.push(entry);
   } catch {

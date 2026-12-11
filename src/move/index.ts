@@ -21,10 +21,18 @@
  *    Published.toml (before/after, including compiler-error paths) and
  *    throws if the compiler touched it.
  *  - `--no-tree-shaking` is passed to the compiler: by default tree-shaking
- *    "makes calls to the RPC" (sui CLI help) — a compiler invocation from
- *    SuiForge must never talk to a network endpoint, let alone mainnet.
- *    Keeping all dependencies in the output is also what a publish PTB
- *    wants (framework linkage 0x1/0x2 included).
+ *    "makes calls to the RPC" (sui CLI help), and SuiForge must not let a
+ *    compile talk to an RPC endpoint, let alone mainnet. Keeping all
+ *    dependencies in the output is also what a publish PTB wants
+ *    (framework linkage 0x1/0x2 included). NOTE: that does NOT make
+ *    builds network-free — a Move.toml git dependency makes
+ *    `sui move build` clone/fetch code into the Move package cache
+ *    before compiling (a cold cache can also resolve the implicit
+ *    framework). buildPackage/publishPackage/upgradePackage therefore
+ *    scan Move.toml (transitively through local path dependencies)
+ *    pre-build, warn prominently + journal when git dependencies are
+ *    declared, and refuse outright under SUIFORGE_OFFLINE=1
+ *    (see ./git-deps.ts).
  *  - `--build-env mainnet` is tried first (linkage against mainnet
  *    addresses is the whole point on a mainnet fork); older CLIs that do
  *    not support the flag are retried without it.
@@ -44,8 +52,15 @@ import {
   SUI_COIN_TYPE,
   fetchBalance,
   fetchObjects,
+  parseObjectOwner,
   selectGasCoins,
 } from '../sdk/index.js';
+import { boundPhaseOf, executeAtBoundPhase, runForkOperation } from '../sdk/internal.js';
+import {
+  guardGitDependencies,
+  hasMoveToml,
+  type GitDependency,
+} from './git-deps.js';
 import {
   assertNotPublishedToml,
   assertSafeLeaf,
@@ -60,19 +75,29 @@ import {
 /** Minimal Actor shape (src/sdk Actor satisfies this). */
 export interface MoveActor {
   address: string;
-  execute(tx: any, opts?: any): Promise<any>;
-}
+  execute(tx: any, opts?: any, internalToken?: symbol): Promise<any>;
+  /** SDK Actor: false only for ephemeral (own-funds) actors. */
+  impersonated?: boolean;
+  execute(tx: any, opts?: any): Promise<any>;}
 
 /** Minimal Fork shape (src/sdk Fork satisfies this). All fields optional
  *  so publishPackage also works with a bare { client } / journal-less fork. */
 export interface MoveFork {
   client?: any;
   rpcUrl?: string;
-  journal?: unknown[];
-  taint?: unknown[];
+  journal?: readonly unknown[];
+  taint?: readonly unknown[];
+  /** Fork network; publish builds for it by default (Wave 9). */
+  network?: string;
   currentPhase?: string;
-  logJournal?: (kind: string, detail: string, digest?: string) => void;
-  logTaint?: (kind: any, detail: string) => void;
+  logJournal?: (
+    kind: string,
+    detail: string,
+    digest?: string,
+    gasUsed?: string,
+    extra?: { phase?: 'setup' | 'exploit' },
+  ) => void;
+  logTaint?: (kind: any, detail: string, opts?: { phase?: 'setup' | 'exploit' }) => void;
   status?: () => Promise<any>;
 }
 
@@ -85,12 +110,30 @@ export interface BuildPackageOptions {
    *  still matches, e.g. expected `1.85.3` accepts `1.85.3-abc123`), or
    *  buildPackage throws before compiling. Unset = record + proceed. */
   expectedSuiVersion?: string;
-  /** Build environment passed as --build-env. Default 'mainnet'.
-   *  Pass null to never pass the flag. */
+  /** Build environment passed as --build-env. Default: the fork's
+   *  network in publishPackage/upgradePackage, else 'mainnet' for a
+   *  bare buildPackage. Pass null to never pass the flag. */
   buildEnv?: string | null;
   /** Compiler timeout. Default 300_000 ms (first build fetches/compiles
    *  framework dependencies on some setups). */
   timeoutMs?: number;
+  /** Refuse to build when Move.toml declares git dependencies (the
+   *  compiler would fetch code from the network). Default: the
+   *  SUIFORGE_OFFLINE env var (`SUIFORGE_OFFLINE=1`). When off, git
+   *  dependencies warn prominently (stderr + journal) and build. */
+  offline?: boolean;
+  /** Environment for SUIFORGE_OFFLINE (default process.env). */
+  env?: Record<string, string | undefined>;
+  /** Git-dependency warning sink. Default console.warn (stderr). */
+  onWarn?: (message: string) => void;
+  /** Fork whose journal receives the git-dependency warning/refusal.
+   *  publishPackage/upgradePackage pass theirs automatically. */
+  fork?: MoveFork | null;
+  /** Phase tag for that journal entry (publish/upgrade bound phase). */
+  journalPhase?: 'setup' | 'exploit';
+  /** Internal: caller already warned/journaled for this dir; suppress
+   *  the duplicate warning (never the offline refusal). */
+  warnGitDependencies?: boolean;
 }
 
 export interface BuiltPackage {
@@ -115,8 +158,14 @@ export interface BuiltPackage {
   suiVersionRaw?: string;
   /** True when --build-env was accepted; false on the fallback retry. */
   usedBuildEnv: boolean;
+  /** The --build-env value requested (null = flag never passed). */
+  buildEnv?: string | null;
   /** Compiler stderr (INCLUDING DEPENDENCY … / BUILDING … lines). */
   stderr: string;
+  /** Git dependencies declared in Move.toml (transitively through
+   *  local path dependencies) found by the pre-build scan. Non-empty
+   *  means the compiler may have fetched code from the network. */
+  gitDependencies: GitDependency[];
 }
 
 export interface PublishOptions extends BuildPackageOptions {
@@ -406,11 +455,27 @@ export async function hashFileIfExists(path: string): Promise<string | null> {
   }
 }
 
-function looksLikeUnsupportedBuildEnv(err: any): boolean {
-  const text = `${err?.stderr ?? ''}\n${err?.stdout ?? ''}\n${err?.message ?? ''}`;
-  return /build-env|build_env|client\.config|unexpected argument|unrecognized|unknown argument/i.test(
-    text,
-  );
+/**
+ * Which optional compiler flags did the CLI reject as unknown? Wave 8:
+ * a real clap rejection names the flag (`unexpected argument
+ * '--build-env'`). A Move compile error whose source snippet merely
+ * contains "unexpected argument" must NOT trigger a retry — least of
+ * all one that drops --client.config isolation and lets the compiler
+ * load the user's real ~/.sui config/keystore. Only a named-flag
+ * rejection drops that one flag.
+ */
+function unsupportedCompilerFlags(err: any): Set<string> {
+  // stderr/stdout only: err.message embeds the full argv, which
+  // contains both flag names and would drop isolation spuriously.
+  const text = `${err?.stderr ?? ''}\n${err?.stdout ?? ''}`;
+  const out = new Set<string>();
+  if (!/unexpected argument|unrecognized|unknown argument|unexpected.*found/i.test(text)) {
+    return out;
+  }
+  for (const flag of ['--build-env', '--client.config']) {
+    if (text.includes(flag)) out.add(flag);
+  }
+  return out;
 }
 
 function parseBuildOutput(stdout: string, dir: string): {
@@ -443,7 +508,12 @@ function parseBuildOutput(stdout: string, dir: string): {
   if (
     !Array.isArray(modules) ||
     modules.length === 0 ||
-    !modules.every((m: unknown) => typeof m === 'string' && m.length > 0)
+    !modules.every(
+      (m: unknown) =>
+        typeof m === 'string' &&
+        /^[A-Za-z0-9+/]+={0,2}$/.test(m) &&
+        Buffer.from(m, 'base64').length > 0,
+    )
   ) {
     throw new Error(
       `SuiForge buildPackage: ${dir} compiled to no modules ` +
@@ -460,10 +530,14 @@ function parseBuildOutput(stdout: string, dir: string): {
         JSON.stringify(dependencies)?.slice(0, 200),
     );
   }
+  const digestHex =
+    typeof digest === 'string' ? digest.trim().replace(/^0x/i, '') : null;
   const digestBytes: number[] = Array.isArray(digest)
     ? digest.map((b: unknown) => Number(b))
-    : typeof digest === 'string'
-      ? Array.from(Buffer.from(digest.replace(/^0x/, ''), 'hex'))
+    : digestHex !== null &&
+        /^[0-9a-fA-F]+$/.test(digestHex) &&
+        digestHex.length % 2 === 0
+      ? Array.from(Buffer.from(digestHex, 'hex'))
       : [];
   // Wave 7: a malformed build output must fail HERE with the compiler
   // named, not as an opaque fork publish/upgrade abort. The real
@@ -488,7 +562,7 @@ function parseBuildOutput(stdout: string, dir: string): {
       );
     }
   }
-  return { modules, dependencies, digest: digestBytes };
+  return { modules, dependencies: [...new Set(dependencies)], digest: digestBytes };
 }
 
 /**
@@ -496,7 +570,11 @@ function parseBuildOutput(stdout: string, dir: string): {
  *   sui move build --dump-bytecode-as-base64 --no-tree-shaking
  *                  --build-env mainnet --path <dir>
  * Retries without --build-env when the installed CLI rejects the flag.
- * NEVER runs `sui client publish`. Hash-guards <dir>/Published.toml:
+ * NEVER runs `sui client publish`. Pre-build, Move.toml is scanned for
+ * git dependencies (transitively through local path dependencies):
+ * found = prominent stderr/journal warning that the compiler may fetch
+ * network code; SUIFORGE_OFFLINE=1 (or opts.offline) = refusal before
+ * the compiler is probed. Hash-guards <dir>/Published.toml:
  * if compilation created or modified it, this throws — that file is the
  * user's real mainnet deployment record and SuiForge must not touch it.
  */
@@ -511,6 +589,16 @@ export async function buildPackage(
         'pass the Move package directory (the one containing Move.toml).',
     );
   }
+  const dependencyScan = await guardGitDependencies(absDir, {
+    offline: opts.offline,
+    env: opts.env,
+    onWarn: opts.onWarn,
+    warn: opts.warnGitDependencies,
+    context: 'buildPackage',
+    journal: opts.fork
+      ? (detail) => journal(opts.fork, 'move-build', detail, undefined, opts.journalPhase)
+      : undefined,
+  });
   const suiBin = findSuiBinary(opts.suiBin);
   if (!suiBin) {
     throw new Error(
@@ -525,6 +613,12 @@ export async function buildPackage(
   }
   const buildEnv = opts.buildEnv === undefined ? 'mainnet' : opts.buildEnv;
   const timeoutMs = opts.timeoutMs ?? 300_000;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error(
+      `SuiForge buildPackage: timeoutMs must be a positive number, got ${opts.timeoutMs} ` +
+        '(0 would disable the compiler timeout entirely).',
+    );
+  }
   // Probe BEFORE compiling (GAP 10): strict-mode mismatch must fail
   // before any bytecode is produced, and existing mock compilers that
   // record their last invocation's args keep seeing the build args.
@@ -554,57 +648,49 @@ export async function buildPackage(
   // compile. Point --client.config at a disposable temp file instead
   // (older CLIs rejecting the flag fall back, below).
   const configDir = await mkdtemp(join(tmpdir(), 'suiforge-sui-config-'));
-  const bareArgs = [
+  // Wave 8: variants are derived by dropping ONLY the flag(s) the CLI
+  // named as unknown. Dropping --client.config isolation because
+  // --build-env was rejected (or because a compile error mentioned
+  // "unexpected argument") would let the compiler load real keys.
+  const makeArgs = (isolated: boolean, withBuildEnv: boolean): string[] => [
     'move',
+    ...(isolated ? ['--client.config', join(configDir, 'client.yaml')] : []),
     'build',
     '--dump-bytecode-as-base64',
     '--no-tree-shaking',
     '--path',
     absDir,
+    ...(withBuildEnv && buildEnv !== null ? ['--build-env', buildEnv] : []),
   ];
-  const isolatedArgs = [
-    'move',
-    '--client.config',
-    join(configDir, 'client.yaml'),
-    ...bareArgs.slice(1),
-  ];
-  const variants: { args: string[]; usedBuildEnv: boolean }[] = [];
-  if (buildEnv !== null) {
-    variants.push({
-      args: [...isolatedArgs, '--build-env', buildEnv],
-      usedBuildEnv: true,
-    });
-  }
-  variants.push({ args: isolatedArgs, usedBuildEnv: false });
-  if (buildEnv !== null) {
-    variants.push({
-      args: [...bareArgs, '--build-env', buildEnv],
-      usedBuildEnv: true,
-    });
-  }
-  variants.push({ args: bareArgs, usedBuildEnv: false });
   let stdout = '';
   let stderr = '';
   let usedBuildEnv = false;
   let compileFailure: Error | null = null;
   try {
-    for (let i = 0; i < variants.length; i++) {
+    let isolated = true;
+    let withBuildEnv = buildEnv !== null;
+    for (;;) {
       try {
         ({ stdout, stderr } = await runCompiler(
           suiBin,
-          variants[i].args,
+          makeArgs(isolated, withBuildEnv),
           timeoutMs,
         ));
-        usedBuildEnv = variants[i].usedBuildEnv;
+        usedBuildEnv = withBuildEnv;
         compileFailure = null;
         break;
       } catch (err: any) {
-        // Older CLI without --build-env / --client.config: try the
-        // next, plainer variant. Any other failure (real compile
-        // error) must surface, not be retried away.
-        if (i + 1 < variants.length && looksLikeUnsupportedBuildEnv(err)) {
-          continue;
+        const unsupported = unsupportedCompilerFlags(err);
+        let dropped = false;
+        if (unsupported.has('--build-env') && withBuildEnv) {
+          withBuildEnv = false;
+          dropped = true;
         }
+        if (unsupported.has('--client.config') && isolated) {
+          isolated = false;
+          dropped = true;
+        }
+        if (dropped) continue;
         compileFailure = compilerError(suiBin, absDir, err);
         break;
       }
@@ -657,7 +743,9 @@ export async function buildPackage(
     suiVersion: compiler?.version ?? null,
     suiVersionRaw: compiler?.raw ?? undefined,
     usedBuildEnv,
+    buildEnv,
     stderr,
+    gitDependencies: dependencyScan.gitDependencies,
   };
 }
 
@@ -708,7 +796,29 @@ function objectIdOf(entry: any): string | undefined {
 }
 
 function typeOf(entry: any): string {
-  return String(entry?.objectType ?? entry?.type ?? entry?.object_type ?? '');
+  const aliases = [entry?.objectType, entry?.object_type].filter(
+    (v) => typeof v === 'string' && v !== '',
+  );
+  if (new Set(aliases).size > 1) return ''; // conflicting: trust neither
+  if (aliases.length > 0) return aliases[0];
+  // `type` doubles as the JSON-RPC lifecycle word ('created',
+  // 'published', …): only a struct-tag-shaped value is a type.
+  const t = entry?.type;
+  return typeof t === 'string' && t.includes('::') ? t : t === 'package' ? t : '';
+}
+
+function isPositivelyNotCreated(entry: any): boolean {
+  if (
+    entry?.idOperation !== undefined &&
+    entry.idOperation !== ID_CREATED &&
+    entry.idOperation !== 'CREATED'
+  ) return true;
+  if (
+    entry?.inputState !== undefined &&
+    entry.inputState !== 1 &&
+    entry.inputState !== 'DOES_NOT_EXIST'
+  ) return true;
+  return ['mutated', 'deleted', 'wrapped', 'transferred'].includes(entry?.type);
 }
 
 function isCreated(entry: any): boolean {
@@ -721,27 +831,15 @@ function isCreated(entry: any): boolean {
   );
 }
 
-function isPackageEntry(entry: any): boolean {
-  const owner = entry?.outputOwner ?? entry?.owner;
-  return (
-    entry?.outputState === PACKAGE_WRITE ||
-    entry?.outputState === 'PACKAGE_WRITE' ||
-    owner?.kind === OWNER_IMMUTABLE ||
-    owner?.kind === 'IMMUTABLE' ||
-    owner === 'Immutable' ||
-    owner?.$kind === 'Immutable' ||
-    typeOf(entry) === 'package'
-  );
-}
-
 function ownerAddressOf(entry: any): string | undefined {
-  const owner = entry?.outputOwner ?? entry?.owner;
-  if (!owner || typeof owner !== 'object') return undefined;
-  const addr =
-    owner.address ??
-    owner.AddressOwner ??
-    (owner.$kind === 'AddressOwner' ? owner.AddressOwner : undefined);
-  return typeof addr === 'string' ? addr : undefined;
+  // Shared owner parser: numeric kind, consensus and contradictory
+  // spellings resolve exactly as object resolution does (Wave 9 c14:
+  // {kind:1,address} worked only by accident via owner.address, and
+  // a contradictory AddressOwner+Shared owner counted as actor-owned).
+  const parsed = parseObjectOwner(entry?.outputOwner ?? entry?.owner);
+  return parsed.kind === 'address' || parsed.kind === 'consensus'
+    ? parsed.address
+    : undefined;
 }
 
 function normalizeId(id: string): string {
@@ -756,22 +854,51 @@ async function lookupObjectTypes(
   const core = fork?.client?.core ?? fork?.client;
   if (!core || ids.length === 0) return types;
   try {
+    const uniqueIds = [...new Set(ids.map((id) => normalizeId(id)))];
     if (typeof core.getObjects === 'function') {
-      const res = await core.getObjects({ objectIds: ids });
-      for (const obj of res?.objects ?? []) {
-        if (!obj || obj instanceof Error) continue;
-        const id = obj.id ?? obj.objectId;
-        const type = obj.type ?? obj.objectType;
-        if (typeof id === 'string' && typeof type === 'string') {
-          types.set(normalizeId(id), type);
-        }
+      // Chunk like fetchObjects: one oversized request failing would
+      // silently drop every type (best-effort catch below). Identity
+      // is positional (Wave 9 c14): an entry naming a different id
+      // than its slot must not donate its type to that id — that is
+      // how a non-cap object acquired UpgradeCap type.
+      for (let i = 0; i < uniqueIds.length; i += 50) {
+        const chunk = uniqueIds.slice(i, i + 50);
+        const res = await core.getObjects({ objectIds: chunk });
+        const entries = Array.isArray(res?.objects) ? res.objects : [];
+        if (entries.length > chunk.length) continue;
+        entries.forEach((obj: any, index: number) => {
+          if (!obj || obj instanceof Error || obj.error) return;
+          const declared = [obj.id, obj.objectId].filter(
+            (v) => v !== undefined && v !== null,
+          );
+          if (
+            declared.some(
+              (v) => typeof v !== 'string' || normalizeId(v) !== chunk[index],
+            )
+          ) return;
+          const typeAliases = [obj.type, obj.objectType].filter(
+            (v) => typeof v === 'string' && v !== '',
+          );
+          if (new Set(typeAliases).size !== 1) return;
+          types.set(chunk[index] as string, typeAliases[0]);
+        });
       }
     } else if (typeof core.getObject === 'function') {
-      for (const id of ids) {
+      for (const id of uniqueIds) {
         const res = await core.getObject({ objectId: id });
         const obj = res?.object ?? res;
-        const type = obj?.type ?? obj?.objectType;
-        if (typeof type === 'string') types.set(normalizeId(id), type);
+        const declared = [obj?.id, obj?.objectId].filter(
+          (v) => v !== undefined && v !== null,
+        );
+        if (
+          declared.some(
+            (v) => typeof v !== 'string' || normalizeId(v) !== id,
+          )
+        ) continue;
+        const typeAliases = [obj?.type, obj?.objectType].filter(
+          (v) => typeof v === 'string' && v !== '',
+        );
+        if (new Set(typeAliases).size === 1) types.set(id, typeAliases[0]);
       }
     }
   } catch {
@@ -782,26 +909,22 @@ async function lookupObjectTypes(
 
 /**
  * Extract { packageId, upgradeCapId } from an executed publish result.
- * Package: the changed object with PACKAGE_WRITE output state / Immutable
- * owner / type 'package'. UpgradeCap: a created object whose type ends
- * ::package::UpgradeCap (from effects objectType when present, else a
- * getObjects lookup via the fork client), preferring one owned by
- * `actorAddress`. Exported for tests and for callers composing their own
- * publish PTBs.
+ * Package: STRONG signals first (PACKAGE_WRITE output state, type
+ * 'package', JSON-RPC published entry). Immutable owner alone is WEAK
+ * — a package whose init freezes an object (e.g. CoinMetadata) creates
+ * another immutable object, and picking the first immutable entry
+ * returned the metadata id as the "package" (Wave 8). Weak is used
+ * only as sole candidate; multiple strong candidates are ambiguous
+ * (`candidates`, no packageId — guessing corrupts every later call).
+ * UpgradeCap: created object of EXACT type 0x2::package::UpgradeCap —
+ * a published module named `package` with a struct `UpgradeCap` must
+ * not impersonate the real cap (Wave 8). Preferring actor-owned.
  */
 export async function parsePublishEffects(
   result: any,
   opts: { fork?: MoveFork | null; actorAddress?: string } = {},
-): Promise<{ packageId?: string; upgradeCapId?: string }> {
+): Promise<{ packageId?: string; upgradeCapId?: string; candidates?: string[]; capCandidates?: string[] }> {
   const changed = changedObjectsOf(result);
-  let packageId: string | undefined;
-  for (const entry of changed) {
-    if (isPackageEntry(entry)) {
-      packageId = objectIdOf(entry);
-      if (packageId) break;
-    }
-  }
-
   const created = changed.filter((e) => isCreated(e) && objectIdOf(e));
   const needTypes = created
     .filter((e) => !typeOf(e))
@@ -810,32 +933,81 @@ export async function parsePublishEffects(
   const typeFor = (entry: any): string =>
     typeOf(entry) || lookedUp.get(normalizeId(objectIdOf(entry) as string)) || '';
 
-  if (!packageId) {
-    for (const entry of created) {
-      if (typeFor(entry) === 'package') {
-        packageId = objectIdOf(entry);
-        break;
-      }
-    }
+  const strong: string[] = [];
+  const weak: string[] = [];
+  for (const entry of changed) {
+    const rawId =
+      entry?.type === 'published'
+        ? (entry?.packageId ?? entry?.objectId ?? entry?.id)
+        : objectIdOf(entry);
+    if (typeof rawId !== 'string' || !/^0x[0-9a-fA-F]{1,64}$/.test(rawId)) continue;
+    // A positively pre-existing object (mutated input, idOperation
+    // NONE) is not the published package, whatever its output state
+    // or owner claims (Wave 9 c14). Entries with no creation markers
+    // at all (minimal mocks) still count.
+    if (entry?.type !== 'published' && isPositivelyNotCreated(entry)) continue;
+    const id = normalizeId(rawId);
+    const owner = entry?.outputOwner ?? entry?.owner;
+    const isStrong =
+      entry?.outputState === PACKAGE_WRITE ||
+      entry?.outputState === 'PACKAGE_WRITE' ||
+      typeFor(entry) === 'package' ||
+      entry?.type === 'published';
+    const isWeak =
+      owner?.kind === OWNER_IMMUTABLE ||
+      owner?.kind === 'IMMUTABLE' ||
+      owner === 'Immutable' ||
+      owner?.$kind === 'Immutable';
+    if (isStrong && !strong.includes(id)) strong.push(id);
+    else if (isWeak && !weak.includes(id)) weak.push(id);
   }
+  let packageId: string | undefined;
+  let candidates: string[] | undefined;
+  if (strong.length === 1) packageId = strong[0];
+  else if (strong.length > 1) candidates = strong;
+  else if (weak.length === 1) packageId = weak[0];
+  else if (weak.length > 1) candidates = weak;
 
-  const caps = created.filter((e) =>
-    /::package::UpgradeCap$/.test(typeFor(e)),
-  );
+  const capIds = [
+    ...new Set(
+      created
+        .filter((e) => isUpgradeCapType(typeFor(e)))
+        .map((e) => normalizeId(objectIdOf(e) as string)),
+    ),
+  ];
   let upgradeCapId: string | undefined;
-  if (caps.length > 0) {
-    const wanted = opts.actorAddress
-      ? normalizeId(opts.actorAddress)
-      : undefined;
-    const owned = wanted
-      ? caps.find((e) => {
-          const owner = ownerAddressOf(e);
-          return owner !== undefined && normalizeId(owner) === wanted;
-        })
-      : undefined;
-    upgradeCapId = objectIdOf(owned ?? caps[0]);
+  let capCandidates: string[] | undefined;
+  if (capIds.length > 0) {
+    const wanted = opts.actorAddress ? normalizeId(opts.actorAddress) : undefined;
+    // Provenance (Wave 9 c14): with a known publisher, only a cap
+    // the publisher owns is THE cap — previously caps[0] was
+    // returned even when owned by someone else, and multiple
+    // actor-owned caps silently picked the first. Ambiguity is
+    // reported, never guessed.
+    const eligible = wanted
+      ? capIds.filter((capId) =>
+          created.some(
+            (e) =>
+              normalizeId(objectIdOf(e) as string) === capId &&
+              ownerAddressOf(e) === wanted,
+          ),
+        )
+      : capIds;
+    if (eligible.length === 1) upgradeCapId = eligible[0];
+    else capCandidates = eligible.length > 0 ? eligible : capIds;
   }
-  return { packageId, upgradeCapId };
+  return {
+    packageId,
+    upgradeCapId,
+    ...(candidates ? { candidates } : {}),
+    ...(capCandidates ? { capCandidates } : {}),
+  };
+}
+
+/** Exact framework UpgradeCap type (short or padded 0x2), nothing else. */
+export function isUpgradeCapType(type: string): boolean {
+  const m = /^(0x[0-9a-fA-F]{1,64})::package::UpgradeCap$/.exec(type.trim());
+  return m !== null && normalizeId(m[1]) === normalizeId('0x2');
 }
 
 // ---------------------------------------------------------------------------
@@ -847,12 +1019,92 @@ function journal(
   kind: string,
   detail: string,
   digest?: string,
+  phase?: 'setup' | 'exploit',
 ): void {
   try {
-    fork?.logJournal?.(kind, detail, digest);
+    fork?.logJournal?.(kind, detail, digest, undefined, phase ? { phase } : undefined);
   } catch {
     // Journaling must never fail a publish that already executed.
   }
+}
+
+
+/** Failure embedded in a returned (non-throwing) execute result. */
+function publishEffectsFailure(result: any): string | undefined {
+  const status = result?.effects?.status ?? result?.status;
+  if (status && typeof status === 'object') {
+    if (status.success === false || status.status === 'failure') {
+      const err = status.error;
+      return typeof err === 'string'
+        ? err
+        : err
+          ? JSON.stringify(err, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))
+          : 'transaction effects report failure';
+    }
+  }
+  if (typeof result?.error === 'string' && result.error) return result.error;
+  return undefined;
+}
+
+/**
+ * Validate a (possibly caller-injected) built package before execute,
+ * mirroring upgrade's validateBuilt (Wave 8: publish executed empty /
+ * non-base64 modules, zero/duplicate deps and forged digestHex).
+ * Returns a normalized copy: deps padded+deduped, digestHex recomputed
+ * from digest bytes (never trusted from the caller, it lands in the
+ * Pub.fork.toml record).
+ */
+function validateBuiltForPublish(built: BuiltPackage): BuiltPackage {
+  if (!built || !Array.isArray(built.modules) || built.modules.length === 0) {
+    throw new Error('SuiForge publishPackage: built package has no modules.');
+  }
+  for (const [i, m] of built.modules.entries()) {
+    if (
+      typeof m !== 'string' ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(m) ||
+      Buffer.from(m, 'base64').length === 0
+    ) {
+      throw new Error(
+        `SuiForge publishPackage: built.modules[${i}] is not non-empty base64 bytecode.`,
+      );
+    }
+  }
+  if (!Array.isArray(built.dependencies)) {
+    throw new Error('SuiForge publishPackage: built.dependencies must be an array.');
+  }
+  const deps: string[] = [];
+  for (const d of built.dependencies) {
+    if (typeof d !== 'string' || !/^0x[0-9a-fA-F]{1,64}$/.test(d)) {
+      throw new Error(
+        `SuiForge publishPackage: malformed dependency id ${JSON.stringify(d)}.`,
+      );
+    }
+    const norm = normalizeId(d);
+    if (norm === normalizeId('0x0')) {
+      throw new Error('SuiForge publishPackage: built.dependencies contains the zero id.');
+    }
+    if (!deps.includes(norm)) deps.push(norm);
+  }
+  const digest = Array.isArray(built.digest)
+    ? built.digest.map((b: unknown) => Number(b))
+    : [];
+  if (
+    digest.length !== 32 ||
+    !digest.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)
+  ) {
+    throw new Error(
+      `SuiForge publishPackage: built.digest must be 32 bytes, got ${digest.length}.`,
+    );
+  }
+  if (typeof built.dir !== 'string' || !built.dir) {
+    throw new Error('SuiForge publishPackage: built.dir is required (record provenance).');
+  }
+  return {
+    ...built,
+    dependencies: deps,
+    digest,
+    digestHex: `0x${Buffer.from(digest).toString('hex')}`,
+  };
 }
 
 interface RecordTarget {
@@ -929,17 +1181,82 @@ export async function publishPackage(
   dir: string,
   opts: PublishOptions = {},
 ): Promise<PublishResult> {
+  // Phase bound at submission, before enqueueing on the fork
+  // operation lock and before compilation/gas-selection awaits: a
+  // flip while queued/pending must not downgrade an exploit-phase
+  // publish (impersonation taint + journal) to setup, nor upgrade a
+  // queued setup publish. The whole publish (build, gas selection,
+  // execute, record) serializes against other fork operations; its
+  // execute reenters via the internal token. A null fork has no lock
+  // to take here — an SDK actor's execute still serializes on its
+  // own Fork.
+  const phase = boundPhaseOf(fork);
+  return runForkOperation(
+    fork,
+    () => publishPackageLocked(fork, actor, dir, opts, phase),
+    false,
+  );
+}
+
+async function publishPackageLocked(
+  fork: MoveFork | null,
+  actor: MoveActor,
+  dir: string,
+  opts: PublishOptions,
+  phase: 'setup' | 'exploit' | undefined,
+): Promise<PublishResult> {
   if (!actor || typeof actor.execute !== 'function' || !actor.address) {
     throw new Error(
       'SuiForge publishPackage: actor must be an SDK Actor ' +
         '(fork.as(address) / fork.ephemeral()) with address + execute().',
     );
   }
+  const boundPhase = phase;
+  if (!/^0x[0-9a-fA-F]{1,64}$/.test(actor.address) || /^0x0+$/.test(actor.address)) {
+    throw new Error(
+      `SuiForge publishPackage: actor.address is not a valid non-zero Sui address: ${JSON.stringify(actor.address)}`,
+    );
+  }
+  if (
+    opts.gasBudget !== undefined &&
+    !(typeof opts.gasBudget === 'bigint'
+      ? opts.gasBudget > 0n
+      : Number.isInteger(opts.gasBudget) && opts.gasBudget > 0)
+  ) {
+    throw new Error(
+      `SuiForge publishPackage: gasBudget must be a positive integer, got ${opts.gasBudget}.`,
+    );
+  }
   // Record-target preflight first: before compilation (opts.built
   // included) and before execute, so a Published.toml / symlink record
   // target refuses with nothing built and nothing executed.
   const recordTarget = preflightRecordTarget(opts, [resolve(dir), opts.built?.dir]);
-  const built = opts.built ?? (await buildPackage(dir, opts));
+  // Pre-build git-dependency guard (skipped for opts.built: no
+  // compilation happens, so nothing can fetch). Warns on stderr and
+  // journals on the fork; SUIFORGE_OFFLINE=1 refuses before compile
+  // or execute. A missing Move.toml is left for buildPackage's error.
+  if (!opts.built && hasMoveToml(dir)) {
+    await guardGitDependencies(dir, {
+      offline: opts.offline,
+      env: opts.env,
+      onWarn: opts.onWarn,
+      context: 'publishPackage',
+      journal: (detail) => journal(fork, 'move-build', detail, undefined, phase),
+    });
+  }
+  const built = validateBuiltForPublish(
+    opts.built ??
+      (await buildPackage(dir, {
+        ...opts,
+        fork: undefined,
+        warnGitDependencies: false,
+        buildEnv:
+          opts.buildEnv ??
+          (fork?.network === 'testnet' || fork?.network === 'devnet'
+            ? fork.network
+            : 'mainnet'),
+      })),
+  );
 
   const tx = new Transaction();
   const [upgradeCap] = tx.publish({
@@ -1007,15 +1324,54 @@ export async function publishPackage(
       `deps ${built.dependencies.join(',') || 'none'}, digest ${built.digestHex}, ` +
       `compiler sui ${built.suiVersion ?? 'unknown'}) ` +
       `as ${actor.address}`,
+    undefined,
+    phase,
   );
-  const result = await actor.execute(tx, {
-    gasBudget: opts.gasBudget ?? DEFAULT_PUBLISH_GAS_BUDGET,
-  });
+
+  // Foreign-actor phase-flip guard: SDK Actors taint under the bound
+  // phase via executeAtBoundPhase; a foreign MoveActor may not, so if
+  // phase flipped exploit->setup during preparation and the actor
+  // does not declare impersonation state, record the taint ourselves.
+  if (
+    boundPhase === 'exploit' &&
+    (fork as any)?.currentPhase === 'setup' &&
+    (actor as any).impersonated === undefined
+  ) {
+    if (typeof fork?.logTaint !== 'function') {
+      throw new Error(
+        'SuiForge publishPackage: phase flipped exploit -> setup while the ' +
+          'transaction was being prepared and this fork cannot record ' +
+          'taint under the bound phase; refusing an execute that would ' +
+          'stamp as setup. Re-run in a single phase.',
+      );
+    }
+    fork.logTaint(
+      'execute',
+      `impersonated execute as ${actor.address} (publishPackage submitted in ` +
+        'exploit phase; phase flipped to setup during preparation)',
+      { phase: 'exploit' },
+    );
+  }
+  const result = await executeAtBoundPhase(
+    actor,
+    tx,
+    { gasBudget: opts.gasBudget ?? DEFAULT_PUBLISH_GAS_BUDGET },
+    phase,
+  );
   const digest: string | undefined =
     typeof result?.digest === 'string' ? result.digest : undefined;
   const effects = result?.effects ?? result;
+  const failure = publishEffectsFailure(result);
+  if (failure !== undefined) {
+    throw new Error(
+      'SuiForge publishPackage: publish transaction FAILED on the fork' +
+        (digest ? ` (digest ${digest})` : '') +
+        `: ${failure}. No package was published; do not record or ` +
+        'upgrade against any id in the failed effects.',
+    );
+  }
 
-  const { packageId, upgradeCapId } = await parsePublishEffects(result, {
+  const { packageId, upgradeCapId, candidates, capCandidates } = await parsePublishEffects(result, {
     fork,
     actorAddress: actor.address,
   });
@@ -1023,8 +1379,13 @@ export async function publishPackage(
     throw new Error(
       'SuiForge publishPackage: publish executed' +
         (digest ? ` (digest ${digest})` : '') +
-        ' but no package object (PACKAGE_WRITE / Immutable owner) was ' +
-        'found in effects.changedObjects. Effects head: ' +
+        (candidates?.length
+          ? ` but effects contain ${candidates.length} candidate package ` +
+            `objects (${candidates.join(', ')}) and guessing would ` +
+            'corrupt every later call. '
+          : ' but no package object (PACKAGE_WRITE / Immutable owner) was ' +
+            'found in effects.changedObjects. ') +
+        'Effects head: ' +
         JSON.stringify(effects, (_k, v) =>
           typeof v === 'bigint' ? v.toString() : v,
         )?.slice(0, 800),
@@ -1038,9 +1399,20 @@ export async function publishPackage(
       (upgradeCapId ? ` upgradeCapId=${upgradeCapId}` : ' upgradeCapId=unknown') +
       ` publisher=${actor.address}`,
     digest,
+    phase,
   );
 
   const warnings: string[] = [];
+  if (!upgradeCapId) {
+    warnings.push(
+      'SuiForge publishPackage: published ' + packageId + ' but no ' +
+        'actor-owned UpgradeCap could be proven from effects' +
+        (capCandidates?.length
+          ? ` (candidate cap(s): ${capCandidates.join(', ')})`
+          : '') +
+        '; upgradeCapId is unknown — do not upgrade against a guessed cap.',
+    );
+  }
   let recordPath: string | undefined;
   if (recordTarget) {
     recordPath = recordTarget.recordPath;
@@ -1065,14 +1437,15 @@ export async function publishPackage(
         compiler_version: built.suiVersion ?? 'unknown',
         compiler_build_env:
           built.usedBuildEnv === undefined
-          ? 'unknown'
-          : built.usedBuildEnv
-            ? 'mainnet'
-            : 'none',
+            ? 'unknown'
+            : built.usedBuildEnv
+              ? (built.buildEnv ?? 'mainnet')
+              : 'none',
+        fork_network: fork?.network,
         fork_rpc: fork?.rpcUrl,
         forked_at_checkpoint: checkpoint,
         published_at: new Date().toISOString(),
-        note: 'fork-local publish; not a mainnet deployment',
+        note: `fork-local publish; not a ${fork?.network ?? 'mainnet'} deployment`,
       });
     } catch (err) {
       // Wave 7 (mirrors upgradePackage): the publish EXECUTED. Throwing
@@ -1084,7 +1457,7 @@ export async function publishPackage(
         `${err instanceof Error ? err.message : String(err)}. ` +
         'The publish DID execute on the fork; do not retry it.';
       warnings.push(warning);
-      journal(fork, 'move-publish', warning, digest);
+      journal(fork, 'move-publish', warning, digest, phase);
       recordPath = undefined;
     }
   }
@@ -1120,8 +1493,21 @@ function resolveCallSpec(spec: MoveCallSpec): {
         `module=${JSON.stringify(spec.module)}, function=${JSON.stringify(fn)})`,
     );
   }
+  if (!/^0x[0-9a-fA-F]{1,64}$/.test(spec.packageId) || /^0x0+$/.test(spec.packageId)) {
+    throw new Error(
+      `SuiForge moveCall: packageId is not a valid non-zero package id: ${JSON.stringify(spec.packageId)}`,
+    );
+  }
+  for (const [kind, value] of [['module', spec.module], ['function', fn]] as const) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) {
+      throw new Error(
+        `SuiForge moveCall: invalid Move ${kind} ${JSON.stringify(value)} ` +
+          `(expected a plain identifier, no '::', spaces or generics).`,
+      );
+    }
+  }
   return {
-    packageId: spec.packageId,
+    packageId: normalizeId(spec.packageId),
     module: spec.module,
     fn,
     typeArguments: spec.typeArguments,
@@ -1230,6 +1616,13 @@ export async function resolveObjectArg(
         ' (seed it at fork start if it is a mainnet object)',
     );
   }
+  if (obj.owner.kind === 'unknown') {
+    throw new Error(
+      `SuiForge resolveObjectArg: object ${objectId} has an ` +
+        'unknown/contradictory owner on the fork; refusing to guess ' +
+        'owned vs shared vs receiving',
+    );
+  }
   if (obj.owner.kind === 'shared' || obj.owner.kind === 'consensus') {
     return tx.sharedObjectRef({
       objectId: obj.objectId,
@@ -1239,6 +1632,14 @@ export async function resolveObjectArg(
           : obj.owner.startVersion,
       mutable: opts.mutable ?? true,
     });
+  }
+  if (opts.mutable !== undefined) {
+    throw new Error(
+      `SuiForge resolveObjectArg: mutable=${opts.mutable} for object ` +
+        `${objectId}, but it is not shared on the fork (owner kind ` +
+        `${obj.owner.kind}); owned/receiving/immutable refs carry no ` +
+        'mutability, so the assumption cannot be honored',
+    );
   }
   const ref = {
     objectId: obj.objectId,
@@ -1263,5 +1664,6 @@ export function clockArg(tx: Transaction): any {
   });
 }
 
+export * from './git-deps.js';
 export * from './upgrade.js';
 export * from './ptb-helpers.js';

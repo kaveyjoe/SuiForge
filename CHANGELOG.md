@@ -4,6 +4,349 @@ All notable changes to SuiForge are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-12
+
+**Huge update: multi-network support (mainnet / testnet / devnet)**
+plus Wave 8 + Wave 9 adversarial hardening of SuiForge as
+security-critical evidence infrastructure. Testnet fork execution is
+proven live at a pinned checkpoint; devnet is implemented end-to-end
+but cannot boot with pinned sui-fork 1.85.3 today (upstream protocol
+146 > binary max 145 for the whole current devnet incarnation) and
+fails with a named upstream-limit error — never faked. Only mainnet
+can stamp GREEN; testnet/devnet cap at YELLOW with the network named.
+Breaking changes are flagged inline (attach seed refusal, provenance
+immutability, record schema v2 hash-chain, stricter read semantics,
+custom-client YELLOW cap, attached/cross-test aggregate YELLOW caps,
+loopback URL canonicalisation).
+
+
+### Added
+- Fidelity grading for DenyList (`0x403`) and Bridge (`0x9`):
+  `Actor.execute` auto-journals `denylist-read` / `bridge-read` when
+  a PTB detectably touches them (object inputs, `0x2::deny_list` /
+  `0x2::coin::deny_list_*` / `0x2::coin_regulation` and bridge-package
+  `0xb::*` / `0x2::bridge` targets; journal targets/object inputs and
+  `denylist-read:` / `bridge-read:` detail markers grade the same).
+  `denylist-read` is YELLOW in exploit like `validator-read` (real
+  seeded state, updates frozen at the pin; interleaved setup-labelled
+  stays YELLOW, never watermarks); `bridge-read` is RED in exploit
+  like randomness/epoch (fictional bridge committee/limiter;
+  interleaved setup-labelled is RED, watermarks). Both are YELLOW in
+  setup and first-class kinds in the SDK, `TaintJournal`, stamp and
+  report vocabularies.
+
+### Added
+- Run-record integrity hash-chain (record schema v2): `writeRunRecord`
+  computes a sha256 hash-chain over the journal entries and a second
+  over the taint entries (genesis bound to run id + startedAt +
+  schema), plus a `recordDigest` covering the whole record — journal,
+  taint, seed manifest, pin, tests, balances, command, stored stamp,
+  engine provenance — and both chain heads/counts, over a canonical
+  serialization stable across JSON round-trips. `readRunRecord`
+  verifies and refuses a tampered record (entry edited/deleted/
+  inserted/reordered, chain truncated or deleted, any covered field
+  edited); report regeneration verifies independently and forces RED
+  with an integrity-failure watermark, never a silent GREEN. Pre-v2
+  records without a chain remain readable, stamp graded as before,
+  marked **unverified-legacy** in every report. New exports from
+  `suiforge/report`: `computeRecordIntegrity`,
+  `verifyRecordIntegrity`, `canonicalRecordJson`. Honest boundary:
+  tamper-evidence, not authenticity — no signing key, so a wholly
+  forged self-consistent record still verifies; detection is against
+  a digest trusted out-of-band (docs/security.md Rail 5). Older
+  suiforge versions refuse schema-v2 records rather than ignoring
+  their chain.
+
+### Added — multi-network support (mainnet / testnet / devnet)
+
+- `network = "mainnet" | "testnet" | "devnet"` end-to-end: config,
+  `suiforge init --network`, `createFork({ network })`, `Engine`
+  `ForkConfig` — validated against the enum everywhere (upstream
+  sui-fork's custom-GraphQL-URL form is fenced out so reports can name
+  the chain identity). Attach identity (seed manifest + checkpoint +
+  network) was already verified by the CLI; SDK attach now journals
+  the declared network.
+- Network-aware stamp/report: only mainnet can stamp GREEN;
+  testnet/devnet cap at YELLOW with the network named in the summary,
+  report heading, GraphQL endpoint and Suiscan pinned-checkpoint link
+  per network. Run records validate the network enum and
+  config-snapshot agreement. `verifyObjectAtCheckpoint` queries the
+  fork network's `graphql.<network>.sui.io` and refuses cross-network
+  comparison (`upstreamVersion`/`upstreamDigest`; `mainnet*` kept as
+  deprecated aliases). Auto-gas defaults to the network reference gas
+  price (mainnet 100, testnet/devnet 1000); Move publish/upgrade build
+  for the fork network by default and record it. `suiforge doctor`
+  gains a `network` check.
+- Caveats, measured 2026-12-12 against pinned sui-fork 1.85.3 (max
+  protocol 145): mainnet (protocol 145) boots at latest; testnet
+  latest (epoch 1310, protocol 146) does not, but a pin in epoch 1309
+  (protocol 144) boots and executes — pin before the upgrade. Devnet's
+  then-current incarnation was protocol 146 from epoch 0, so nothing
+  in it booted; devnet also resets and wipes pins/seeds/whales.
+  Protocol-ceiling failures now surface as a named error (network,
+  both protocol versions, remedy) instead of the upstream panic.
+  Testnet/devnet prove nothing about mainnet. See limitations §23.
+
+Wave 9 cluster 11 — adversarial findings 1+2:
+
+### Fixed
+- Attached-mode isolation is never silently disabled: `suiforge test`
+  passes the requested isolation through when attached to a
+  `suiforge start` fork; the runner warns per test that
+  snapshot/revert are unavailable on an attached fork (no owned
+  engine/dataDir — SuiForge does not stop/copy a fork it did not
+  boot), and the run record/report disclose `attached`,
+  `isolationEnabled` (requested) and per-test isolation actually
+  achieved. Only `--no-isolation` opts out, explicitly. Attached
+  stamps cap at YELLOW (pre-attach state is not in the journal).
+- Cross-test provenance aggregation: the runner records per-test
+  provenance (testId/testName, snapshotId, journal/taint index and
+  seq ranges, reverted, isolation requested/available/achieved);
+  run records carry `testProvenance` plus a per-test stamp on each
+  test, and reports render per-test stamps under a clearly labelled
+  aggregate stamp. Exploit steps from separately-reverted tests no
+  longer aggregate into one GREEN continuous sequence (aggregate
+  caps at YELLOW with the reason named; per-test stamps are
+  authoritative). Record schema stays v1 (additive fields); legacy
+  records without provenance render labelled unknown and grade
+  under the previous whole-journal rules.
+
+Post-0.1.1 correctness fixes (external review, all verified by
+reproduction before fixing):
+
+### Added
+- Move.toml git-dependency guard: `buildPackage` / `publishPackage` /
+  `upgradePackage` / `suiforge publish` scan `Move.toml` pre-build
+  (transitively through local path dependencies; `dependencies`,
+  `dev-dependencies`, `dep-replacements`). Declared git dependencies
+  warn prominently on stderr and journal on the fork — the compiler
+  may fetch code from the network, so builds are not network-free —
+  and `SUIFORGE_OFFLINE=1` (or `opts.offline`) refuses before
+  compiling (`GitDependencyError`, CLI exit 2). Found dependencies
+  are recorded on `built.gitDependencies`; `scanMoveDependencies` /
+  `guardGitDependencies` / `isOfflineEnv` are exported from
+  `suiforge/move`. Header/doc claims that compiler invocations never
+  touch the network corrected.
+
+### Changed (breaking, pre-1.0) — Wave 9 author-owned forgery surface
+- `fork.taint` / `fork.journal` are no longer live mutable arrays.
+  Storage is `#private`; each read returns a fresh **frozen snapshot
+  copy** (`readonly TaintEntry[]` / `readonly JournalEntry[]`), entries
+  are frozen, and nested journal provenance (`targets`, `objectInputs`,
+  `objectChanges`, `balanceChanges`) is cloned and deep-frozen.
+  `push`/`splice`/`delete`/index assignment on a returned view throws
+  in strict mode and can never alter stamp inputs; a retained view
+  does not grow — re-read `fork.taint` for the current log. Reads
+  (`length`, iteration, `find`/`filter`/`map`, indexing,
+  `JSON.stringify`, passing to `computeStamp`/report) are unchanged.
+  History grows only via `fork.logTaint()` / `fork.logJournal()`;
+  `recordStrategy(fork.taint, …)` now throws (frozen snapshot) — use
+  `fork.logTaint('deal', …)` on a live fork.
+- `fork.currentPhase` is getter-only (`readonly`); assigning to it
+  throws in strict mode. Change phase only via `fork.phase(p)`.
+  `taint`/`journal`/`currentPhase` are non-configurable own accessors:
+  they cannot be replaced, deleted, or shadowed via
+  `Object.defineProperty`.
+- `TaintJournal` storage moved to `#private` fields (was TS-only
+  `private`, reachable at runtime); its public API is unchanged.
+
+### Fixed
+- Duplicate-balance semantics unified (Wave 9): a
+  `listBalances`/`getAllBalances` enumeration carries at most one entry
+  per coin type (each entry is already that type's total), so a
+  repeated coin type — same page or later page, short/padded/spacing
+  variants, queried type or not — now throws the same
+  `duplicate balance entry … refusing to double-count` error in SDK
+  `fetchBalance`/`expectBalance`, runner `t.expectBalance`, and
+  `BalanceProxy`. Previously the runner and proxy summed duplicates
+  (double-counting a repeated page/entry) while the SDK threw.
+  Summing distinct `Coin<T>` objects (proxy `getOwnedObjects`
+  fallback, `selectCoinObjects` totals) is unchanged and documented
+  as the distinct, legitimate aggregation.
+- Concurrent cheatcode operations on one `Fork` now serialize on a
+  FIFO operation lock (`execute`/`deal`/`dealCoin`/`ephemeral`/
+  `warp`/`advanceCheckpoint`/`snapshot`/`revert`/`publishPackage`/
+  `upgradePackage`): no interleaved coin enumeration, Clock moves
+  mid-execute, or engine stop under a pending transaction, and
+  journal/taint `seq` order matches submission order. Phase binds at
+  submission, so a flip while an operation is queued neither
+  downgrades a queued exploit operation nor upgrades a queued setup
+  one (including the inner deal/execute legs of `ephemeral` and
+  SUI `dealCoin`, which previously re-sampled the phase). Internal
+  compositions reenter via an unforgeable SDK token; nested
+  submissions from user callbacks (e.g. tx build plugins) reject
+  instead of deadlocking or bypassing serialization. The lock
+  releases on throw/abort/RPC error. No cancellation: queued
+  operations run even if unawaited. Reads, `phase()`, `as()`, and
+  `close()` remain unserialized, and the lock is per `Fork` instance
+  in one process.
+- Custom RPC client injection is disclosed, never silent (Wave 9):
+  `createFork({ client })` (previously silently ignored),
+  `new Fork({ client })` and `fork.client = …` assignment are
+  journal-logged (kind `custom-client`; executes through it carry
+  `customClient: true`), latched on `fork.customClientUsed`, written
+  into the run record (`customClientUsed`), printed prominently in
+  the report, and cap the stamp at YELLOW — evidence through a custom
+  client is client-asserted, not engine-verified, and must not look
+  identical to a stock-client run. Journal evidence caps the stamp
+  even if a record claims `customClientUsed: false`. The in-process,
+  unsandboxed PoC trust boundary (no worker/child-process isolation;
+  run untrusted PoCs in a container/VM, reviewers rerun with the
+  stock client) is now stated plainly in `docs/security.md` and
+  `docs/limitations.md` §6/§22.
+- Engine-binary TOCTOU (Wave 9 adversarial): every engine execution
+  (start, status/warp/advance, doctor/health/`engine status` version
+  probes, pull probe, SDK attach CLI) now re-hashes the binary from
+  the exact fd it executes, cache bypassed, and refuses a swap after
+  `resolveBinary`; on Linux the ELF execs via `/proc/self/fd/<fd>`
+  (argv0 = real path) so a rename between hash and execve cannot
+  substitute it. Hash-cache identity comes from the opened fd's
+  fstat (stat-then-open cache poisoning closed; mid-hash modification
+  fails closed). Residual: script/non-Linux exec-by-path window and
+  in-place inode writes by a same-uid writer (see docs/security.md).
+- RPC isolation: endpoints are canonicalised before use
+  (`normalizeLoopbackRpcUrl`): `localhost`/exotic loopback spellings
+  become numeric `127.0.0.1`/`[::1]` with an explicit port, so no DNS
+  lookup or downstream parser differential decides where fork
+  transactions go; `Fork.rpcUrl` and engine bind addrs are always
+  numeric. Credentials, query, fragment, and port 0 in an RPC URL are
+  refused; `0.0.0.0`/`[::]`/homograph hosts remain refused.
+- Seed integrity: fresh-boot owned `createFork` and CLI `start` verify seeded objects against
+  actual fork state after boot (presence + well-formed
+  version/digest + optional `expectedSeedObjects` pin refs), stops
+  the engine and throws `SeedIntegrityError` listing every problem
+  on partial/wrong state; `fork.verifySeedObjects()` /
+  `verifySeededObjects()` expose the check. `fetchObjects` treats
+  malformed version/digest entries as missing. Seed closure no
+  longer silently drops MakeMoveVec element types, object-shaped
+  type arguments, or unrecognised PTB inputs (the latter now make
+  `ok: false`).
+- Wave 9 adversarial campaign B (cluster 14): object resolution no
+  longer substitutes owned for shared/receiving/consensus — numeric
+  gRPC owner kinds and snake_case shared versions parse correctly,
+  contradictory owner spellings are `unknown` and refuse, preset
+  cross-kind fields / non-boolean `mutable` / preset-vs-derived
+  mutability mismatches refuse pre-send. Deal accounting cross-checks
+  coin/cap balance fields against BCS (a `balance: 0` field can no
+  longer bypass the TreasuryCap supply-overflow check; `total_supply`
+  field shapes are read) and verifies recipient/source
+  `balanceChanges` when present. Publish/upgrade provenance: a cap
+  owned by someone else (or multiple actor-owned caps) is reported
+  ambiguous instead of first-picked, positively pre-existing effects
+  entries are not the package, type/cap lookups are identity-checked,
+  shared-owner caps refuse preflight, NaN cap fields are unreadable.
+  Snapshot/revert on a closed fork refuse instead of resurrecting the
+  engine; a snapshot whose restart fails names its id. Oracle:
+  opt-in epoch checking (`epoch` reading + `forkEpoch` option →
+  `epoch-mismatch`) and forged/inconsistent verdicts refuse in
+  summarize/plan/assert. BalanceProxy: conflicting alias fields,
+  foreign-owner balance entries, contradictory object owners and
+  balance-field/BCS conflicts refuse.
+- Stamp phase-flip guard now consults structured journal exploit
+  executions, not only taint: a setup-labelled cheatcode interleaved
+  between ordinary (journal-only) researcher transactions stamps RED.
+  Journal/taint entries carry a shared `seq` for exact ordering;
+  impersonated executes present in both arrays count once.
+- Phase is bound at submission in `Actor.execute()`, `deal()`,
+  `dealCoin()`, `warp()` and `advanceCheckpoint()`: flipping phase
+  while RPC work is pending can no longer downgrade an exploit-phase
+  action to setup.
+- Attaching to a running fork can no longer silently use/report the
+  wrong seed manifest: `createFork({rpcUrl, seedAddresses/seedObjects})`
+  refuses; the CLI and `publish` verify `.suiforge/state.json` against
+  config and refuse a mismatch; run records carry the ACTUAL manifest
+  (null = unknown, rendered unknown, never "none") plus the requested
+  one; `Engine.writeState` never overwrites the recorded manifest on
+  adopt/warp/advance rewrites.
+- `fetchBalance()` / `selectCoinObjects()`: `hasNextPage` with a
+  missing/invalid cursor throws instead of returning a partial result
+  (repeated-cursor and page-limit cases covered by tests).
+- `verifyObjectAtCheckpoint()` rejects a checkpoint that is not the
+  fork's actual starting checkpoint (unknown pin fails closed);
+  arbitrary-checkpoint comparison requires explicit
+  `{ allowArbitraryCheckpoint: true }`.
+
+### CI (Wave 9)
+- The three previously-skipped real-compiler tests now run in CI.
+  A new `move-compiler` job installs the pinned sui CLI 1.85.3
+  (MystenLabs `mainnet-v1.85.3`, `sui-mainnet-v1.85.3-ubuntu-x86_64.tgz`,
+  tarball + extracted-binary sha256 verified, only `./sui` extracted,
+  cached) and runs the examples/move-counter and templates compile
+  tests on every push/PR; the manual e2e job installs the same
+  compiler so the Move publish + call + upgrade e2e runs instead of
+  skipping. `SUIFORGE_SUI` is exported by the install step, so a
+  broken/mismatched compiler fails the job rather than skipping.
+  Verified locally with that exact binary (`sui 1.85.3-f396059cfb6f`):
+  `test/move.test.mjs` 23/23 pass, 0 skipped, with `SUIFORGE_E2E=1`.
+  A pin-drift regression test keeps the CI asset/digests aligned with
+  `SUI_COMPILER_PIN`; the example compiler test now cleans up the
+  `build/`/`Move.lock` it creates.
+
+Wave 8 — 10-engineer adversarial bug hunt (see
+`suiforge-wave8-report.md` in the workspace reviews). Highlights:
+
+### Fixed (Wave 8)
+- Stamp/report provenance: cross-source phase-flip laundering, journal
+  graded fail-closed (privileged kinds, impersonation, targets/object
+  inputs, malformed/unknown entries), getter-flip snapshotting,
+  duplicate/forged `seq`, unknown seed manifest or deleted
+  taint/journal can no longer stamp GREEN, RED always watermarks,
+  report regeneration validates records and reproduces the CLI stamp.
+- Execution: built tx BYTES are ground truth (build-plugin sender/
+  gas-owner mutation and lying `getData()` taint pre-send);
+  `_gasCoins` token-gated; impersonated RPC-error attempts taint;
+  phase bound at submission on snapshot/revert/publish/upgrade too;
+  ambiguous deal/dealCoin/warp failures taint fail-closed (no silent
+  strategy fallback double-fund).
+- Engine/CLI attach identity: adopt/start/warp/advance/test/run/
+  publish verify seeds + checkpoint + network against the running
+  fork and refuse mismatches (seed mismatch exits 4); state.json
+  identity is conjunctive; invalid pid signalling, custom-named
+  binary stop, lifecycle locking, binary-resolution fail-opens and
+  doctor accuracy fixed.
+- Reads never return partial/false-zero results: balance/coin/
+  dynamic-field/object pagination, malformed pages, foreign-owned
+  coins, conflicting duplicates, runner/proxy/oracle/impact helpers
+  all fail loud; vacuous oracle assertions throw.
+- Move publish/upgrade: exact UpgradeCap type, failed-effects and
+  malformed built-package refusal, compiler flag-fallback isolation,
+  publish warnings surfaced.
+- Docs: SDK reference exports table includes `suiforge/report`;
+  attach seed refusal, `verifyObjectAtCheckpoint` and pagination
+  failure semantics documented; CI e2e job runs every gated file.
+
+### Changed (breaking, pre-1.0)
+- `Fork.rpcUrl` is canonicalised (`http://localhost:9000` reads back
+  as `http://127.0.0.1:9000`); RPC URLs with credentials, a query, a
+  fragment, or port 0 are refused.
+- Owned `createFork` boot now fails when a seeded object is absent
+  or malformed in fork state (previously booted silently partial).
+- `createFork` attach mode throws on seed options (above).
+- Stricter read semantics: malformed/foreign/conflicting enumeration
+  data throws where it was previously skipped or zero-filled; oracle
+  refresh `args` callbacks are refused; empty oracle assertions throw.
+
+### CI / packaging (Wave 9)
+- CI `pack-smoke` job now gates on `npm audit --audit-level=moderate`
+  (locked tree; low/info findings still print) and on
+  `npx publint@0.3.25` (pinned, CI-only — publint is not a suiforge
+  dependency; bump deliberately). Publint passes clean locally
+  ("All good!").
+- CI also typechecks a TypeScript consumer against the installed
+  tarball: every `exports` subpath's shipped `.d.ts` under NodeNext
+  `strict`, including a `@ts-expect-error` proving `Phase` is a
+  closed union. Uses the workspace's pinned `typescript`; no new
+  dependency. `skipLibCheck: false` consumers need `@types/node`
+  (declarations reference `Buffer`) and currently also hit an
+  upstream `@mysten/bcs` declaration error — documented in the
+  README requirements table.
+- `package-lock.json` root version synced to the package version
+  (was stale at 0.1.0); no dependency versions changed. All direct
+  dependencies are already at their semver-wanted versions
+  (`@mysten/sui` 1.45.2, `typescript` 5.9.3, `@types/node`
+  20.19.43); newer majors exist and are a deliberate, separate
+  upgrade, not an audit fix.
+
 ## [0.1.1] - 2026-12-11
 
 Wave 7 — close the incompleteness (protocol fidelity + provenance),

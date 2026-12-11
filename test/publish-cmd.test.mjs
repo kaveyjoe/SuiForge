@@ -1,7 +1,7 @@
 // publish command tests — offline, fake deps. Imports built dist/
 // (npm test builds first; or run `npx tsc` before this file alone).
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -113,6 +113,13 @@ test('runPublishCommand: attaches via config port, publishes as actor (human)', 
     join(cwd, 'suiforge.toml'),
     'port = 9123\nseed_addresses = ["0xabc123"]\nwhale = "0xabc123"\n',
   );
+  // Running fork's recorded manifest matches config (attach verify).
+  mkdirSync(join(cwd, '.suiforge'), { recursive: true });
+  writeFileSync(join(cwd, '.suiforge', 'state.json'), JSON.stringify({
+    rpcUrl: 'http://127.0.0.1:9123',
+    dataDir: join(cwd, '.suiforge', 'data'),
+    seedAddresses: ['0xabc123'], seedObjects: [],
+  }));
   const calls = [];
   const { deps, fork, actor } = fakeDeps(calls);
   const cap = capture();
@@ -133,8 +140,6 @@ test('runPublishCommand: attaches via config port, publishes as actor (human)', 
       rpcUrl: 'http://127.0.0.1:9123',
       network: 'mainnet',
       whale: '0xabc123',
-      seedAddresses: ['0xabc123'],
-      seedObjects: [],
     },
   ]);
   assert.deepEqual(calls[1], ['as', '0xabc123']);

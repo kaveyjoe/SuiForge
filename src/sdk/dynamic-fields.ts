@@ -147,7 +147,13 @@ export async function listDynamicFields(
   const warnings = [DYNAMIC_FIELD_SEED_WARNING];
   const fields: DynamicFieldEntry[] = [];
   let cursor: string | null = opts?.cursor ?? null;
-  const seenCursors = new Set<string>();
+  if (cursor !== null && (typeof cursor !== 'string' || cursor === '')) {
+    throw new Error(
+      `SuiForge: listDynamicFields cursor must be a non-empty string or null, got ${JSON.stringify(cursor)}`,
+    );
+  }
+  const seenCursors = new Set<string>(cursor ? [cursor] : []);
+  const seenFieldIds = new Set<string>();
   let hasNextPage = false;
 
   const rawList = client?.stateService?.listDynamicFields;
@@ -176,9 +182,13 @@ export async function listDynamicFields(
         readMask: { paths: [...READ_MASK_PATHS] },
       });
       const body = res?.response ?? res;
-      const entries: any[] = Array.isArray(body?.dynamicFields)
-        ? body.dynamicFields
-        : [];
+      if (!Array.isArray(body?.dynamicFields)) {
+        throw new Error(
+          `SuiForge: listDynamicFields page for parent ${parent} has no ` +
+            'dynamicFields array; refusing to treat a malformed page as empty',
+        );
+      }
+      const entries: any[] = body.dynamicFields;
       pageFields = entries.map((entry) => ({
         parentId: entry.parent ? normalizeObjectId(entry.parent) : parent,
         fieldId: normalizeObjectId(entry.fieldId ?? entry.field_id),
@@ -197,20 +207,38 @@ export async function listDynamicFields(
           ? { childId: normalizeObjectId(entry.childId) }
           : {}),
       }));
-      const token: Uint8Array | undefined = body?.nextPageToken;
-      nextCursor =
-        token && token.length > 0
-          ? Buffer.from(token).toString('base64')
-          : null;
+      const token: unknown = body?.nextPageToken;
+      if (token === undefined || token === null || token === '') {
+        nextCursor = null;
+      } else if (typeof token === 'string') {
+        // Already a base64 page token (core convention).
+        nextCursor = token;
+      } else if (
+        token instanceof Uint8Array ||
+        ArrayBuffer.isView(token) ||
+        Array.isArray(token)
+      ) {
+        const bytes = bcsBytes(token);
+        nextCursor = bytes.length > 0 ? Buffer.from(bytes).toString('base64') : null;
+      } else {
+        throw new Error(
+          `SuiForge: listDynamicFields nextPageToken for parent ${parent} ` +
+            `is ${typeof token}, not bytes/base64; refusing to guess the cursor`,
+        );
+      }
     } else {
       const res: any = await coreList.call(client.core ?? client, {
         parentId: parent,
         limit: remaining,
         cursor,
       });
-      const entries: any[] = Array.isArray(res?.dynamicFields)
-        ? res.dynamicFields
-        : [];
+      if (!Array.isArray(res?.dynamicFields)) {
+        throw new Error(
+          `SuiForge: listDynamicFields page for parent ${parent} has no ` +
+            'dynamicFields array; refusing to treat a malformed page as empty',
+        );
+      }
+      const entries: any[] = res.dynamicFields;
       // Core's synthesized `type` for plain fields interpolates name BCS
       // bytes (upstream defect) — deliberately dropped, never surfaced.
       pageFields = entries.map((entry) => ({
@@ -222,10 +250,70 @@ export async function listDynamicFields(
           bcs: bcsBytes(entry.name?.bcs),
         },
       }));
-      nextCursor =
-        res?.hasNextPage && res?.cursor ? String(res.cursor) : null;
+      // Wave 8 Track 6: hasNextPage without a usable cursor is a
+      // truncated list, never a complete one (core twin of the
+      // fetchBalance bug).
+      if (
+        res?.hasNextPage !== undefined &&
+        typeof res.hasNextPage !== 'boolean'
+      ) {
+        throw new Error(
+          `SuiForge: listDynamicFields hasNextPage is ` +
+            `${JSON.stringify(res.hasNextPage)}, not a boolean, for parent ` +
+            `${parent}; refusing to guess whether the list is truncated`,
+        );
+      }
+      const rawCursor = res?.cursor ?? null;
+      const hasNext =
+        res?.hasNextPage === true ||
+        (res?.hasNextPage === undefined &&
+          rawCursor !== null &&
+          rawCursor !== '');
+      if (hasNext && (typeof rawCursor !== 'string' || rawCursor === '')) {
+        throw new Error(
+          `SuiForge: listDynamicFields pagination says hasNextPage but ` +
+            `gave ${rawCursor === null ? 'no cursor' : `an invalid cursor (${JSON.stringify(rawCursor)})`} ` +
+            `for parent ${parent}; refusing to return a partial list`,
+        );
+      }
+      nextCursor = hasNext ? (rawCursor as string) : null;
+    }
+    for (const field of pageFields) {
+      if (!field.name.type) {
+        throw new Error(
+          `SuiForge: listDynamicFields field ${field.fieldId} of parent ` +
+            `${parent} has no name type; refusing a partial entry`,
+        );
+      }
+      if (field.parentId !== parent) {
+        throw new Error(
+          `SuiForge: listDynamicFields for parent ${parent} returned a ` +
+            `field of foreign parent ${field.parentId}; refusing to ` +
+            'count it toward this parent',
+        );
+      }
+      if (seenFieldIds.has(field.fieldId)) {
+        throw new Error(
+          `SuiForge: listDynamicFields pagination returned field ` +
+            `${field.fieldId} twice for parent ${parent}; refusing a ` +
+            'possibly double-counted/overlapping list',
+        );
+      }
+      seenFieldIds.add(field.fieldId);
     }
     fields.push(...pageFields);
+    if (limit !== undefined && fields.length > limit) {
+      // The upstream cursor (if any) resumes after the over-returned
+      // entries, so slicing to `limit` would silently drop the middle
+      // with no way to resume at them. Core ignores `limit` upstream,
+      // so this is reachable, not theoretical.
+      throw new Error(
+        `SuiForge: listDynamicFields upstream returned ${fields.length} ` +
+          `fields for limit=${limit} (parent ${parent}); slicing would ` +
+          'silently drop entries the cursor cannot resume at. Omit ' +
+          'limit or use a client that honours pageSize.',
+      );
+    }
     hasNextPage = nextCursor !== null;
     if (!hasNextPage) {
       cursor = null;
@@ -248,7 +336,7 @@ export async function listDynamicFields(
     }
   }
   return {
-    fields: limit === undefined ? fields : fields.slice(0, limit),
+    fields,
     cursor,
     hasNextPage,
     warnings,
@@ -318,6 +406,45 @@ export async function getDynamicField(
     const obj = res?.response?.object ?? res?.object;
     const contents: Uint8Array | undefined = obj?.contents?.value;
     if (!obj || !contents) throw notFound('ledger returned no contents');
+    // Identity: never slice value BCS out of a different object, and
+    // never report "undefined" version/digest as a read.
+    const declaredId = obj.objectId ?? obj.object_id ?? obj.id;
+    if (declaredId !== undefined && declaredId !== null) {
+      let normalized: string | null = null;
+      try { normalized = normalizeObjectId(String(declaredId)); } catch { /* below */ }
+      if (normalized !== derivedId) {
+        throw new Error(
+          `SuiForge: dynamic field ledger read returned ` +
+            `${JSON.stringify(declaredId)} for derived field ${derivedId}; ` +
+            'refusing to slice another object\'s contents',
+        );
+      }
+    }
+    if (
+      obj.version === undefined || obj.version === null || obj.version === '' ||
+      typeof obj.digest !== 'string' || obj.digest === ''
+    ) {
+      throw new Error(
+        `SuiForge: dynamic field ${derivedId} ledger read has no usable ` +
+          'version/digest; refusing to report "undefined"',
+      );
+    }
+    // Pure BCS is UID || name || value: both must match what was asked
+    // for, else the slice offset is garbage.
+    const uidHex = Buffer.from(contents.slice(0, 32)).toString('hex');
+    const nameHex = Buffer.from(
+      contents.slice(32, 32 + name.bcs.length),
+    ).toString('hex');
+    if (
+      `0x${uidHex}` !== derivedId ||
+      nameHex !== Buffer.from(name.bcs).toString('hex')
+    ) {
+      throw new Error(
+        `SuiForge: dynamic field ${derivedId} contents do not start ` +
+          'with its UID + requested name BCS; refusing to slice a ' +
+          'value at a guessed offset',
+      );
+    }
     if (contents.length < 32 + name.bcs.length) {
       throw new Error(
         `SuiForge: dynamic field ${derivedId} contents too short ` +
@@ -327,6 +454,14 @@ export async function getDynamicField(
     const type = String(obj.contents?.name ?? obj.objectType ?? '');
     const valueType = valueTypeFromFieldType(type);
     const valueBcs = contents.slice(32 + name.bcs.length);
+    const fixedLen = FIXED_VALUE_LENGTHS[normalizeTypeAddresses(valueType)];
+    if (fixedLen !== undefined && valueBcs.length !== fixedLen) {
+      throw new Error(
+        `SuiForge: dynamic field ${derivedId} value is ${valueBcs.length} ` +
+          `bytes but type ${valueType} is fixed ${fixedLen} bytes; ` +
+          'contents are truncated or mis-sliced, refusing them',
+      );
+    }
     return {
       fieldId: derivedId,
       version: String(obj.version),
@@ -350,6 +485,19 @@ export async function getDynamicField(
   }
   const valueType = valueTypeFromFieldType(obj.type ?? '');
   const uidOffset = contentUidOffset(content, derivedId);
+  if (uidOffset >= 0) {
+    const nameAt = content.slice(
+      uidOffset + 32,
+      uidOffset + 32 + name.bcs.length,
+    );
+    if (Buffer.from(nameAt).toString('hex') !== Buffer.from(name.bcs).toString('hex')) {
+      throw new Error(
+        `SuiForge: dynamic field ${derivedId} content name bytes do not ` +
+          'match the requested name BCS; refusing to slice a value at a ' +
+          'guessed offset',
+      );
+    }
+  }
   let valueBcs: Uint8Array;
   if (uidOffset === 0) {
     // Pure BCS contents: UID || name || value, value runs to the end.
@@ -462,10 +610,21 @@ export async function dynamicFieldClosure(
   for (const root of rootIds) {
     const id = normalizeObjectId(root);
     if (!seed.has(id)) {
+      if (seed.size >= maxObjects) {
+        // Roots alone can exceed the cap: respect it and say so,
+        // never return an over-cap set claiming truncated=false.
+        truncated = true;
+        warnings.push(
+          `dynamicFieldClosure root set exceeds maxObjects=${maxObjects}; ` +
+            'seed set is truncated, not complete',
+        );
+        continue;
+      }
       seed.add(id);
       queue.push({ id, depth: 0 });
     }
   }
+  const seenFields = new Set<string>();
   const visited = new Set<string>();
   while (queue.length > 0) {
     const { id, depth } = queue.shift() as { id: string; depth: number };
@@ -485,7 +644,11 @@ export async function dynamicFieldClosure(
     do {
       const page = await listDynamicFields(fork, id, { cursor });
       for (const field of page.fields) {
-        fields.push(field);
+        const fieldKey = `${field.parentId}:${field.fieldId}`;
+        if (!seenFields.has(fieldKey)) {
+          seenFields.add(fieldKey);
+          fields.push(field);
+        }
         for (const next of [field.fieldId, field.childId]) {
           if (!next) continue;
           if (!seed.has(next)) {

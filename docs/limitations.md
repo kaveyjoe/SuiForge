@@ -1,9 +1,10 @@
 # Limitations
 
-SuiForge executes transactions against a **locally forked Sui mainnet
-state**: real objects at a pinned checkpoint, real Move execution,
-persistent local writes. It is not mainnet, and it is not a network
-fork.
+SuiForge executes transactions against a **locally forked Sui state**
+(mainnet by default; testnet/devnet via `network`): real objects at a
+pinned checkpoint, real Move execution, persistent local writes. It
+is not the live network, and it is not a network fork. Only mainnet
+forks carry the mainnet-equivalence stamp — see §23.
 
 > **Exact state, exact execution — not exact network, time,
 > randomness, or economics.**
@@ -32,7 +33,7 @@ the dependence it cannot.
 | 12 | Protocol depth is partial | 11 protocol proofs PASS; liquidation, flash loans, composability unproven |
 | 13 | Package linkage traps | Original vs latest ID; superseded packages abort |
 | 14 | Chain identity is mainnet's | Fork-built transactions are replay-shaped |
-| 15 | Platform and binary trust | Linux engine; ambient binaries fail closed |
+| 15 | Platform and binary trust | Linux engine; ambient binaries fail closed; git deps fetch |
 | 16 | Gas near-exact, economics indicative | Congestion pricing absent |
 | 17 | Retention window, no archive knob | Aged pins become unforkable |
 | 18 | Protocol-version ceiling | Engine 1.85.3 vs newer pins |
@@ -40,6 +41,7 @@ the dependence it cannot.
 | 20 | Determinism is bounded | Same pin+seeds replay; artifacts differ |
 | 21 | Snapshot, upgrade, compiler limits | Stop-copy-restart; pin recorded, not enforced |
 | 22 | Test harness is unsandboxed | Stamp judges the journal, not the chain |
+| 23 | Multi-network bounds | Testnet/devnet prove nothing about mainnet; devnet resets; protocol ceiling bites first off-mainnet |
 
 ## 1. No consensus, no races, no MEV
 
@@ -74,6 +76,25 @@ fictional validator set means staking rates/rewards/amounts may
 differ, and the reason says re-pin + rerun. Randomness and epoch in
 exploit stay RED. System objects generally (`0x5`, `0x7` authenticator/JWK
 state, deny-list) are pin-frozen snapshots, not live system state.
+
+The same grading now covers the other two system objects a PTB can
+name. **DenyList (`0x403`) is YELLOW in exploit** (`denylist-read`,
+detected from the `0x403` object input and `0x2::deny_list` /
+`0x2::coin::deny_list_*` / `0x2::coin_regulation` calls): it is real
+seeded state at the pin and regulated-coin paths pass it
+permissionlessly, like `0x5` — but deny-list updates and activation
+are frozen at the pin (no epoch advance, §3), so who is denied may
+differ from mainnet today; never GREEN. **Bridge (`0x9`) is RED in
+exploit** (`bridge-read`, detected from the `0x9` object input and
+bridge-package `0xb::*` / `0x2::bridge` calls): the fork bridge
+committee/limiter is fictional and no cross-chain messages arrive,
+so bridge-dependent amounts/approvals prove the payout path only,
+like randomness/epoch. In setup both are YELLOW; a setup-labelled
+`denylist-read` interleaved between exploit steps stays YELLOW and
+an interleaved `bridge-read` is RED (phase flipping launders
+neither). Detection is PTB-visible only — transitive reads inside a
+called package remain invisible (§6); record those with
+`logTaint('denylist-read' | 'bridge-read', …)`.
 
 ## 3. No epoch advance exposed
 
@@ -123,15 +144,23 @@ The stamp judges the taint journal. Know its edges:
 
 - Impersonation taint is **deduplicated per address + phase** and
   recorded after execution; fidelity-signal taint (randomness /
-  validator / epoch) is journaled before sending.
+  validator / epoch / denylist / bridge) is journaled before sending.
 - **`fork.client` raw access bypasses journal and stamp entirely.**
   Anything executed or read through the raw client is invisible to
-  the stamp. The taint/journal arrays are public and mutable — the
-  stamp is a reporting discipline, not a tamper-proof ledger.
+  the stamp. Injecting a custom client (`opts.client`, or assigning
+  `fork.client = …`) is journal-logged (`custom-client`), latched in
+  the run record (`customClientUsed`), disclosed in the report, and
+  caps the stamp at **YELLOW**: its evidence is client-asserted, not
+  engine-verified, and must never look identical to a stock-client
+  run. The taint/journal views are frozen snapshots (mutation such
+  as `fork.taint.length = 0` throws) — that stops casual
+  history-rewriting, but the stamp is still a reporting discipline,
+  not a tamper-proof ledger against a malicious in-process author
+  (§22).
 - Detection runs only in `Actor.execute` and only sees the PTB:
-  transitive randomness/validator/epoch reads inside a called package
-  are invisible, and a pure-address `0x8` input that is never called
-  is not flagged.
+  transitive randomness/validator/epoch/denylist/bridge reads inside
+  a called package are invisible, and a pure-address `0x8`/`0x403`/`0x9`
+  input that is never called is not flagged.
 - **Ephemeral executes are journal-only:** journal-aware stamp
   counting (`opts.journal`, used by CLI + report) counts them as
   exploit steps with digests — proven across the protocol proofs.
@@ -231,7 +260,11 @@ verify, never assume.
 
 Bridges, Walrus committees, and Seal key servers are a different
 category: not measured at all, external-service fenced, no presets
-claimed. Do not generalize the oracle results to them.
+claimed. Do not generalize the oracle results to them. The one
+bridge surface that is graded is detection: a PTB that detectably
+touches the Bridge object (`0x9`) or the bridge package (`0xb`)
+journals `bridge-read` — RED in exploit, YELLOW in setup (§2) —
+because the fork committee/limiter behind it is fictional.
 
 ## 12. Protocol depth is partial
 
@@ -276,9 +309,9 @@ Cetus CLMM package aborts `checked_package_version` code 10; the
 current v16 package works). Verify the live package version for every
 protocol integration; a correct-looking ID can be a dead version.
 
-## 14. Chain identity is mainnet's — replay footgun
+## 14. Chain identity is the forked network's — replay footgun
 
-The fork keeps mainnet chain identity, and Sui transaction data
+The fork keeps the forked network's chain identity (mainnet by default), and Sui transaction data
 carries no chain-id: a transaction built for the fork is
 replay-shaped for mainnet. This is why SuiForge refuses non-loopback
 endpoints and never loads real keys. Never point real keys at a fork,
@@ -298,6 +331,25 @@ are trusting that binary. Windows behavior is otherwise unverified.
 Move publish/upgrade needs a `sui` CLI as compiler only; the compiler
 pin (1.85.3) is **recorded, not enforced**, unless strictness is opted
 into.
+
+**Move builds are not network-free when `Move.toml` declares git
+dependencies.** `sui move build` clones/fetches git dependencies
+(including `dev-dependencies`, `dep-replacements`, and git deps of
+local path dependencies) into the Move package cache before
+compiling; `--no-tree-shaking` only stops tree-shaking RPC calls. A
+cold cache can also make the compiler resolve the implicit
+edition-2024 framework. SuiForge scans `Move.toml` transitively
+through local path dependencies before building
+(`buildPackage`/`publishPackage`/`upgradePackage`/`suiforge publish`),
+warns prominently on stderr and journals the warning on the fork,
+and **refuses before compiling when `SUIFORGE_OFFLINE=1`** (or
+`opts.offline`). Bounds: git dependencies *of* a git dependency are
+invisible until it is fetched; an unscannable manifest or
+unrecognized dependency form warns and fails closed offline, but a
+clean scan proves only that no *declared* git dependency exists —
+not that a cold-cache compile touches no network. Vendor git
+dependencies as local path dependencies for a provably fetch-free
+declared graph.
 
 ## 16. Gas near-exact; economics indicative
 
@@ -320,10 +372,17 @@ at old pins can silently return empty for the same reason (measured).
 
 ## 18. Protocol-version ceiling
 
-The engine is pinned to `sui-fork` 1.85.3. A checkpoint from a newer
-protocol version than the engine understands may fail to fork or
-execute differently. Engine, compiler, and SDK pins move together;
-upgrading them is a deliberate, re-verified act, not a config tweak.
+The engine is pinned to `sui-fork` 1.85.3, which supports protocol
+versions up to 145. A checkpoint from a newer protocol version fails
+to fork — upstream panics, and SuiForge translates that into a named
+error (network, both protocol versions, remedy). This bites
+testnet/devnet first, because they upgrade ahead of mainnet: measured
+2026-12-12, mainnet (protocol 145) booted at latest, testnet latest
+(epoch 1310, protocol 146) did not but a pin in epoch 1309 (protocol
+144) did, and devnet's then-current incarnation was protocol 146 from
+epoch 0, so no checkpoint in it booted. Engine, compiler, and SDK
+pins move together; upgrading them is a deliberate, re-verified act,
+not a config tweak.
 
 ## 19. Time only moves when driven
 
@@ -345,9 +404,21 @@ digests of local checkpoints.
 ## 21. Snapshot, upgrade, and harness bounds
 
 Snapshot/revert is stop-copy-restart, SDK-owned-engine mode only
-(attach mode throws); it is stamp-neutral in both phases and does
-**not** revert taint/journal — reverting state does not revert the
-record. Runner isolation falls back with a warning in attach mode.
+(attach mode throws — SuiForge does not stop/copy a fork it did not
+boot, and an RPC-only attach has no dataDir to copy); it does **not**
+revert taint/journal — reverting state does not revert the record.
+In attach mode isolation is still requested by default and its
+failure is warned on every test and disclosed in the run
+record/report (`attached`, `isolationEnabled`, per-test isolation
+requested vs achieved); only `--no-isolation` opts out, explicitly.
+Attached stamps cap at YELLOW: pre-attach state and cheatcodes are
+not in the run's journal, so the starting state is unproven.
+Per-test provenance slices the global journal/taint per test:
+per-test stamps are authoritative, and the labelled aggregate stamp
+never reads exploit steps from separately-reverted tests as one
+GREEN continuous sequence (aggregate caps at YELLOW). Legacy records
+without provenance/attached fields still render and grade under the
+old whole-journal rules, labelled unknown in the report.
 Upgrade-on-fork supports only the three built-in policy byte sets,
 unit-tested, no live upgrade e2e, no CLI. There is no `vm.etch`
 equivalent (no arbitrary code injection at an address); publish a
@@ -355,12 +426,72 @@ package instead. `tx.object(id)` auto-resolution, gas-coin handling
 (50M budget, price 100, 256-coin cap), coin selection, and PTB size
 all have bounds documented in the [SDK reference](sdk-reference.md).
 
-## 22. Test harness is unsandboxed
+## 22. Test harness is unsandboxed (in-process trust boundary)
 
-Fork tests run as ordinary Node code with your filesystem and network
-access; SuiForge does not sandbox them. The stamp judges the journal
-the harness recorded, not the chain state independently. Treat
-third-party fork tests like any other code you run.
+Fork tests are `import()`ed into the runner/CLI process and handed
+the live `Fork` object; they run as ordinary Node code with your
+filesystem, network and credentials. SuiForge does not sandbox them,
+and there is no worker/child-process isolation mode: a same-user
+child process would provide crash isolation only (identical
+filesystem/network/credential access) while needing an IPC proxy for
+the whole Fork/Actor/Transaction API — the appearance of a sandbox
+without the boundary. The stamp judges the journal the harness
+recorded, not the chain state independently, and frozen
+taint/journal views do not make it proof against a malicious PoC
+author (raw `fork.client`, public journal APIs, or a hand-written
+record all remain available in-process).
+
+Plainly: **only run PoCs you trust, or run untrusted ones in a
+disposable container/VM / separate unprivileged user with no
+credentials reachable and egress denied except the loopback engine.**
+A reviewer must rerun a submitted PoC themselves, with the stock
+client, in a clean environment; the report alone proves nothing
+about how it was produced. See [security](security.md#trust-boundary-custom-rpc-clients-and-in-process-pocs).
+
+## 23. Multi-network bounds (testnet/devnet)
+
+`network = "mainnet" | "testnet" | "devnet"` (config, `init
+--network`, `createFork({ network })`) forks that network's state
+through the same engine. Upstream `sui-fork` also accepts a custom
+GraphQL URL; SuiForge fences to the three named networks so every
+report can name the chain it proves things about. Bounds:
+
+- **No mainnet equivalence off-mainnet.** GREEN is a
+  mainnet-equivalence claim, so testnet/devnet stamps cap at YELLOW
+  with the network named in the summary; reports title the stamp
+  accordingly and link the pinned checkpoint on that network's
+  explorer. A testnet PoC is evidence about testnet packages,
+  balances and protocol version — nothing about mainnet.
+- **Protocol ceiling (§18).** Testnet/devnet run ahead of mainnet's
+  protocol; when they pass the pinned engine's maximum, latest does
+  not boot. On testnet, pin a checkpoint from before the upgrade
+  (checkpoint numbers are network-specific). On devnet there may be
+  no such pin (next bullet).
+- **Devnet resets.** Devnet periodically wipes all state and restarts
+  from genesis on the newest protocol. Pins, seeds, whales and
+  package IDs from a previous incarnation simply stop existing, so a
+  devnet report may be unreproducible through no fault of the author.
+  Treat devnet forks as disposable exploration, never as submission
+  evidence.
+- **Pin longevity differs.** Testnet pins age out of upstream
+  retention like mainnet's (§17); devnet pins die at reset regardless
+  of age. Re-pin and re-run before quoting any non-mainnet result.
+- **Whales and seeds are per-network.** There is no default whale on
+  any network. On testnet/devnet, fund an address from the faucet
+  (`https://faucet.testnet.sui.io` / `https://faucet.devnet.sui.io`),
+  seed it at fork start, and pass it as `whale` — testnet SUI is
+  worthless and devnet SUI evaporates at reset. Mainnet protocol
+  packages/objects do not exist on testnet/devnet and vice versa;
+  seed availability is whatever that network actually has at the pin.
+- **Gas price differs.** Reference gas price is 100 on mainnet and
+  1000 on testnet/devnet (observed 2026-12-12); auto-gas defaults to
+  the fork network's RGP, `gasPrice` overrides. Costs on
+  testnet/devnet say nothing about mainnet economics.
+- **Verification is per-network.** `verifyObjectAtCheckpoint` queries
+  `graphql.<network>.sui.io` for the fork's network and refuses a
+  cross-network comparison. Public GraphQL endpoints are
+  rate-limited read sources, never transaction endpoints; the
+  loopback-only rule is unchanged on every network.
 
 ## What this means for a submission
 

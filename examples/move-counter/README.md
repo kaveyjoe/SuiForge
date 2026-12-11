@@ -74,9 +74,13 @@ and the run record lands in `.suiforge/runs/`.
 
 ## Package notes
 
-No git dependency: with edition 2024 the Sui framework (0x1/0x2) is an
-implicit compiler-bundled dependency, so `sui move build` works offline
-and links against the mainnet framework addresses. `Move.lock` is
+No declared git dependency: with edition 2024 the Sui framework
+(0x1/0x2) is an implicit dependency, so this package needs no git
+fetch for framework linkage and links against the mainnet framework
+addresses. A cold Move package cache can still make the compiler
+resolve the implicit framework — builds are not guaranteed
+network-free; declared git dependencies warn pre-build and are
+refused under `SUIFORGE_OFFLINE=1`. `Move.lock` is
 checked in for reproducibility; `build/` is generated and disposable.
 Do not add a git Sui-framework dependency — it would pin a possibly
 different framework revision than the fork's protocol version.

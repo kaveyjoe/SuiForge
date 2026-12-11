@@ -247,7 +247,9 @@ runs.
 **What is happening.** Working as designed. The fork keeps mainnet chain
 identity and Sui transactions carry no chain-id, so fork transactions
 sent to a real network would be replayable there. Only `127.0.0.1`,
-`localhost`, and `::1` are allowed; there is no override.
+`localhost`, and `::1` are allowed (`localhost` is canonicalised to
+`127.0.0.1`; URLs with credentials, a query/fragment, or port 0 are also
+refused); there is no override.
 
 **Fix.** Attach to your running fork
 (`rpcUrl: 'http://127.0.0.1:9000'`), or omit `rpcUrl` and let the SDK

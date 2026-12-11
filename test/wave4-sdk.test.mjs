@@ -563,7 +563,11 @@ test('gap1: no whale + no cap => DealError no-viable-strategy with plan', async 
   );
 });
 
-test('gap1: all attempts fail => execution-failed, taint unchanged', async () => {
+test('gap1: ambiguous submission failure => execution-failed, deal tainted (Wave 8)', async () => {
+  // 'rpc exploded' at submission is ambiguous: the transfer may have
+  // executed. Wave 8 Track 3: taint fail-closed and stop the chain
+  // (previously: taint unchanged, and a mint fallback would
+  // double-fund). Definite pre-send/abort failures stay untainted.
   const { fork } = dealFork({
     whaleObjects: [coinObject(id(0xa031), 5_000_000n, USDC_COIN)],
     executeError: new Error('rpc exploded'),
@@ -572,7 +576,8 @@ test('gap1: all attempts fail => execution-failed, taint unchanged', async () =>
     fork.dealCoin(RECIP, USDC, 1_000_000n),
     (err) => err instanceof DealError && err.code === 'execution-failed',
   );
-  assert.equal(fork.taint.length, 0);
+  assert.equal(fork.taint.length, 1);
+  assert.equal(fork.taint[0].kind, 'deal');
 });
 
 test('gap1: SUI dealCoin delegates to deal(); forced SUI mint is planner error', async () => {
