@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/logo.png" alt="SuiForge — anvil and droplet logo" width="340" />
+
 # SuiForge
 
 ### The Sui Mainnet Testing Framework
