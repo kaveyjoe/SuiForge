@@ -11,6 +11,7 @@
 *Open-source developer infrastructure*
 
 [![npm version](https://img.shields.io/npm/v/suiforge.svg)](https://www.npmjs.com/package/suiforge)
+[![GitHub release](https://img.shields.io/github/v/release/kaveyjoe/SuiForge)](https://github.com/kaveyjoe/SuiForge/releases)
 [![npm downloads](https://img.shields.io/npm/dm/suiforge.svg)](https://www.npmjs.com/package/suiforge)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](package.json)
@@ -105,6 +106,7 @@ what SuiForge is for.
 | Capability | Detail |
 |---|---|
 | **Checkpoint-pinned fork** | Mainnet state lazy-fetched byte-identically (object ID, version, digest, owner, contents) at a pinned checkpoint — never "latest" |
+| **Multi-network** | `network = "mainnet" \| "testnet" \| "devnet"` forks that chain's state end-to-end (per-network GraphQL verification, explorer links, gas price, Move build env). Only mainnet carries the GREEN equivalence stamp — testnet/devnet cap at YELLOW and prove nothing about mainnet; devnet resets and the pinned engine's protocol ceiling bound them (see [Limitations](docs/limitations.md#23-multi-network-bounds-testnetdevnet)) |
 | **Persistent writes** | Every transaction executes in Mysten's Move VM and is sealed in a local checkpoint; multi-transaction sequences carry state across local checkpoints |
 | **Impersonation** | Act as any address — multisig, zkLogin, and UpgradeCap holders included. Signature verification is skipped; Move input checks, ownership, and capability semantics are not |
 | **Funding cheatcodes** | `deal` (SUI) and `dealCoin` (any coin type): whale-funded transfer first, verified TreasuryCap mint as fallback — never a fake balance |
@@ -156,6 +158,7 @@ npx suiforge --version
 | Docker | Not required — the engine is pulled over the registry API and sha256-verified |
 | Platform | Linux x86-64 or arm64 for the pulled engine. On macOS, use a Linux VM/CI or a native build via `SUIFORGE_ENGINE`; `suiforge doctor` flags this |
 | `sui` CLI | Only if you publish Move packages, and then as a compiler only |
+| TypeScript (optional) | Types ship for every `exports` subpath; CI typechecks a consumer against the packed tarball with `moduleResolution: "NodeNext"`. Install `@types/node` if you typecheck with `skipLibCheck: false` (the declarations reference Node globals such as `Buffer`) |
 
 From source instead:
 
@@ -346,7 +349,7 @@ Design detail: [docs/architecture.md](docs/architecture.md).
 ## CLI reference
 
 ```text
-suiforge init [--checkpoint N] [--port P] [--network X] [--force]
+suiforge init [--checkpoint N] [--port P] [--network mainnet|testnet|devnet] [--force]
 suiforge start | stop | status
 suiforge warp <seconds>          suiforge advance
 suiforge test [dir] [--no-isolation]

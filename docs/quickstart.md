@@ -282,8 +282,13 @@ How publish works, and why it is safe:
    `sui move build --dump-bytecode-as-base64 --no-tree-shaking
    --build-env mainnet` (retrying without `--build-env` only if your CLI
    rejects the flag). `--no-tree-shaking` matters: default tree-shaking
-   makes RPC calls, and a compiler invocation from SuiForge must never
-   talk to a network endpoint. SuiForge never runs `sui client publish`.
+   makes RPC calls, and a compile must not talk to an RPC endpoint.
+   That does **not** make builds network-free: a `Move.toml` git
+   dependency makes the compiler clone/fetch code before compiling.
+   SuiForge scans `Move.toml` (transitively through local path
+   dependencies) pre-build, warns prominently on stderr and journals
+   it, and refuses outright under `SUIFORGE_OFFLINE=1`. SuiForge
+   never runs `sui client publish`.
 2. **`Published.toml` is hash-guarded.** If compilation creates or
    modifies `<dir>/Published.toml`, `buildPackage` throws. That file is
    your real mainnet deployment record; fork publishes are recorded in
@@ -374,11 +379,14 @@ Honest gaps in the Move surface today:
   publish-heavy example on the same fork can fail its preflight until
   you reset to fresh fork data (stop, remove `.suiforge/data/`, start)
   or switch actor.
-- With edition 2024 the Sui framework is an implicit compiler-bundled
-  dependency, so `sui move build` works offline and links against
-  mainnet framework addresses. Do not add a git Sui-framework dependency
-  to an example package — it can pin a different framework revision than
-  the fork's protocol version.
+- With edition 2024 the Sui framework is an implicit dependency, so a
+  package with no declared git dependencies needs no git fetch for
+  framework linkage (a cold Move package cache can still make the
+  compiler resolve the implicit framework — builds are not guaranteed
+  network-free). Do not add a git Sui-framework dependency to an
+  example package — it can pin a different framework revision than
+  the fork's protocol version, and it will trigger the git-dependency
+  warning (or refusal under `SUIFORGE_OFFLINE=1`).
 
 ## 5. From run to report
 

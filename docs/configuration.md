@@ -67,15 +67,31 @@ network = "mainnet"   # "mainnet" | "testnet" | "devnet"
 ```
 
 Which network's state the engine forks. The schema enum is exact and
-lowercase — `"Mainnet"`, `"main-net"`, and RPC URLs are not valid values.
+lowercase — `"Mainnet"`, `"main-net"`, and RPC/GraphQL URLs are not valid
+values (upstream `sui-fork` accepts a custom GraphQL URL; SuiForge fences
+to named networks so reports can name the chain identity they prove things
+about). The same enum is enforced in `createFork({ network })`, `Engine`'s
+`ForkConfig`, and `suiforge init --network`.
 
 SuiForge's proof surface is mainnet: only a `mainnet` fork can carry a GREEN
-mainnet-equivalence stamp in spirit (the stamp itself judges only the taint
-journal — it cannot see the network, so a GREEN stamp on a testnet fork
-proves nothing about mainnet). `testnet`/`devnet` forks boot and behave the
-same mechanically. Checkpoint numbers are network-specific — a checkpoint
-pinned against the wrong network is a different (or nonexistent) point in
-history.
+mainnet-equivalence stamp. The stamp is network-aware — a testnet/devnet
+run caps at YELLOW with the network named in the summary, and its report
+links the pinned checkpoint on that network's explorer
+(`suiscan.xyz/<network>/checkpoint/<n>`) and verifies objects against
+`graphql.<network>.sui.io`. Checkpoint numbers are network-specific — a
+checkpoint pinned against the wrong network is a different (or
+nonexistent) point in history.
+
+Bootability is bounded by the pinned engine's maximum protocol version
+(145 for sui-fork 1.85.3), which testnet/devnet can outrun: when that
+happens `start` fails with a named error (network, both protocol
+versions, remedy) instead of an upstream panic. On testnet, pin a
+checkpoint from before the protocol upgrade; devnet resets onto the
+newest protocol and wipes prior state, so devnet pins/seeds/whales may
+not survive to a reviewer's rerun. There is no default whale on any
+network — on testnet/devnet fund one from the faucet
+(`faucet.testnet.sui.io` / `faucet.devnet.sui.io`), seed it, and set
+`whale`. See [limitations §23](limitations.md#23-multi-network-bounds-testnetdevnet).
 
 Enforcement: the enum is enforced by `validateConfig` on `init`
 (candidate, before anything is written), `start`, `test`, `run` and
@@ -134,7 +150,8 @@ There is deliberately no `host` key: a fork holds mainnet state with
 signature checks relaxed for impersonation, so it must never be reachable
 from the network, and the SDK refuses non-loopback RPC URLs outright
 (`MainnetRefusalError`; only `127.0.0.1`, `localhost`, `::1` are allowed,
-and the CLI always uses `127.0.0.1`).
+`localhost` is canonicalised to numeric `127.0.0.1` before use so no DNS
+lookup decides the destination, and the CLI always uses `127.0.0.1`).
 
 - Range 1–65535; anything else is a parse error.
 - Ports below 1024 are privileged on most systems and may fail to bind
@@ -304,8 +321,9 @@ loopback bind) regardless of source.
 
 ## Environment variables
 
-Two variables are product configuration. Both name binaries; neither
-changes fork semantics, seeds, or the pin.
+Three variables are product configuration. Two name binaries; the
+third gates Move builds. None changes fork semantics, seeds, or the
+pin.
 
 ### `SUIFORGE_ENGINE`
 
@@ -361,6 +379,34 @@ pin. `buildPackage`/`publishPackage`/`upgradePackage` accept
 compiling). `suiforge doctor` reports a warn-only `sui compiler` check —
 absence or mismatch never fails doctor for non-Move users.
 
+### `SUIFORGE_OFFLINE`
+
+`SUIFORGE_OFFLINE=1` refuses Move builds whose `Move.toml` declares
+git dependencies — directly, in `dev-dependencies` /
+`dep-replacements`, or transitively through local path dependencies —
+because `sui move build` would clone/fetch that code from the network
+before compiling. The refusal happens pre-build in `buildPackage`,
+`publishPackage`, `upgradePackage` and `suiforge publish` (exit 2):
+nothing is fetched, compiled or executed. A manifest that cannot be
+scanned also fails closed. Without it, such builds warn prominently
+on stderr, journal the warning on the fork, and proceed; the found
+dependencies are on `built.gitDependencies`. Per-call override:
+`opts.offline` (and `opts.env` to inject the environment). A clean
+scan proves no *declared* git dependency; a cold Move package cache
+can still make the compiler resolve the implicit framework, so this
+is not a guarantee of a network-free compile. Vendor git
+dependencies as local path dependencies to build under it.
+
+To obtain the pinned compiler on Linux x86_64, download
+`sui-mainnet-v1.85.3-ubuntu-x86_64.tgz` from the MystenLabs/sui
+`mainnet-v1.85.3` GitHub release, verify its sha256 is
+`fd1d717f642cf8f5f1b19a5493d17546cc0d2efc911aff8584b1f5ce1353858d`,
+extract only `./sui` (`tar --no-same-owner -xzf <asset> ./sui`), and
+point `SUIFORGE_SUI` at it; `sui --version` must report
+`sui 1.85.3-…`. CI does exactly this (digest-verified, cached) in the
+`move-compiler` job and the manual e2e job, so the real-compiler and
+Move publish tests run there instead of skipping.
+
 ### Not configuration
 
 - `SUIFORGE_NO_AUTORUN=1` — internal: suppresses CLI self-execution when
@@ -372,7 +418,7 @@ absence or mismatch never fails doctor for non-Move users.
   to the examples and tests, not to SuiForge configuration, and no product
   code reads them.
 
-There are no environment overrides for network, checkpoint, port, seeds, or
+There are no environment overrides for checkpoint, port, seeds, or
 whale. If it is not in `suiforge.toml` (or passed to `createFork`), it is a
 default.
 

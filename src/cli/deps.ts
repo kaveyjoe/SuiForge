@@ -43,6 +43,7 @@ export interface ForkStatus {
   forkedAtCheckpoint: number;
   rpcUrl: string;
   pid?: number;
+  resumed?: boolean;
 }
 
 export interface EngineInstance {
@@ -59,10 +60,19 @@ export interface EngineInstance {
 
 export interface EngineModule {
   ENGINE_PIN: EnginePin;
+  enginePinFor(): EnginePin | null;
+  isValidEnginePid(pid: unknown): boolean;
   ENGINE_PINS: Record<'linux-x64' | 'linux-arm64', EnginePin>;
   MainnetRefusalError: new (message?: string) => Error;
   EngineTrustError: new (message?: string) => Error;
   assertLoopbackRpc(url: string): void;
+  normalizeLoopbackRpcUrl(url: string): string;
+  /** Re-verify + execute a resolved binary (TOCTOU-safe exec gate). */
+  execVerifiedBinary(
+    binary: ResolvedBinary,
+    args: string[],
+    opts?: { timeoutMs?: number; env?: Record<string, string | undefined> },
+  ): Promise<{ stdout: string; stderr: string }>;
   Engine: new (cfg: ForkConfig) => EngineInstance;
   /** Discovery only — NOT authorisation. Use resolveBinary to execute. */
   findBinary(explicit?: string): string | null;
@@ -114,7 +124,9 @@ export interface TaintEntry {
     | 'execute'
     | 'epoch'
     | 'randomness'
-    | 'validator-read';
+    | 'validator-read'
+    | 'denylist-read'
+    | 'bridge-read';
   phase: 'setup' | 'exploit';
   detail: string;
   at: string;
@@ -138,14 +150,20 @@ export interface JournalEntry {
   checkpointBefore?: number;
   checkpointAfter?: number;
   strategy?: 'whale-transfer' | 'treasurycap-mint';
+  customClient?: boolean;
 }
 
 /** The slice of the SDK Fork the CLI itself touches; user code gets the whole object. */
 export interface ForkHandle {
   rpcUrl: string;
-  taint: TaintEntry[];
-  journal: JournalEntry[];
+  /** Frozen snapshot copies from the SDK Fork (read-only). */
+  taint: readonly TaintEntry[];
+  journal: readonly JournalEntry[];
+  /** Latched true if a custom RPC client was injected/assigned. */
+  customClientUsed?: boolean;
+  seedVerification?: readonly { address: string; empty: boolean; unverifiable: boolean }[] | null;
   status(): Promise<ForkStatus>;
+  verifySeedObjects(seedObjects: readonly string[]): Promise<unknown>;
   close(): Promise<void>;
   [key: string]: unknown;
 }
@@ -167,6 +185,29 @@ export interface SdkModule {
   }): Promise<ForkHandle>;
 }
 
+export interface TestProvenance {
+  testId: string;
+  testName: string;
+  snapshotId: string | null;
+  journalIndexRange: [number, number];
+  taintIndexRange: [number, number];
+  journalSeqRange: [number, number] | null;
+  taintSeqRange: [number, number] | null;
+  reverted: boolean;
+  attached: boolean;
+  isolation: { requested: boolean; available: boolean; achieved: boolean; reason?: string };
+  complete?: boolean;
+}
+
+export interface Stamp {
+  color: 'GREEN' | 'YELLOW' | 'RED';
+  reasons: string[];
+  summary: string;
+  counts?: { setupCheatcodes: number; exploitSteps: number; exploitDigests: string[] };
+  scope?: 'aggregate' | 'per-test';
+  perTest?: { testId: string; testName: string; stamp: Stamp; provenance: TestProvenance }[];
+}
+
 export interface RunRecord {
   schemaVersion?: number;
   suiforgeVersion?: string;
@@ -185,19 +226,45 @@ export interface RunRecord {
   engineBinarySource?: BinarySource;
   engineBinarySha256?: string;
   engineBinaryPinned?: boolean;
-  seedAddresses: string[];
-  seedObjects: string[];
+  /** ACTUAL seed manifest of the fork that ran; null = unknown
+   *  (attach without a verifiable state.json manifest). Never the
+   *  merely-requested config when the two could differ. */
+  seedAddresses: string[] | null;
+  seedObjects: string[] | null;
+  seedManifestVerified?: boolean;
+  /** Custom RPC client used: evidence client-asserted, stamp ≤ YELLOW. */
+  customClientUsed?: boolean;
+  seedVerification?: { address: string; empty: boolean; unverifiable: boolean }[] | null;
+  requestedSeedAddresses?: string[];
+  requestedSeedObjects?: string[];
   journal: JournalEntry[];
   taint: TaintEntry[];
-  tests: { name: string; ok: boolean; detail?: string }[];
+  tests: { name: string; ok: boolean; detail?: string; warning?: string; gasUsed?: string | number; durationMs?: number; provenance?: TestProvenance; stamp?: Stamp }[];
+  /** Wave 9 disclosure; absent on legacy records. */
+  attached?: boolean;
+  isolationEnabled?: boolean;
+  testProvenance?: TestProvenance[];
   balances?: { address: string; coinType: string; before: string; after: string }[];
   command: string;
   stamp?: Stamp;
+  /** Hash-chain + record digest (schema v2; computed by
+   *  writeRunRecord, verified by readRunRecord/generateReport).
+   *  Absent on pre-v2 records = unverified-legacy. */
+  integrity?: {
+    algorithm: 'sha256';
+    version: 1;
+    journalChain: string[];
+    taintChain: string[];
+    journalHead: string;
+    taintHead: string;
+    recordDigest: string;
+  };
 }
 
 export interface ReportModule {
   FIDELITY_FOOTER: string;
   writeRunRecord(dir: string, rec: RunRecord): string;
+  readRunRecord(path: string): RunRecord;
   generateReport(rec: RunRecord): string;
 }
 
@@ -206,11 +273,11 @@ export interface RunnerModule {
     dir: string;
     fork: unknown;
     isolation?: boolean;
-  }): Promise<{ name: string; ok: boolean; detail?: string; gasUsed?: string; durationMs?: number; warning?: string }[]>;
+    attached?: boolean;
+  }): Promise<{ name: string; ok: boolean; detail?: string; gasUsed?: string | number; durationMs?: number; warning?: string; provenance?: TestProvenance }[]>;
   formatResults?(results: { name: string; ok: boolean; detail?: string }[]): string;
 }
 
-export interface Stamp { color: 'GREEN'|'YELLOW'|'RED'; reasons: string[]; summary: string; counts?: { setupCheatcodes: number; exploitSteps: number; exploitDigests: string[] } }
 export interface StampModule {
   computeStamp(taint: unknown, opts?: Record<string, unknown>): Stamp;
   formatStamp(stamp: Stamp): string;

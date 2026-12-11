@@ -29,19 +29,30 @@ below exist so that situation cannot arise through SuiForge.
 
 ## Rail 1: loopback only, mainnet refused
 
-- The engine only ever binds a loopback address: `127.0.0.1` by default,
-  or `localhost` / `::1` when explicitly requested. There is no host
-  configuration key that can widen this; a non-loopback bind address is
-  refused in the engine adapter's constructor, before anything is
-  spawned.
+- The engine only ever binds a numeric loopback address: `127.0.0.1`
+  by default, or `::1` when explicitly requested. `localhost` input is
+  canonicalised to `127.0.0.1` before use, so no DNS/hosts lookup ever
+  decides where the fork binds or where transactions are sent. There is
+  no host configuration key that can widen this; a non-loopback bind
+  address is refused in the engine adapter's constructor, before
+  anything is spawned.
 - Every SDK/CLI entry point asserts the RPC endpoint is loopback
   **before** a client exists and before any transaction can be built or
   sent. `createFork({ rpcUrl })` in attach mode runs
   `assertLoopbackRpc` first; owned mode asserts the engine's own URL.
 - The allowlist is exactly `127.0.0.1`, `localhost`, `::1` over
-  http/https. Mainnet fullnodes, LAN addresses, `0.0.0.0`, other
-  `127.0.0.0/8` addresses, non-http schemes, and unparseable input are
+  http/https, and the endpoint actually used is the canonical form
+  (`normalizeLoopbackRpcUrl`): numeric host, explicit port, no
+  credentials/query/fragment. Exotic spellings the URL parser
+  normalises to loopback (`2130706433`, `0x7f.0.0.1`, `127.1`,
+  unicode/IDNA forms of `localhost`, `[0:0::1]`) therefore cannot
+  reach a downstream parser in a different spelling than the one
+  checked. Mainnet fullnodes, LAN addresses, `0.0.0.0`, `[::]`,
+  other `127.0.0.0/8` addresses, port 0, URLs carrying credentials, a
+  query or a fragment, non-http schemes, and unparseable input are
   all refused with `MainnetRefusalError`. There is no override flag.
+  Redirects are never followed off the asserted endpoint
+  (`redirect: 'error'` on the transport).
 - This is covered by a regression test: pointing the SDK at
   `https://fullnode.mainnet.sui.io:443` must refuse and send zero
   transactions. `suiforge doctor` also checks the configured port's
@@ -83,9 +94,16 @@ accidents:
 - The Sui CLI is used as a **compiler only**:
   `sui move build --dump-bytecode-as-base64 --no-tree-shaking
   --build-env mainnet`. `--no-tree-shaking` matters: tree-shaking makes
-  RPC calls, and a compiler invocation from SuiForge must never talk to a
-  network endpoint. (`--build-env mainnet` is retried without the flag
-  only when an older CLI rejects it; real compile errors surface.)
+  RPC calls, and a compile must not talk to an RPC endpoint.
+  (`--build-env mainnet` is retried without the flag only when an older
+  CLI rejects it; real compile errors surface.) Builds are **not**
+  network-free in general: a `Move.toml` git dependency makes the
+  compiler clone/fetch code into the Move package cache before
+  compiling. SuiForge scans `Move.toml` transitively through local
+  path dependencies pre-build, warns prominently on stderr and
+  journals the warning, and refuses before compiling under
+  `SUIFORGE_OFFLINE=1`. Treat a git dependency in a cloned PoC repo
+  as code your machine will fetch and compile.
 - The Publish/Upgrade PTB is built and submitted by SuiForge itself, over
   the fork's loopback gRPC endpoint, via empty-signature execution.
 - Publish records go to `.suiforge/Pub.fork.toml` by default. An
@@ -144,17 +162,89 @@ CI. The spawned engine also receives an environment allowlist
 (`PATH`, `HOME`, locale, `RUST_*`, proxy/CA vars), never your whole
 shell environment.
 
-Honest fences: the digest is checked at resolution time and cached by
-file identity; a same-user attacker who can swap the binary between
-check and exec (write access to `.suiforge/bin` during the run) is out
-of scope — the rail closes the planted-checkout and
-replaced-after-pull cases. `suiforge doctor` reports the binary's
+Verification is repeated at exec time, not only at resolution: every
+engine execution (start spawn, status/warp/advance, `--version`
+probes in doctor/health/`engine status`, the pull probe) re-hashes
+the binary from the exact file descriptor it is about to execute
+(cache bypassed) and refuses if the digest no longer matches the
+resolved claim. On Linux the pinned ELF is executed via
+`/proc/self/fd/<fd>` (argv0 set to the real path), so renaming a
+different file over the path between that hash and `execve` cannot
+substitute it. The hash cache itself is keyed by the opened file's
+fstat identity, so a swap during hashing cannot poison it.
+
+Honest fences: script wrappers and non-Linux binaries cannot fd-exec
+portably (a shebang interpreter re-opens the path), so they exec by
+path after a synchronous identity recheck with no await before spawn;
+and in-place modification of the verified inode itself remains
+possible for a writer who already has write access to the binary.
+That writer is the same uid (or root) under the ambient gate's
+ownership/writability checks — someone who could ptrace the process
+anyway. The planted-checkout, replaced-after-pull, and other-user
+replacement cases are closed. `suiforge doctor` reports the binary's
 source, sha256, and pin match (or the refusal); the programmatic
 `checkEngineHealth` board additionally reports format/arch and
 version. A named-but-broken binary (`$SUIFORGE_ENGINE` set but not
 executable) is reported broken rather than silently falling through
 to a different binary — running a different engine than the one you
 named would invalidate the pin your report quotes.
+
+## Rail 5: run-record integrity hash-chain
+
+Run records (`.suiforge/runs/run-*.json`, schema v2) carry an
+`integrity` block: a sha256 hash-chain over the journal entries and
+a second over the taint entries (each link hashes the previous
+link, the entry index, and the entry's canonical serialization;
+both chains start from a genesis bound to the run id, start time,
+and schema version), plus a `recordDigest` over the whole record
+except the integrity block itself — journal, taint, seed manifest
+(actual and requested), pin fields, tests, balances, command,
+stored stamp, engine provenance, title/summary — and both chain
+heads and entry counts. `writeRunRecord` computes it (any
+caller-supplied chain is recomputed, never trusted);
+`readRunRecord` verifies it and refuses a tampered record outright;
+report regeneration verifies independently and forces the stamp RED
+with an integrity-failure watermark. Editing, deleting, inserting,
+or reordering a journal/taint entry — including deleting the entry
+together with its chain link, or deleting the whole integrity
+block from a v2 record — is detected, as is editing any other
+covered field. Canonical serialization (sorted keys, JSON
+normalization) makes verification stable across a JSON round-trip
+and file key order/whitespace.
+
+Pre-v2 records without a chain remain readable for backward
+compatibility, graded exactly as before, but every regenerated
+report marks them **unverified-legacy**: their contents cannot be
+checked for post-run edits.
+
+Honest boundary: this is tamper-**evidence**, not authenticity.
+There is no signing key, so anyone can forge a wholly new record
+with a self-consistent chain and digest, and downgrading a v2
+record to a legacy-looking one (schema version edited down, chain
+removed) is caught only by the unverified-legacy marking, not
+prevented. Verification detects edits made after the digest was
+computed only against a digest/head the reviewer trusts out-of-band
+— quoted in the original report, a commit, or a submission. It
+never proves the run happened. Reviewers who care should compare
+the digest printed in the report against such a trusted copy.
+
+## Rail 5: seed manifest vs actual state
+
+Seeds are a boot-time claim, not proof. On a fresh boot (owned
+`createFork`, CLI `suiforge start`; adopted/resumed forks are exempt
+because they may have consumed seeded objects since boot) SuiForge
+verifies every seeded **object** against actual fork state after boot
+— present, with a well-formed version/digest, and matching
+`expectedSeedObjects` pin refs when supplied — and stops the engine
+and throws `SeedIntegrityError` listing every problem rather than
+handing out a fork with partial protocol state. Seeded addresses are
+not presence-checked (an address may legitimately enumerate empty).
+This proves the seeded objects landed; it cannot prove protocol
+completeness (dynamic-field children, owned-object closure), because
+fork enumeration is seed-bounded — seed those children explicitly.
+The static seed closure (`suggestSeedClosure`) likewise fails closed:
+unrecognised PTB input shapes make `ok: false` instead of silently
+shrinking the suggested seed set.
 
 ## Impersonation and consent
 
@@ -182,13 +272,78 @@ Rules that follow:
   fork — and SuiForge's loopback rail means you cannot do it through
   SuiForge anyway. Do not try to route around it.
 
+## Trust boundary: custom RPC clients and in-process PoCs
+
+Two boundaries decide what a SuiForge stamp/report actually proves.
+Both are about *who produced the evidence*, not about the fork.
+
+**Custom RPC client = client-asserted evidence.** The stock client is
+a `SuiGrpcClient` SuiForge constructs itself on the asserted-loopback
+`rpcUrl` (redirects refused). Anything else — `createFork({ client })`,
+`new Fork({ client })`, or assigning `fork.client = …` mid-run,
+including a `SuiGrpcClient` you built yourself — is a **custom
+client**: SuiForge did not verify its endpoint or transport, and a
+custom client can fabricate digests, balances and effects without
+touching the fork engine at all. Custom-client use is therefore
+disclosed, never silent:
+
+- journal-logged as kind `custom-client` at injection/assignment,
+  and every `execute` through it carries `customClient: true`;
+- latched on `fork.customClientUsed` (restoring the stock client
+  does not retro-verify earlier evidence) and written into the run
+  record as `customClientUsed`;
+- printed prominently in the report (banner after the stamp, an
+  "RPC client" row in the pinned environment, and a
+  does-not-prove bullet);
+- **the stamp is capped at YELLOW** — GREEN means engine evidence at
+  the pin, and client-asserted evidence is not that. YELLOW, not
+  RED: RED is reserved for privileged exploit steps, and a custom
+  client may be a benign wrapper (logging, retries) around the real
+  loopback endpoint. This is the same unverified-provenance grading
+  as an unpinned engine binary or an unknown seed manifest. Rerun
+  with the stock client for a GREEN-eligible run. A journal
+  `custom-client` entry caps the stamp even if a record claims
+  `customClientUsed: false` — journal evidence wins over the flag.
+
+Reading `fork.client` and calling it directly (stock or custom) also
+bypasses journal and stamp entirely: raw-client executes/reads are
+invisible to the taint log. Use `Actor.execute` for anything the
+report should claim.
+
+**PoC code runs in-process, unsandboxed — the stamp is not proof
+against a malicious PoC author.** The runner `import()`s fork tests
+into the CLI process and hands them the live `Fork` object. That is
+deliberate (PoCs build `Transaction`s, call arbitrary `fork.*`
+helpers, publish packages), and it means a PoC is arbitrary Node.js
+with your filesystem, network and credentials. Frozen taint/journal
+views stop casual history-rewriting (`fork.taint.length = 0` throws);
+they cannot stop in-process code that uses the raw client, calls the
+public journal APIs, or simply writes its own record. There is no
+worker/child-process isolation mode: a child process under the same
+user would give crash isolation only — same filesystem, same network,
+same credentials — while requiring an IPC proxy for the whole
+Fork/Actor/Transaction surface, so it would look like a sandbox
+without being one. Real isolation is an OS boundary, and it is
+yours to provide:
+
+- run untrusted PoCs in a disposable container/VM or as a separate
+  unprivileged user, with no keys, tokens or cloud credentials
+  reachable, and network egress denied except the loopback fork
+  engine (and the engine's own upstream seed fetch);
+- a reviewer must **rerun the PoC themselves** with the stock client
+  in a clean environment — a submitted report/record alone never
+  proves the run happened as recorded;
+- review PoCs you did not write before running them, exactly as you
+  would any exploit code.
+
 ## What SuiForge does not protect against
 
 - **Your own code.** A PoC script is arbitrary Node.js running with your
-  privileges. SuiForge cannot stop it from reading files, calling
-  mainnet RPCs directly, or signing with a key you hand it. Review PoCs
-  you did not write before running them, exactly as you would any
-  exploit code.
+  privileges, in-process and unsandboxed (see "Trust boundary" above).
+  SuiForge cannot stop it from reading files, calling mainnet RPCs
+  directly, or signing with a key you hand it. Review PoCs you did not
+  write before running them, exactly as you would any exploit code;
+  run untrusted ones in a disposable container/VM.
 - **A compromised or malicious engine binary you name yourself** via
   an explicit path or `$SUIFORGE_ENGINE`. Ambient locations
   (`.suiforge/bin`, `~/.suiforge/bin`, `PATH`) are digest-checked
@@ -222,6 +377,9 @@ Rules that follow:
    (`git status` clean); fork publish records stayed in
    `.suiforge/Pub.fork.toml`.
 7. The fidelity footer is intact in the filed report.
+8. Record integrity is **verified** (not unverified-legacy, never
+   FAILED), and the digest in the report matches the record you
+   produced — ideally quoted somewhere a later editor cannot rewrite.
 
 ## See also
 

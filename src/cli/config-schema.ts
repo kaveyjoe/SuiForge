@@ -23,10 +23,12 @@
  * mainnet proof).
  */
 import type { SuiForgeConfig } from './config.js';
+import { NETWORKS, type Network } from '../network.js';
 
-/** Networks the engine can fork. SuiForge's proof surface is `mainnet`. */
-export const NETWORKS = ['mainnet', 'testnet', 'devnet'] as const;
-export type ForkNetwork = (typeof NETWORKS)[number];
+/** Networks the engine can fork. SuiForge's proof surface is `mainnet`.
+ *  Single source of truth: src/network.ts (re-exported here). */
+export { NETWORKS };
+export type ForkNetwork = Network;
 
 export interface ValidationResult {
   /** True iff `errors` is empty. Warnings never flip `ok`. */
