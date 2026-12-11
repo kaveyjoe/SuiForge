@@ -4,7 +4,15 @@ All notable changes to SuiForge are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.0] - 2026-12-11
+
+First release. SuiForge by SuiZero — The Sui Mainnet Testing Framework.
+Fork. Execute. Simulate. Verify. Wraps Mysten's `sui-fork` engine (pinned
+`mysten/sui-tools:mainnet-v1.85.3`, both arches digest-pinned; SDK
+`@mysten/sui 1.45.2`). Verified at release: strict `tsc` clean,
+526 tests (520 pass, 6 e2e-guarded skips), 68 real-fork e2e tests at
+pinned checkpoint 354795672, clean-directory `npm pack` install +
+quickstart executed end to end.
 
 ### Changed
 - **Renamed ForkSUI → SuiForge** — The Sui Mainnet Testing Framework
@@ -51,16 +59,6 @@ All notable changes to SuiForge are documented here. The format follows
   RED stamp always watermarks. Tarball no longer ships `tests/`,
   `scripts/`, or internal audit docs.
 
-## [0.1.0] - 2026-12-11
-
-First release. SuiForge by SuiZero: a mainnet-fork test system for Sui,
-wrapping Mysten's `sui-fork` engine (pinned
-`mysten/sui-tools:mainnet-v1.85.3`, `sui-fork 1.85.3`; SDK
-`@mysten/sui 1.45.2`) behind a security-researcher CLI, SDK, test runner,
-and report exporter. Verified at release: strict `tsc` clean, unit
-suite passing (e2e-guarded skips; count in CI), 39/39 real-fork e2e tests at pinned
-checkpoint 354795672, and a clean-directory `npm pack` install +
-quickstart run.
 
 > Exact state, exact execution — not exact network, time, randomness, or economics.
 
