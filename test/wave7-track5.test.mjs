@@ -300,7 +300,7 @@ test('L5: revert whose engine restart fails is still taint-logged', async () => 
 
 const e2e = process.env.SUIFORGE_E2E === '1';
 test(
-  'DEAL PROOF e2e: deal() moves real whale coins (pin 354846261)',
+  'DEAL PROOF e2e: deal() moves real whale coins (latest pin)',
   { skip: e2e ? false : 'set SUIFORGE_E2E=1 (and SUIFORGE_ENGINE) to run', timeout: 300_000 },
   async () => {
     assert.ok(
@@ -308,8 +308,11 @@ test(
       'SUIFORGE_E2E=1 requires SUIFORGE_ENGINE pointing at a sui-fork binary',
     );
     const root = await mkdtemp(join(tmpdir(), 'suiforge-deal-proof-'));
+    // Latest pin, not a fixed checkpoint: address seeding needs the
+    // checkpoint inside the upstream consistent range; a fixed pin
+    // ages out within hours and the whale then seeds silently empty
+    // (measured 2026-12-12: GraphQL "outside consistent range").
     const fork = await createFork({
-      checkpoint: 354846261,
       port: Number(process.env.SUIFORGE_E2E_PORT ?? 19155),
       dataDir: join(root, 'data'),
       seedAddresses: [WHALE],
@@ -318,7 +321,7 @@ test(
     });
     try {
       const status = await fork.status();
-      assert.equal(status.forkedAtCheckpoint, 354846261);
+      assert.ok(status.forkedAtCheckpoint > 0, 'forked at a real checkpoint');
 
       const recipient = '0x' + randomBytes(32).toString('hex');
       const amount = 100_000_000n; // 0.1 SUI
