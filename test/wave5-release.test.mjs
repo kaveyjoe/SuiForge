@@ -310,8 +310,8 @@ test('gap12: acceptance excluded from default discovery, explicit opt-in works',
   const dir = await mkdtemp(join(tmpdir(), 'suiforge-wave5-'));
   await mkdir(join(dir, 'tests', 'acceptance'), { recursive: true });
   await writeFile(join(dir, 'tests', 'smoke.fork.js'), 'export default async () => {};\n');
-  await writeFile(join(dir, 'tests', 'acceptance', 'haedal-s2.fork.js'), 'export default async () => {};\n');
-  await writeFile(join(dir, 'tests', 'acceptance', 'navi-l1.fork.js'), 'export default async () => {};\n');
+  await writeFile(join(dir, 'tests', 'acceptance', 'example-a.fork.js'), 'export default async () => {};\n');
+  await writeFile(join(dir, 'tests', 'acceptance', 'example-b.fork.js'), 'export default async () => {};\n');
 
   const def = await discoverForkTests(join(dir, 'tests'));
   assert.deepEqual(def.map((f) => f.split('/').at(-1)), ['smoke.fork.js']);
@@ -322,18 +322,18 @@ test('gap12: acceptance excluded from default discovery, explicit opt-in works',
   assert.equal(explicit.length, 2);
   const optedIn = await discoverForkTests(join(dir, 'tests'), { includeAcceptance: true });
   assert.equal(optedIn.length, 3);
-  const single = await discoverForkTests(join(dir, 'tests', 'acceptance', 'haedal-s2.fork.js'));
+  const single = await discoverForkTests(join(dir, 'tests', 'acceptance', 'example-a.fork.js'));
   assert.equal(single.length, 1);
 });
 
-test('gap12: Haedal scaffold throws SKIP without env, never plain-returns', async () => {
+test('gap12: acceptance scaffold throws SKIP without env, never plain-returns', async () => {
   const saved = process.env.SUIFORGE_E2E;
   delete process.env.SUIFORGE_E2E;
   try {
-    const mod = await import('../tests/acceptance/haedal-s2.fork.js');
+    const mod = await import('../tests/acceptance/example.fork.js');
     await assert.rejects(
       mod.default({}, { assert() {} }),
-      /SKIP haedal-s2: SUIFORGE_E2E != 1 — acceptance not run\. This is a skip, NOT a pass/,
+      /SKIP example: SUIFORGE_E2E != 1 — acceptance not run\. This is a skip, NOT a pass/,
     );
   } finally {
     if (saved !== undefined) process.env.SUIFORGE_E2E = saved;

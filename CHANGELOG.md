@@ -53,8 +53,8 @@ quickstart executed end to end.
 - Stamp fail-closed, loopback redirect, expectAbort false positives,
   tx-bytes sender/gas-owner taint, report stamp recomputation,
   address-seeding retention fence (explicit seedObjects in e2e).
-- Haedal acceptance scaffold no longer fake-passes without env (throws
-  SKIP like Navi); `acceptance/` is excluded from default test
+- Acceptance scaffolds no longer fake-pass without env (throw
+  SKIP); `acceptance/` is excluded from default test
   discovery. Report watermark now uses the stamp's marker set, so a
   RED stamp always watermarks. Tarball no longer ships `tests/`,
   `scripts/`, or internal audit docs.
