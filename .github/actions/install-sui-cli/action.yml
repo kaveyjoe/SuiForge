@@ -1,0 +1,87 @@
+name: Install pinned Sui CLI (compiler only)
+description: >-
+  Download the pinned MystenLabs sui release asset, verify the tarball
+  and the extracted ./sui binary by sha256, and export SUIFORGE_SUI.
+  SuiForge invokes this binary only as `sui move build` (plus
+  `sui --version`); never `sui client publish`/`upgrade`.
+
+inputs:
+  version:
+    description: Pinned sui version, e.g. 1.85.3 (release tag mainnet-v<version>)
+    required: true
+  asset:
+    description: Release asset name, e.g. sui-mainnet-v1.85.3-ubuntu-x86_64.tgz
+    required: true
+  sha256:
+    description: Expected sha256 of the release asset tarball
+    required: true
+  binary-sha256:
+    description: Expected sha256 of the extracted ./sui binary
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # Cache only the extracted binary (~227 MB), not the ~1.1 GB
+    # tarball. The key carries the tarball digest, and the binary
+    # digest + version are re-verified on every run below, cache hit
+    # or not, so a poisoned/corrupt cache fails the job instead of
+    # silently compiling with the wrong binary.
+    - name: Cache pinned sui binary
+      id: cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/suiforge-sui-cli
+        key: sui-cli-${{ inputs.version }}-ubuntu-x86_64-${{ inputs.sha256 }}
+
+    - name: Download pinned sui CLI (digest-verified)
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        SUI_CLI_VERSION: ${{ inputs.version }}
+        SUI_CLI_ASSET: ${{ inputs.asset }}
+        SUI_CLI_SHA256: ${{ inputs.sha256 }}
+      run: |
+        set -euo pipefail
+        if [ "$(uname -m)" != "x86_64" ]; then
+          echo "pinned sui asset is ubuntu-x86_64, runner is $(uname -m)" >&2
+          exit 1
+        fi
+        mkdir -p "$HOME/.cache/suiforge-sui-cli" "$RUNNER_TEMP/sui-cli-download"
+        curl -fsSL --retry 3 \
+          -o "$RUNNER_TEMP/sui-cli-download/$SUI_CLI_ASSET" \
+          "https://github.com/MystenLabs/sui/releases/download/mainnet-v$SUI_CLI_VERSION/$SUI_CLI_ASSET"
+        echo "$SUI_CLI_SHA256  $RUNNER_TEMP/sui-cli-download/$SUI_CLI_ASSET" | sha256sum -c -
+        # Extract only ./sui (the tarball also ships sui-node etc.).
+        # --no-same-owner: the tarball's uid/gid are not the runner's,
+        # and tar otherwise exits non-zero trying to chown.
+        # --occurrence=1: stop after the first (only) ./sui member.
+        tar --no-same-owner -xzf "$RUNNER_TEMP/sui-cli-download/$SUI_CLI_ASSET" \
+          -C "$HOME/.cache/suiforge-sui-cli" --occurrence=1 ./sui
+        chmod +x "$HOME/.cache/suiforge-sui-cli/sui"
+        rm -rf "$RUNNER_TEMP/sui-cli-download"
+
+    - name: Verify sui binary and export SUIFORGE_SUI
+      shell: bash
+      env:
+        SUI_CLI_VERSION: ${{ inputs.version }}
+        SUI_CLI_BINARY_SHA256: ${{ inputs.binary-sha256 }}
+      run: |
+        set -euo pipefail
+        sui="$HOME/.cache/suiforge-sui-cli/sui"
+        test -x "$sui"
+        echo "$SUI_CLI_BINARY_SHA256  $sui" | sha256sum -c -
+        version="$("$sui" --version)"
+        echo "$version"
+        case "$version" in
+          "sui $SUI_CLI_VERSION"|"sui $SUI_CLI_VERSION-"*) ;;
+          *)
+            echo "sui version '$version' does not match pinned $SUI_CLI_VERSION" >&2
+            exit 1
+            ;;
+        esac
+        # Exported for all later steps in the job: the Move compiler
+        # tests then run for real instead of skipping, and a broken
+        # binary fails them (findSuiBinary never falls through from a
+        # set-but-broken SUIFORGE_SUI).
+        echo "SUIFORGE_SUI=$sui" >> "$GITHUB_ENV"
