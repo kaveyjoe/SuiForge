@@ -58,6 +58,7 @@ with its object — every document below is written against that line.
 
 | Document | Covers |
 |---|---|
+| [limitations.md](limitations.md) | The 12 hard limits (consensus, epoch, randomness, seeding, dynamic fields, oracles, platform) and what each means for a PoC |
 | [troubleshooting.md](troubleshooting.md) | Measured failure modes (empty reads, stale oracle 1502, epoch, engine format) plus FAQ: npm status, macOS, epoch advance, randomness, stamp meaning |
 
 ## The stamp, in one paragraph
