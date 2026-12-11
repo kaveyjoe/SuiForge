@@ -88,8 +88,8 @@ Proving a mainnet vulnerability? That is what SuiForge is for.
 
 ## Install
 
-> **Status:** SuiForge 0.1.0 is **not yet published to npm**. Until it
-> is, install from source. (`npm install suiforge` does not work yet.)
+> **Status:** SuiForge 0.1.0 is published on npm as
+> [`suiforge`](https://www.npmjs.com/package/suiforge).
 
 **Requirements:** Node.js ≥ 20 · network on first run (engine pull,
 lazy state fetch) · no Docker · Linux x86-64/arm64 for the pulled

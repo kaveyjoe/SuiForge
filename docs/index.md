@@ -20,9 +20,8 @@ and in the footer of every exported report. SuiForge is an
 execution-and-state fork, not a network fork. "Exact" only ever appears
 with its object — every document below is written against that line.
 
-> **Status:** SuiForge 0.1.0 is **not yet published to npm**. Until it
-> is, install from source (`git clone`, `npm install`, `npm run build`);
-> `npm install suiforge` does not work yet. The pulled engine binary is
+> **Status:** SuiForge 0.1.0 is published on npm as `suiforge`
+> (`npm install -D suiforge`). The pulled engine binary is
 > Linux (x86-64 or arm64, both digest-pinned) — on macOS, run the fork
 > in a Linux VM/CI or set `SUIFORGE_ENGINE` to a native `sui-fork`
 > build.

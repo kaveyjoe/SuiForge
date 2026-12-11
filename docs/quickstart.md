@@ -52,11 +52,9 @@ documentation map, see [index.md](index.md).
 
 ## 2. Zero to a running fork
 
-SuiForge 0.1.0 is **not yet published to npm** — `npm install suiforge`
-does not work yet. Install from source; the commands below use
-`node bin/suiforge` from the repo root. Once the package is published,
-the same flow in your own project is `npm install -D suiforge` and
-`npx suiforge …`.
+In your own project: `npm install -D suiforge`, then `npx suiforge …`.
+From a source checkout, the commands below use `node bin/suiforge`
+from the repo root — same flow either way.
 
 ```bash
 git clone https://github.com/kaveyjoe/SuiForge.git
