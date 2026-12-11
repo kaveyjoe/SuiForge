@@ -1,4 +1,4 @@
-<!-- Thanks for contributing to ForkSUI. See CONTRIBUTING.md. -->
+<!-- Thanks for contributing to SuiForge. See CONTRIBUTING.md. -->
 
 ## What this changes
 
@@ -23,7 +23,7 @@ $ npm test
 E2E (required if engine/SDK/Move/runner paths changed; pinned checkpoint):
 
 ```
-$ FORKSUI_E2E=1 FORKSUI_ENGINE=$PWD/.forksui/bin/sui-fork \
+$ SUIFORGE_E2E=1 SUIFORGE_ENGINE=$PWD/.suiforge/bin/sui-fork \
     node --test test/e2e-product.test.mjs test/move.test.mjs \
                 test/sdk.test.mjs test/engine.test.mjs
 # tests … pass … fail …

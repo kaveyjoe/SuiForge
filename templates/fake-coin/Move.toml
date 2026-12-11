@@ -1,13 +1,13 @@
 [package]
 name = "fake_coin"
 edition = "2024"
-# ForkSUI attacker template: fake-coin minter (own TreasuryCap, unlimited
+# SuiForge attacker template: fake-coin minter (own TreasuryCap, unlimited
 # mint of a brand-new coin type).
 # Publish this on a mainnet FORK only, via publishPackage() (src/move) —
 # never `sui client publish` / `sui client upgrade`: the fork keeps
 # mainnet chain identity, so the Sui CLI believes the fork IS mainnet and
 # can overwrite your real Published.toml [mainnet] entry. Fork publishes
-# are recorded in .forksui/Pub.fork.toml only. See README.md.
+# are recorded in .suiforge/Pub.fork.toml only. See README.md.
 #
 # No [dependencies] entry for the Sui framework: with edition 2024 the
 # framework (MoveStdlib 0x1 / Sui 0x2) is an implicit, compiler-bundled

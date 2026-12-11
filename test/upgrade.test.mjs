@@ -126,9 +126,9 @@ test('buildUpgradeTx rejects bad policy / missing digest / missing cap', () => {
 });
 
 test('upgradePackage with injected buildPackage: handle moves in place, journal + record', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'forksui-upgrade-test-'));
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-upgrade-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const recordPath = join(dir, '.forksui', 'Pub.fork.toml');
+  const recordPath = join(dir, '.suiforge', 'Pub.fork.toml');
   const journalEntries = [];
   const fork = {
     rpcUrl: 'http://127.0.0.1:19000',
@@ -576,7 +576,7 @@ test('hardening: parseUpgradeEffects published-packageId, ambiguity, weak signal
 });
 
 test('hardening: record-write failure after success is a warning, not a throw', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'forksui-upgrade-rec-'));
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-upgrade-rec-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   // recordPath whose parent is a file: mkdir/append must fail.
   const blocker = join(dir, 'blocker');
@@ -592,4 +592,34 @@ test('hardening: record-write failure after success is a warning, not a throw', 
   assert.equal(h.latestId, V2, 'handle moved despite record failure');
   assert.equal(res.recordPath, undefined);
   assert.match(warnings.join(' '), /writing the record/);
+});
+
+// ---------------------------------------------------------- Wave 3 (GAP 10)
+
+test('GAP 10: upgrade record/journal carry compiler version; expected version forwarded', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-upgrade-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const recordPath = join(dir, '.suiforge', 'Pub.fork.toml');
+  const journalEntries = [];
+  const fork = {
+    rpcUrl: 'http://127.0.0.1:19000',
+    logJournal: (kind, detail, digest) => journalEntries.push({ kind, detail, digest }),
+    status: async () => ({ forkedAtCheckpoint: 354795672 }),
+  };
+  const handle = handleFromPublish({ packageId: ORIG, upgradeCapId: CAP });
+  let buildOpts;
+  const res = await upgradePackage(fork, fakeActor(V2), '/tmp/counter', handle, {
+    buildPackage: async (d, o) => {
+      buildOpts = o;
+      return { ...BUILT, suiVersion: '1.85.3-abc123', usedBuildEnv: true };
+    },
+    expectedSuiVersion: '1.85.3',
+    recordPath,
+  });
+  assert.equal(res.packageId, V2);
+  assert.equal(buildOpts.expectedSuiVersion, '1.85.3');
+  const record = readFileSync(recordPath, 'utf8');
+  assert.ok(record.includes('compiler_version = "1.85.3-abc123"'), record);
+  assert.ok(record.includes('compiler_build_env = "mainnet"'), record);
+  assert.ok(journalEntries.some((e) => /compiler sui 1\.85\.3-abc123/.test(e.detail)));
 });

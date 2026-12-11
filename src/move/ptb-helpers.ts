@@ -1,5 +1,5 @@
 /**
- * ForkSUI PTB Move-call helpers (CONTRACTS §F, engineer #17).
+ * SuiForge PTB Move-call helpers .
  *
  * A small, typed layer over `@mysten/sui`'s Transaction builder so fork
  * tests can write a Move call declaratively, with arguments whose Move
@@ -109,7 +109,7 @@ const MOVE_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export function normalizeAddress(value: string, what = 'address'): string {
   if (typeof value !== 'string' || !HEX_ADDRESS_RE.test(value.trim())) {
     throw new InvalidPtbArgumentError(
-      `ForkSUI ptb-helpers: invalid ${what} ${JSON.stringify(value)} — ` +
+      `SuiForge ptb-helpers: invalid ${what} ${JSON.stringify(value)} — ` +
         'expected 0x followed by 1–64 hex characters.',
     );
   }
@@ -127,7 +127,7 @@ export function isValidAddress(value: unknown): value is string {
 function assertNonZero(normalized: string, what: string): string {
   if (/^0x0+$/.test(normalized)) {
     throw new InvalidPtbArgumentError(
-      `ForkSUI ptb-helpers: ${what} must not be the zero address (0x0).`,
+      `SuiForge ptb-helpers: ${what} must not be the zero address (0x0).`,
     );
   }
   return normalized;
@@ -136,7 +136,7 @@ function assertNonZero(normalized: string, what: string): string {
 function validateIdentifier(value: unknown, what: 'module' | 'function'): string {
   if (typeof value !== 'string' || !MOVE_IDENTIFIER_RE.test(value)) {
     throw new InvalidMoveTargetError(
-      `ForkSUI ptb-helpers: invalid Move ${what} name ` +
+      `SuiForge ptb-helpers: invalid Move ${what} name ` +
         `${JSON.stringify(value)} — expected an identifier ` +
         '([A-Za-z_][A-Za-z0-9_]*), e.g. "counter" / "increment_by".',
     );
@@ -157,7 +157,7 @@ export function validatePackageId(packageId: string): string {
   }
   if (/^0x0+$/.test(normalized)) {
     throw new InvalidMoveTargetError(
-      'ForkSUI ptb-helpers: packageId must not be the zero address (0x0).',
+      'SuiForge ptb-helpers: packageId must not be the zero address (0x0).',
     );
   }
   return normalized;
@@ -187,7 +187,7 @@ export function formatMoveTarget(spec: {
 }): MoveTarget {
   if (!spec || typeof spec !== 'object') {
     throw new InvalidMoveTargetError(
-      'ForkSUI ptb-helpers: target spec must be { packageId, module, function }.',
+      'SuiForge ptb-helpers: target spec must be { packageId, module, function }.',
     );
   }
   const packageId = validatePackageId(spec.packageId);
@@ -210,13 +210,13 @@ export function formatMoveTarget(spec: {
 export function parseMoveTarget(target: string): MoveTarget {
   if (typeof target !== 'string') {
     throw new InvalidMoveTargetError(
-      `ForkSUI ptb-helpers: target must be a string "pkg::module::function", got ${typeof target}.`,
+      `SuiForge ptb-helpers: target must be a string "pkg::module::function", got ${typeof target}.`,
     );
   }
   const parts = target.trim().split('::');
   if (parts.length !== 3) {
     throw new InvalidMoveTargetError(
-      `ForkSUI ptb-helpers: invalid Move target ${JSON.stringify(target)} — ` +
+      `SuiForge ptb-helpers: invalid Move target ${JSON.stringify(target)} — ` +
         'expected exactly "pkg::module::function" ' +
         '(e.g. "0x2::coin::value"); pass type arguments separately.',
     );
@@ -259,7 +259,7 @@ const PRIMITIVE_TYPES = new Set([
 export function validateTypeArgument(typeArg: string): string {
   if (typeof typeArg !== 'string' || typeArg.trim().length === 0) {
     throw new InvalidMoveTargetError(
-      `ForkSUI ptb-helpers: invalid type argument ${JSON.stringify(typeArg)}.`,
+      `SuiForge ptb-helpers: invalid type argument ${JSON.stringify(typeArg)}.`,
     );
   }
   const compact = typeArg.replace(/\s+/g, '');
@@ -277,7 +277,7 @@ export function validateTypeArgument(typeArg: string): string {
     !/^[A-Za-z0-9_:<>,]+$/.test(compact)
   ) {
     throw new InvalidMoveTargetError(
-      `ForkSUI ptb-helpers: malformed type argument ${JSON.stringify(typeArg)}.`,
+      `SuiForge ptb-helpers: malformed type argument ${JSON.stringify(typeArg)}.`,
     );
   }
   // Head (before any '<') must be a primitive, vector, or pkg::mod::Name.
@@ -291,7 +291,7 @@ export function validateTypeArgument(typeArg: string): string {
       MOVE_IDENTIFIER_RE.test(parts[2]);
     if (!ok) {
       throw new InvalidMoveTargetError(
-        `ForkSUI ptb-helpers: malformed type argument ${JSON.stringify(typeArg)} — ` +
+        `SuiForge ptb-helpers: malformed type argument ${JSON.stringify(typeArg)} — ` +
           'expected a primitive, vector<…>, or "pkg::module::Name<…>".',
       );
     }
@@ -353,7 +353,7 @@ function toInteger(
   } else if (typeof value === 'number') {
     if (!Number.isSafeInteger(value)) {
       throw new InvalidPtbArgumentError(
-        `ForkSUI ptb-helpers: ${kind} number value ${value} is not a safe ` +
+        `SuiForge ptb-helpers: ${kind} number value ${value} is not a safe ` +
           'integer — pass a bigint or decimal string for large values.',
       );
     }
@@ -362,14 +362,14 @@ function toInteger(
     parsed = BigInt(value.trim());
   } else {
     throw new InvalidPtbArgumentError(
-      `ForkSUI ptb-helpers: ${kind} value must be a bigint, safe-integer ` +
+      `SuiForge ptb-helpers: ${kind} value must be a bigint, safe-integer ` +
         `number, or decimal/0x string; got ${JSON.stringify(value)}.`,
     );
   }
   const max = (1n << BigInt(INTEGER_BITS[kind])) - 1n;
   if (parsed < 0n || parsed > max) {
     throw new InvalidPtbArgumentError(
-      `ForkSUI ptb-helpers: ${kind} value ${parsed} out of range 0..${max}.`,
+      `SuiForge ptb-helpers: ${kind} value ${parsed} out of range 0..${max}.`,
     );
   }
   return parsed;
@@ -394,7 +394,7 @@ export const u64 = integerArg('u64');
 export function bool(value: boolean): PtbArg {
   if (typeof value !== 'boolean') {
     throw new InvalidPtbArgumentError(
-      `ForkSUI ptb-helpers: bool value must be true/false, got ${JSON.stringify(value)}.`,
+      `SuiForge ptb-helpers: bool value must be true/false, got ${JSON.stringify(value)}.`,
     );
   }
   return { kind: 'bool', value };
@@ -404,7 +404,7 @@ export function bool(value: boolean): PtbArg {
 export function stringArg(value: string): PtbArg {
   if (typeof value !== 'string') {
     throw new InvalidPtbArgumentError(
-      `ForkSUI ptb-helpers: string value must be a string, got ${typeof value}.`,
+      `SuiForge ptb-helpers: string value must be a string, got ${typeof value}.`,
     );
   }
   return { kind: 'string', value };
@@ -446,19 +446,19 @@ function validateRefOptions(objectIdValue: string, ref: ObjectRefOptions): void 
   const hasDigest = ref.digest !== undefined;
   if (hasVersion !== hasDigest) {
     throw new InvalidPtbArgumentError(
-      `ForkSUI ptb-helpers: object ${objectIdValue} ref needs both ` +
+      `SuiForge ptb-helpers: object ${objectIdValue} ref needs both ` +
         'version and digest, or neither.',
     );
   }
   if (hasVersion && ref.initialSharedVersion !== undefined) {
     throw new InvalidPtbArgumentError(
-      `ForkSUI ptb-helpers: object ${objectIdValue} cannot be both an ` +
+      `SuiForge ptb-helpers: object ${objectIdValue} cannot be both an ` +
         'owned ref (version/digest) and a shared ref (initialSharedVersion).',
     );
   }
   if (hasDigest && (typeof ref.digest !== 'string' || ref.digest.length === 0)) {
     throw new InvalidPtbArgumentError(
-      `ForkSUI ptb-helpers: object ${objectIdValue} digest must be a non-empty string.`,
+      `SuiForge ptb-helpers: object ${objectIdValue} digest must be a non-empty string.`,
     );
   }
 }
@@ -472,7 +472,7 @@ function sharedArg(
     typeof opts === 'boolean' ? { mutable: opts } : { ...(opts ?? {}) };
   if (ref.version !== undefined || ref.digest !== undefined) {
     throw new InvalidPtbArgumentError(
-      `ForkSUI ptb-helpers: ${idValue} is a shared object — use ` +
+      `SuiForge ptb-helpers: ${idValue} is a shared object — use ` +
         '{ initialSharedVersion, mutable }, not version/digest.',
     );
   }
@@ -505,7 +505,7 @@ export function random(opts?: boolean | ObjectRefOptions): PtbArg {
 export function vector(type: string, values: unknown[]): PtbArg {
   if (typeof type !== 'string' || type.length === 0 || !Array.isArray(values)) {
     throw new InvalidPtbArgumentError(
-      'ForkSUI ptb-helpers: vector(type, values) needs a type name and an array.',
+      'SuiForge ptb-helpers: vector(type, values) needs a type name and an array.',
     );
   }
   return { kind: 'vector', type, values: [...values] };
@@ -515,7 +515,7 @@ export function vector(type: string, values: unknown[]): PtbArg {
 export function option(type: string, value: unknown): PtbArg {
   if (typeof type !== 'string' || type.length === 0) {
     throw new InvalidPtbArgumentError(
-      'ForkSUI ptb-helpers: option(type, value) needs a type name.',
+      'SuiForge ptb-helpers: option(type, value) needs a type name.',
     );
   }
   return { kind: 'option', type, value };
@@ -574,7 +574,7 @@ export function encodeArg(
   if (!isDescriptor(arg)) {
     if (isRawTransactionArgument(arg)) return arg as TransactionArgument;
     throw new InvalidPtbArgumentError(
-      'ForkSUI ptb-helpers: unsupported argument ' +
+      'SuiForge ptb-helpers: unsupported argument ' +
         `${JSON.stringify(arg) ?? String(arg)} — wrap values with a helper ` +
         '(u64(…), address(…), bool(…), string(…), objectId(…), clock(), …) ' +
         'or pass a raw Transaction argument (tx.object/tx.pure/…). ' +
@@ -635,7 +635,7 @@ export function encodeArgs(
 ): TransactionArgument[] {
   if (!Array.isArray(args)) {
     throw new InvalidPtbArgumentError(
-      'ForkSUI ptb-helpers: args must be an array (or a callback returning one).',
+      'SuiForge ptb-helpers: args must be an array (or a callback returning one).',
     );
   }
   return args.map((arg) => encodeArg(tx, arg));
@@ -709,7 +709,7 @@ export function addMoveCall(
 export function moveCallTx(spec: MoveCallTxSpec): Transaction {
   if (!spec || typeof spec !== 'object') {
     throw new InvalidMoveTargetError(
-      'ForkSUI ptb-helpers: moveCallTx needs { packageId, module, function, typeArguments?, args? }.',
+      'SuiForge ptb-helpers: moveCallTx needs { packageId, module, function, typeArguments?, args? }.',
     );
   }
   // Validate the target before touching/creating the Transaction.

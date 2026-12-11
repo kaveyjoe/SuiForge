@@ -1,5 +1,5 @@
 /**
- * ForkSUI seed guardrails: pure, offline checks that run before the engine
+ * SuiForge seed guardrails: pure, offline checks that run before the engine
  * is spawned with `--address` / `--object` seed arguments.
  *
  * Why this exists (Gate0 evidence): seeding is the fork's scope boundary.
@@ -66,7 +66,7 @@ export function normalizeSeedId(value: unknown): string | null {
 export interface SeedManifestInput {
   addresses?: readonly unknown[] | null;
   objects?: readonly unknown[] | null;
-  /** Aliases matching ForkConfig / forksui.toml naming. */
+  /** Aliases matching ForkConfig / suiforge.toml naming. */
   seedAddresses?: readonly unknown[] | null;
   seedObjects?: readonly unknown[] | null;
 }
@@ -551,7 +551,7 @@ export function assertSeedManifest(
   const result = validateSeedManifest(input, opts);
   if (result.ok) return result;
   const lines = [
-    `ForkSUI: INVALID SEED MANIFEST — refusing to boot the fork ` +
+    `SuiForge: INVALID SEED MANIFEST — refusing to boot the fork ` +
       `(${result.counts.addresses} addresses + ${result.counts.objects} objects).`,
     ...result.errors.map((e) => `Error: ${e}`),
     ...result.warnings.map((w) => `Warning: ${w}`),
@@ -608,7 +608,7 @@ export function isSeeded(
 /**
  * Loud single-id gate for seed-bounded reads: return the canonical id
  * when seeded, otherwise throw SeedGuardError naming the id, the kind,
- * the cross-kind near-miss when present, and the forksui.toml line.
+ * the cross-kind near-miss when present, and the suiforge.toml line.
  * This is what stops an unseeded read returning a silent empty/zero.
  */
 export function assertSeededId(
@@ -628,7 +628,7 @@ export function assertSeededId(
   const crossKind = manifestIds(input, otherKind).has(canonical);
   const tomlKey = kind === 'address' ? 'seed_addresses' : 'seed_objects';
   const lines = [
-    `ForkSUI: NOT SEEDED — ${kind} ${canonical} is not in the boot seed ` +
+    `SuiForge: NOT SEEDED — ${kind} ${canonical} is not in the boot seed ` +
       `manifest${context ? ` (${context})` : ''}. Enumeration/balances on ` +
       'the fork are seed-bounded: an unseeded read returns silently ' +
       'empty, which is "not seeded", not "holds nothing". Refusing.',
@@ -642,7 +642,7 @@ export function assertSeededId(
     );
   }
   lines.push(
-    `Fix: add "${canonical}" to ${tomlKey} in forksui.toml (merge into ` +
+    `Fix: add "${canonical}" to ${tomlKey} in suiforge.toml (merge into ` +
       'the existing array), then restart the fork on a fresh data dir.',
   );
   throw new SeedGuardError(lines.join('\n'), {
@@ -711,7 +711,7 @@ export function assertWhaleCoin<T extends WhaleCoinLike>(
           'single coin counts, so a dust-fragmented whale cannot fund ' +
           'this. Pick a whale holding one large coin, or lower the amount.';
   throw new SeedGuardError(
-    `ForkSUI: NO USABLE WHALE COIN${where} (need a single coin >= ${min}): ${detail}`,
+    `SuiForge: NO USABLE WHALE COIN${where} (need a single coin >= ${min}): ${detail}`,
     { errors: [`no usable whale coin${where}`] },
   );
 }

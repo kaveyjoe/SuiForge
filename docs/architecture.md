@@ -1,9 +1,9 @@
 # Architecture
 
-ForkSUI wraps Mysten's `sui-fork` engine; it does not reimplement it.
+SuiForge wraps Mysten's `sui-fork` engine; it does not reimplement it.
 The engine does the hard part — checkpoint-pinned state via lazy fetch,
 real Move execution (Simulacrum), empty-signature impersonation,
-per-transaction checkpoint sealing, persistent local writes. ForkSUI
+per-transaction checkpoint sealing, persistent local writes. SuiForge
 owns the layer security researchers actually touch: CLI, SDK cheatcodes,
 test runner, taint journal, stamp, balance proxy, oracle helper, Move
 publish, and report export. The adapter seam around the engine is
@@ -19,12 +19,12 @@ architecture serves and [security.md](security.md) for the rails.
 ```mermaid
 flowchart TB
     subgraph user["User surface"]
-        CLI["CLI<br/>src/cli/ · bin/forksui"]
+        CLI["CLI<br/>src/cli/ · bin/suiforge"]
         TESTS["Fork tests<br/>*.fork.js / *.fork.mjs"]
         SDKU["SDK consumer code"]
     end
 
-    subgraph forksui["ForkSUI (Node ≥ 20, TypeScript)"]
+    subgraph suiforge["SuiForge (Node ≥ 20, TypeScript)"]
         RUNNER["Test runner<br/>src/runner/"]
         SDK["SDK: Fork / Actor, cheatcodes,<br/>taint journal, impact assertions<br/>src/sdk/"]
         MOVE["Move publish / upgrade<br/>src/move/ (compiler-only sui CLI)"]
@@ -37,7 +37,7 @@ flowchart TB
 
     subgraph local["Local machine"]
         FORK["sui-fork engine (pinned 1.85.3)<br/>Simulacrum Move VM · fork state<br/>127.0.0.1 only"]
-        STATE[".forksui/<br/>data/ · state.json · runs/ · bin/<br/>Pub.fork.toml · engine.log"]
+        STATE[".suiforge/<br/>data/ · state.json · runs/ · bin/<br/>Pub.fork.toml · engine.log"]
         COMPILER["sui CLI<br/>(compiler only: sui move build)"]
     end
 
@@ -69,8 +69,8 @@ flowchart TB
 ```
 
 Solid arrows are the default data path. Dashed components (proxy,
-oracle helper) are importable library surfaces (`forksui/proxy`,
-`forksui/oracle`) that user code wires in explicitly; they are not
+oracle helper) are importable library surfaces (`suiforge/proxy`,
+`suiforge/oracle`) that user code wires in explicitly; they are not
 transparent intermediaries in the CLI path.
 
 ## Components
@@ -90,7 +90,7 @@ Process manager and safety boundary for the pinned `sui-fork` binary
   `--network/--data-dir/--rpc-addr/--checkpoint` plus the seed manifest
   (`--address`/`--object` per entry; the manifest is immutable for the
   life of that data dir), waits for `status`, and writes
-  `.forksui/state.json`. Idempotent when the same fork is already
+  `.suiforge/state.json`. Idempotent when the same fork is already
   running; refuses to silently adopt a fork pinned at a different
   checkpoint. `stop` signals via `state.json` with a pid-identity check
   so a stale state file cannot kill an unrelated process that reused
@@ -98,11 +98,11 @@ Process manager and safety boundary for the pinned `sui-fork` binary
   own CLI surface on the loopback rpc-addr.
 - **Pull.** `engine pull` fetches an anonymous registry token, the image
   manifest, and the single layer containing `usr/local/bin/sui-fork`,
-  verifies sha256 against the pin (amd64: manifest + layer; arm64:
-  `-arm64` tag, digests not yet pinned), and extracts just the binary —
+  verifies manifest, layer, and extracted-binary sha256 against the
+  per-arch pin (amd64 and arm64), and extracts just the binary —
   no Docker required. A moved upstream tag is refused, not installed.
-- **Discovery.** Explicit path → `$FORKSUI_ENGINE` →
-  `.forksui/bin/sui-fork` → `~/.forksui/bin/sui-fork` → `PATH`. A
+- **Discovery.** Explicit path → `$SUIFORGE_ENGINE` →
+  `.suiforge/bin/sui-fork` → `~/.suiforge/bin/sui-fork` → `PATH`. A
   named-but-broken binary is reported broken, never silently replaced.
 - **Health/doctor** (`health.ts`). Sniffs binary format/arch (ELF
   machine vs. host — this is what flags the Linux-ELF-on-macOS case),
@@ -120,7 +120,7 @@ Process manager and safety boundary for the pinned `sui-fork` binary
 The cheatcode surface. `createFork()` either attaches to a running fork
 (`rpcUrl` given; loopback asserted **first**, before any client exists)
 or owns the engine (constructs `Engine`, starts it unless
-`start: false`; data dir defaults to `.forksui/data`).
+`start: false`; data dir defaults to `.suiforge/data`).
 
 - **Actors.** `fork.as(addr)` impersonates an existing address;
   `fork.ephemeral()` creates a fresh random address funded via `deal`
@@ -151,18 +151,18 @@ or owns the engine (constructs `Engine`, starts it unless
   must show. This journal is the single input to the stamp and the
   report's setup/exploit split.
 
-### CLI — `src/cli/`, `bin/forksui`
+### CLI — `src/cli/`, `bin/suiforge`
 
 Commands: `init`, `start`, `stop`, `status`, `warp`, `advance`, `test`,
 `run`, `publish`, `report`, `doctor`, `engine pull|status`. Every
 command accepts `--json`. Exit codes: `0` ok, `1` test failure,
 `2` usage, `3` infrastructure, `4` seed/abort. Config is
-`forksui.toml` (`network`, `checkpoint`, `port`, `seed_addresses`,
+`suiforge.toml` (`network`, `checkpoint`, `port`, `seed_addresses`,
 `seed_objects`, `whale`); unknown keys are an error, because a typo must
 not silently unseed a fork. `errors.ts` classifies any thrown value
 (CLI/engine/SDK/runner/errno/Move abort) into
 `{category, exitCode, message, fix}` with paste-ready fixes.
-`publish-cmd.ts` wires `forksui publish` to the Move subsystem in attach
+`publish-cmd.ts` wires `suiforge publish` to the Move subsystem in attach
 mode (loopback asserted by `createFork` before any client exists).
 `trace.ts` renders transaction traces for inspection.
 
@@ -182,10 +182,10 @@ only); import failures are reported as failed tests, never swallowed.
 
 ### Report — `src/report/`
 
-Turns a run record (`.forksui/runs/<id>.json`: config/pin, seed
+Turns a run record (`.suiforge/runs/<id>.json`: config/pin, seed
 manifest, journal, taint, test results, balances, rerun command, stamp)
 into a Markdown report **draft**: title, summary, pinned checkpoint,
-rerun command (exact only with the `forksui.toml` + seed manifest +
+rerun command (exact only with the `suiforge.toml` + seed manifest +
 engine digest it quotes), journal table, cheatcode-taint split
 (setup vs. exploit, watermarked when the exploit phase itself used
 privileged cheatcodes — fail-closed on unknown kinds), balance-change
@@ -194,7 +194,7 @@ the mandatory fidelity footer (N1–N12) last. It is a submission-shaped
 draft for human verification, not a submission: the proves section and
 angles scaffold must be completed by the author before filing. The
 report layer has no runtime dependency on the SDK, so it can render
-records produced by any ForkSUI version.
+records produced by any SuiForge version.
 
 ### Stamp — `src/stamp/`
 
@@ -209,7 +209,7 @@ semantics: [fidelity.md](fidelity.md#the-mainnet-equivalence-stamp).
 
 ### Balance proxy — `src/proxy/`
 
-Library wrapper (`forksui/proxy`), deliberately dependency-free and not
+Library wrapper (`suiforge/proxy`), deliberately dependency-free and not
 wired transparently into the CLI. Stock `getBalance`/`getCoins` throw
 against the fork while `listBalances`/`getAllBalances` work, and
 unseeded enumeration silently returns empty. `BalanceProxy` synthesizes
@@ -226,7 +226,7 @@ address balances and can under-report.
 
 ### Oracle helper — `src/oracle/`
 
-Pure planner (`forksui/oracle`), born from a measured failure: on a
+Pure planner (`suiforge/oracle`), born from a measured failure: on a
 pinned fork, oracle prices go stale (Navi borrow aborted `1502`
 `invalid_price`, price ~6,137 s old vs. 15 s validity) because keepers
 are not forked. `checkStaleness` verdicts readings against a validity
@@ -239,7 +239,7 @@ oracle-dependent targets.
 
 ### Move publish/upgrade — `src/move/`
 
-Publish/upgrade is owned by ForkSUI, never delegated to
+Publish/upgrade is owned by SuiForge, never delegated to
 `sui client publish` (which believes the fork is mainnet and can
 overwrite the real `Published.toml` `[mainnet]` entry). The Sui CLI is
 a compiler only: `sui move build --dump-bytecode-as-base64
@@ -251,7 +251,7 @@ older CLI rejects the flag). `buildPackage()` hash-guards
 backed by coin objects + address balance (publish computation measured
 ~1.03 SUI at gas price 100 for a one-module package), executes via
 `Actor.execute`, parses package/UpgradeCap from effects, and records to
-`.forksui/Pub.fork.toml` only. `upgrade.ts` implements the canonical
+`.suiforge/Pub.fork.toml` only. `upgrade.ts` implements the canonical
 authorize → upgrade → commit PTB with `PackageHandle`
 {originalId, latestId, upgradeCapId} discipline — calls target
 `latestId`, type identity stays at `originalId`, superseded-ID calls are
@@ -261,14 +261,14 @@ unit-tested, no live e2e yet, no CLI command, no custom policies.
 
 ## Data flow
 
-**Boot.** `forksui init` writes `forksui.toml` + `.forksui/` layout.
-`forksui engine pull` installs the pinned binary into `.forksui/bin/`
-(sha256-verified). `forksui start` (or owned-mode `createFork`) spawns
+**Boot.** `suiforge init` writes `suiforge.toml` + `.suiforge/` layout.
+`suiforge engine pull` installs the pinned binary into `.suiforge/bin/`
+(sha256-verified). `suiforge start` (or owned-mode `createFork`) spawns
 `sui-fork` on `127.0.0.1:<port>` with network, data dir, pinned
 checkpoint, and seed manifest; the engine lazy-fetches mainnet state at
 that checkpoint as objects are referenced, and enumeration/balance
 scope is fixed by the manifest. Status is written to
-`.forksui/state.json`; engine output appends to `.forksui/engine.log`.
+`.suiforge/state.json`; engine output appends to `.suiforge/engine.log`.
 
 **Execute.** Test/SDK code builds a `Transaction`; `Actor.execute` sets
 sender/gas, builds bytes, and submits over loopback gRPC with empty
@@ -279,16 +279,16 @@ every action and taint-logs privileged ones with the current phase.
 Warp/advance go through the engine CLI surface; snapshot/revert
 stop/copy/restart the owned engine around its data dir.
 
-**Publish.** `forksui publish` attaches to the running fork (loopback
+**Publish.** `suiforge publish` attaches to the running fork (loopback
 asserted), compiles via `sui move build` (hash-guarding
 `Published.toml`), submits the Publish PTB through the impersonated
-actor, and appends the record to `.forksui/Pub.fork.toml`. The new
+actor, and appends the record to `.suiforge/Pub.fork.toml`. The new
 package then interacts with real mainnet packages/objects through the
 normal execute path.
 
-**Report.** `forksui test`/`run` write a run record JSON under
-`.forksui/runs/` (pin, seeds, journal, taint, results, balances, rerun
-command, stamp computed from the taint journal). `forksui report`
+**Report.** `suiforge test`/`run` write a run record JSON under
+`.suiforge/runs/` (pin, seeds, journal, taint, results, balances, rerun
+command, stamp computed from the taint journal). `suiforge report`
 renders the latest record to Markdown with the stamp at the top, the
 setup/exploit taint split, and the fidelity footer last. Deterministic
 replay (G7) is: same checkpoint + same seed manifest + same engine
@@ -297,11 +297,11 @@ digest + same test file.
 ## On-disk layout
 
 ```
-forksui.toml            # config: network, checkpoint, port,
+suiforge.toml            # config: network, checkpoint, port,
                         # seed_addresses, seed_objects, whale.
                         # Commit this — pin + seeds are part of the proof.
-.forksui/               # gitignore this; all ForkSUI-created state
-  bin/sui-fork          # pinned engine binary (forksui engine pull)
+.suiforge/               # gitignore this; all SuiForge-created state
+  bin/sui-fork          # pinned engine binary (suiforge engine pull)
   data/                 # fork chain data; persists across stop/start.
                         # Changing pin/seeds requires removing this.
   data.snapshots/       # snapshot copies (owned-mode snapshot/revert)
@@ -309,36 +309,36 @@ forksui.toml            # config: network, checkpoint, port,
                         # checkpoint/forkedAtCheckpoint, epoch, dataDir,
                         # binaryPath, seed manifest, startedAt
   engine.log            # engine stdout/stderr (append)
-  runs/<id>.json        # run records feeding forksui report
+  runs/<id>.json        # run records feeding suiforge report
   Pub.fork.toml         # fork publish/upgrade records ONLY
                         # (never Published.toml — that is your real
                         # mainnet deployment record)
 ```
 
 Package layout: `src/{engine,sdk,move,cli,report,runner,stamp,proxy,oracle}`,
-`bin/forksui`, `examples/` (basic, impersonate-warp, move-counter),
+`bin/suiforge`, `examples/` (basic, impersonate-warp, move-counter),
 `templates/` (attacker-package, fake-coin, flash-loan),
 `tests/acceptance/` (guarded acceptance scaffolds — they never
 fake-pass), `docs/`, `scripts/bench.mjs`. npm exports: `.` (SDK),
 `./test` (runner), `./move`, `./stamp`, `./proxy`, `./oracle`,
 `./engine`. Version 0.1.0 is **not published to npm**; see
-[faq.md](faq.md#is-forksui-on-npm-how-do-i-install-it).
+[troubleshooting.md](troubleshooting.md#is-suiforge-on-npm-how-do-i-install-it).
 
 ## Boundaries and non-goals
 
 - **No own engine.** Execution/state fidelity comes from Mysten's
-  `sui-fork`/Simulacrum. ForkSUI's contribution is the security layer
+  `sui-fork`/Simulacrum. SuiForge's contribution is the security layer
   around it. If upstream ships the missing pieces (epoch advance,
-  runtime seeding, balance APIs), ForkSUI deletes its workarounds.
+  runtime seeding, balance APIs), SuiForge deletes its workarounds.
 - **No network fork.** No consensus, no validator set, no epoch advance,
   no DKG randomness, no external systems (bridges, Walrus committee,
   oracle keepers, Seal). See N1–N12 in [fidelity.md](fidelity.md).
 - **No generic dApp stack.** No watch mode, hosted forks, GraphQL clone,
   JSON-RPC shim, or wallet connectivity. devstack owns that lane;
-  ForkSUI complements it on the same engine.
+  SuiForge complements it on the same engine.
 - **No real keys, no non-loopback, no `sui client publish`.** These are
   architectural invariants, not options. See [security.md](security.md).
 - **Platform honesty.** The engine binary is a Linux ELF (amd64 pinned;
-  arm64 Linux, digests unpinned). macOS native execution is not
+  arm64 Linux; both arches digest-pinned). macOS native execution is not
   supported in 0.1.0; run on Linux/VM/CI or supply a native build via
-  `FORKSUI_ENGINE`.
+  `SUIFORGE_ENGINE`.

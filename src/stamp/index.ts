@@ -2,10 +2,12 @@
 //
 // Answers one question from the taint journal alone: does a passing fork
 // PoC prove the same thing on mainnet? See DECISION §3 (fidelity contract)
-// and CONTRACTS.md §H.
-//
+// //
 //   GREEN   exploit phase is plain `execute` only — permissionless, own
-//           funded account, no cheatcodes. Fork pass = mainnet pass at pin.
+//           funded account, no cheatcodes, and no *detected* randomness/
+//           system/epoch dependence. Transitive epoch/randomness reads
+//           inside a called package are undetectable from the PTB (GAP
+//           11), so GREEN is evidence at the pin, not a mainnet guarantee.
 //   YELLOW  cheatcodes confined to setup, and/or a stale pin, and/or no
 //           exploit steps recorded. Real path, but the starting state,
 //           amounts, or timing may differ from mainnet today.
@@ -69,8 +71,14 @@ export interface TaintEntry {
 }
 
 export interface StampOptions {
-  /** When the fork was pinned: ISO string, epoch-ms number, or numeric string. */
-  pinnedAt?: string | number;
+  /**
+   * Timestamp of the pinned checkpoint itself (NOT when the fork was
+   * started or the pin was written into config — age is judged as
+   * now − checkpointTimestamp): ISO string, epoch-ms number, or numeric
+   * string. Present-but-null means "pin time unknown" and fails closed
+   * to YELLOW.
+   */
+  pinnedAt?: string | number | null;
   /** "Now" as epoch-ms, for tests / reproducible reports. Defaults to Date.now(). */
   now?: number;
   /** Pin age beyond which the stamp is YELLOW. Defaults to 24h. */
@@ -84,9 +92,28 @@ export interface StampOptions {
 
 export const DEFAULT_STALE_AFTER_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * Stamp options for stale-pin judging (GAP 4), shared by the CLI record
+ * writer and report regeneration so the two can never disagree.
+ * `pinTimestampMs` is the pinned checkpoint's own timestamp; age is
+ * judged against `judgedAtMs` (the run's startedAt, so regeneration is
+ * deterministic). Unknown/invalid pin time fails closed: the returned
+ * `pinnedAt: null` arm stamps YELLOW "cannot verify the pin is fresh".
+ */
+export function stampOptionsForPin(
+  pinTimestampMs: number | null | undefined,
+  judgedAtMs: number,
+): StampOptions {
+  return typeof pinTimestampMs === 'number' &&
+    Number.isFinite(pinTimestampMs) &&
+    pinTimestampMs > 0
+    ? { pinnedAt: pinTimestampMs, now: judgedAtMs }
+    : { pinnedAt: null, now: judgedAtMs };
+}
+
 export const STAMP_SUMMARIES: Record<StampColor, string> = {
   GREEN:
-    'fork pass = mainnet pass at pinned checkpoint (permissionless exploit, no cheatcodes)',
+    'permissionless exploit at pinned checkpoint, no cheatcodes and no detected randomness/system/epoch dependence (transitive reads inside called packages are undetectable — see fidelity footer)',
   YELLOW:
     'real path, but setup cheatcodes/stale pin — amounts/timing may differ; re-pin + rerun',
   RED: 'payout path only — privileged exploit steps, not proven permissionless',
@@ -181,6 +208,21 @@ const DETAIL_MARKERS: { pattern: RegExp; marker: string; kind: string }[] = [
     kind: 'validator-read',
   },
 ];
+
+/**
+ * Privileged kinds carried by a taint detail string (the marker set
+ * above), deduped. Exported so the report watermark uses exactly the
+ * stamp's marker vocabulary — stamp RED and watermark must never
+ * disagree (GAP 11).
+ */
+export function privilegedMarkerKinds(detail: unknown): string[] {
+  if (typeof detail !== 'string') return [];
+  const kinds: string[] = [];
+  for (const { pattern, kind } of DETAIL_MARKERS) {
+    if (pattern.test(detail) && !kinds.includes(kind)) kinds.push(kind);
+  }
+  return kinds;
+}
 
 /** Pin timestamps this far in the future are clock skew, not a lie. */
 const FUTURE_PIN_SKEW_MS = 5 * 60_000;
@@ -468,8 +510,8 @@ export function computeStamp(
   }
 
   // Stale pin. Snapshot each option exactly once (getter-flip safe).
-  // checkpointAgeMs (the checkpoint's own age) and pinnedAt (when we
-  // pinned it) are both checked when both are supplied: the staler
+  // checkpointAgeMs (the checkpoint's own age) and pinnedAt (the pinned
+  // checkpoint's timestamp) are both checked when both are supplied: the staler
   // source wins, so a fresh-looking value cannot mask a stale one.
   // Freshness must be positively verifiable — unparseable, negative,
   // infinite, or far-future pin ages are YELLOW, never silently GREEN.

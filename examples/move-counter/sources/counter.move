@@ -1,4 +1,4 @@
-/// ForkSUI worked example: a shared Counter with a SUI vault.
+/// SuiForge worked example: a shared Counter with a SUI vault.
 ///
 /// Deliberately exercises the three things a mainnet-fork Move test must
 /// prove beyond a fresh localnet:

@@ -1,5 +1,5 @@
 /**
- * ForkSUI error classification — one place that turns any thrown value
+ * SuiForge error classification — one place that turns any thrown value
  * (CLI, engine, SDK, runner, Node errno, raw Move abort) into
  *
  *   { category, exitCode, message, fix }
@@ -7,7 +7,7 @@
  * where `fix` is paste-ready: the exact command, config snippet, or code
  * snippet that resolves the failure, not a paraphrase of the problem.
  *
- * Exit codes are the CONTRACTS.md §C codes, shared with cli/main.ts:
+ * Exit codes are the CLI exit codes, shared with cli/main.ts:
  *   0 ok · 1 test fail · 2 usage · 3 infra · 4 seed/abort
  * Category -> exitCode is fixed: usage 2, infra 3, seed 4, abort 4,
  * test 1. (Seed and abort share 4 by contract; the category keeps them
@@ -24,11 +24,11 @@ export type ErrorCategory = 'usage' | 'infra' | 'seed' | 'abort' | 'test';
 
 export interface ClassifiedError {
   category: ErrorCategory;
-  /** CONTRACTS.md exit code for the category (usage 2, infra 3, seed/abort 4, test 1). */
+  /** CLI exit code for the category (usage 2, infra 3, seed/abort 4, test 1). */
   exitCode: number;
   /** Human headline. Preserves the original error text (capped) so nothing is hidden. */
   message: string;
-  /** Paste-ready fix: command(s), forksui.toml snippet, or code snippet. Multi-line. */
+  /** Paste-ready fix: command(s), suiforge.toml snippet, or code snippet. Multi-line. */
   fix: string;
   /** Present when category === 'abort' and the abort could be decoded. */
   abort?: DecodedAbort;
@@ -61,8 +61,8 @@ export const CATEGORY_EXIT_CODE: Record<ErrorCategory, number> = {
 
 export interface ClassifyOptions {
   /**
-   * True when the error escaped from user test/script code (`forksui test`,
-   * `forksui run`). An otherwise-unrecognised error is then a test failure
+   * True when the error escaped from user test/script code (`suiforge test`,
+   * `suiforge run`). An otherwise-unrecognised error is then a test failure
    * (exit 1) instead of infra (exit 3). Recognised categories (abort, seed,
    * mainnet refusal, missing binary, …) win either way.
    */
@@ -225,7 +225,7 @@ function firstId(text: string): string | undefined {
 
 function seedSnippet(ids: { addresses?: string[]; objects?: string[]; whale?: string }): string {
   const lines: string[] = [
-    '# forksui.toml — seeds are fixed at fork start; add, then restart.',
+    '# suiforge.toml — seeds are fixed at fork start; add, then restart.',
     '# If the key already exists, MERGE into its array — a second key line',
     '# is a duplicate-key config error:',
   ];
@@ -238,7 +238,7 @@ function seedSnippet(ids: { addresses?: string[]; objects?: string[]; whale?: st
   if (ids.whale) lines.push(`whale = "${ids.whale}"`);
   lines.push(
     '# Changing seeds needs a fresh data dir (the old seed manifest is immutable):',
-    'forksui stop && mv .forksui/data .forksui/data.bak && forksui start',
+    'suiforge stop && mv .suiforge/data .suiforge/data.bak && suiforge start',
   );
   return lines.join('\n');
 }
@@ -435,11 +435,11 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
       'infra',
       msg,
       [
-        'ForkSUI only ever talks to a loopback fork — impersonation transactions',
+        'SuiForge only ever talks to a loopback fork — impersonation transactions',
         'carry mainnet chain identity and would be replayable on the real network.',
         'Point it at the local fork instead:',
         '',
-        'forksui start',
+        'suiforge start',
         '',
         '// SDK: attach to the running fork (loopback only), never a fullnode:',
         "const fork = await createFork({ rpcUrl: 'http://127.0.0.1:9000' });",
@@ -488,7 +488,7 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
       [
         'The value named in the message is malformed for the fork API — fix it',
         'at the call site (the message gives the expected shape), then re-run.',
-        'forksui --help',
+        'suiforge --help',
       ].join('\n'),
     );
   }
@@ -522,7 +522,25 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
     return make('infra', msg, defaultFix('infra'));
   }
 
-  // 2. Missing / unusable engine binary.
+  // 2. Missing / unusable / untrusted engine binary.
+  if (
+    hasName('EngineTrustError') ||
+    /refusing to execute (ambient )?engine binary/i.test(text)
+  ) {
+    return make(
+      'infra',
+      msg,
+      [
+        '# The ambient engine binary did not match the compile-time pin',
+        '# and was NOT executed. Reinstall the pinned binary:',
+        'suiforge engine pull',
+        '',
+        '# …or explicitly trust a binary you built yourself:',
+        'export SUIFORGE_ENGINE=/path/to/sui-fork',
+        'suiforge doctor',
+      ].join('\n'),
+    );
+  }
   if (
     /engine binary not found|sui-fork not found/i.test(text) ||
     (f.errno === 'ENOENT' && /sui-fork|engine/i.test(text)) ||
@@ -532,19 +550,19 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
       'infra',
       msg,
       [
-        '# Download the pinned sui-fork engine into .forksui/bin/:',
-        'forksui engine pull',
-        'forksui engine status',
+        '# Download the pinned sui-fork engine into .suiforge/bin/:',
+        'suiforge engine pull',
+        'suiforge engine status',
         '',
         '# …or point at an existing binary:',
-        'export FORKSUI_ENGINE=/path/to/sui-fork',
-        'forksui doctor',
+        'export SUIFORGE_ENGINE=/path/to/sui-fork',
+        'suiforge doctor',
       ].join('\n'),
     );
   }
   if (f.errno === 'EACCES' || f.errno === 'EPERM' || /permission denied/i.test(text)) {
     // Only blame the engine binary when the error actually names it —
-    // a permission failure writing forksui.toml / .forksui/data / a report
+    // a permission failure writing suiforge.toml / .suiforge/data / a report
     // must not send the user to chmod the binary.
     if (/sui-fork|engine binary|spawn/i.test(text)) {
       const path = /(?:^|\s)(\/[^\s:'"]*sui-fork[^\s:'"]*)/.exec(text)?.[1];
@@ -553,9 +571,9 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
         msg,
         [
           '# The engine binary exists but is not executable. Fix the bit, or re-pull:',
-          path ? `chmod +x ${path}` : 'chmod +x .forksui/bin/sui-fork',
-          'forksui engine pull',
-          'forksui doctor',
+          path ? `chmod +x ${path}` : 'chmod +x .suiforge/bin/sui-fork',
+          'suiforge engine pull',
+          'suiforge doctor',
         ].join('\n'),
       );
     }
@@ -565,10 +583,10 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
       [
         '# Permission denied on the path named above (not the engine binary).',
         '# Check ownership/mode of that path and its parent directory:',
-        'ls -ld . .forksui forksui.toml 2>/dev/null',
-        '# Fix ownership (sudo chown -R "$(whoami)" .forksui) or run from a',
+        'ls -ld . .suiforge suiforge.toml 2>/dev/null',
+        '# Fix ownership (sudo chown -R "$(whoami)" .suiforge) or run from a',
         '# directory you own, then retry. Do not chmod the engine binary.',
-        'forksui doctor',
+        'suiforge doctor',
       ].join('\n'),
     );
   }
@@ -579,9 +597,9 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
       [
         '# Disk full — the fork data dir grows with every checkpoint/write.',
         'df -h .',
-        'du -sh .forksui/data 2>/dev/null',
+        'du -sh .suiforge/data 2>/dev/null',
         '# Free space, or move the data dir aside and start fresh:',
-        'forksui stop && mv .forksui/data .forksui/data.bak && forksui start',
+        'suiforge stop && mv .suiforge/data .suiforge/data.bak && suiforge start',
       ].join('\n'),
     );
   }
@@ -605,11 +623,11 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
       msg,
       [
         `# Port ${port} is taken — either a fork is already running there, or another process is.`,
-        'forksui status        # if this is your fork, just use it',
-        'forksui stop          # stop the fork holding the port, then retry',
+        'suiforge status        # if this is your fork, just use it',
+        'suiforge stop          # stop the fork holding the port, then retry',
         `lsof -nP -iTCP:${port} -sTCP:LISTEN   # who else holds it (ss -ltnp on Linux, netstat -ano on Windows)`,
         '',
-        '# …or move this fork to a free port in forksui.toml',
+        '# …or move this fork to a free port in suiforge.toml',
         '# (replace the existing port line — a second one is a duplicate-key error):',
         `port = ${nextPort}`,
       ].join('\n'),
@@ -662,7 +680,7 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
         '  2. stale pin — state is exact at the pinned checkpoint, not at "now";',
         '  3. setup taint — deal/warp/impersonate in setup changed what you assert on.',
         '',
-        'forksui status        # confirm the pinned checkpoint you are asserting against',
+        'suiforge status        # confirm the pinned checkpoint you are asserting against',
       ].join('\n'),
     );
   }
@@ -693,7 +711,7 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
         'The data dir already has an immutable seed manifest from a previous start;',
         'sui-fork refuses to re-seed it, even with identical seeds.',
         '',
-        'forksui stop && mv .forksui/data .forksui/data.bak && forksui start',
+        'suiforge stop && mv .suiforge/data .suiforge/data.bak && suiforge start',
       );
     } else if (needsWhale) {
       lines.push(
@@ -726,7 +744,7 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
   // 7. Usage: config, CLI parsing, bad values, missing paths.
   if (
     hasName('ConfigError') ||
-    /^forksui\.toml:/m.test(text) ||
+    /^suiforge\.toml:/m.test(text) ||
     /unknown (?:option|command)|needs a value|takes no value|must be an integer/i.test(text) ||
     /no such (?:file|directory)/i.test(text) ||
     /invalid (?:seed|port|checkpoint|address|snapshot)|must be (?:a positive|>= 0|non-negative)|must not be empty|phase must be/i.test(
@@ -738,12 +756,12 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
       lines.push(
         '# Path does not exist relative to the current directory. Check where you are:',
         'pwd && ls',
-        'forksui test tests/        # directory of *.fork.js tests',
-        'forksui run <file.fork.js>',
+        'suiforge test tests/        # directory of *.fork.js tests',
+        'suiforge run <file.fork.js>',
       );
-    } else if (/forksui\.toml|ConfigError/.test(text)) {
+    } else if (/suiforge\.toml|ConfigError/.test(text)) {
       lines.push(
-        '# forksui.toml is flat — only these keys, no [sections]:',
+        '# suiforge.toml is flat — only these keys, no [sections]:',
         'network = "mainnet"',
         '# checkpoint = 354795672',
         'port = 9000',
@@ -752,10 +770,10 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
         '# whale = "0x<funded-address>"',
         '',
         '# …or regenerate a known-good one:',
-        'forksui init --force',
+        'suiforge init --force',
       );
     } else {
-      lines.push('forksui --help');
+      lines.push('suiforge --help');
     }
     return make('usage', msg, lines.join('\n'));
   }
@@ -770,12 +788,12 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
       'infra',
       msg,
       [
-        '# No fork is answering. Start one (seeds/checkpoint come from forksui.toml):',
-        'forksui start',
-        'forksui status',
+        '# No fork is answering. Start one (seeds/checkpoint come from suiforge.toml):',
+        'suiforge start',
+        'suiforge status',
         '',
         '# Still failing? Diagnose binary, config and port in one pass:',
-        'forksui doctor',
+        'suiforge doctor',
       ].join('\n'),
     );
   }
@@ -791,11 +809,11 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
       [
         '# Network failure reaching the fork or an upstream checkpoint source.',
         '# If the target was the local fork, it is probably down or on another port:',
-        'forksui status',
-        'forksui start',
+        'suiforge status',
+        'suiforge start',
         '# If it was an upstream fetch (engine pull / checkpoint), check DNS/proxy',
         '# connectivity and retry — do not point the SDK at a mainnet fullnode.',
-        'forksui doctor',
+        'suiforge doctor',
       ].join('\n'),
     );
   }
@@ -812,7 +830,7 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
         'npm run build',
         '# If it is an import in your own test/script, fix that import path or',
         '# install the dependency, then re-run.',
-        'forksui doctor',
+        'suiforge doctor',
       ].join('\n'),
     );
   }
@@ -824,9 +842,9 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
       msg,
       [
         '# A fork is already running, pinned at a different checkpoint. Either use',
-        '# that pin, or stop it and start at the pin in forksui.toml:',
-        'forksui status',
-        'forksui stop && forksui start',
+        '# that pin, or stop it and start at the pin in suiforge.toml:',
+        'suiforge status',
+        'suiforge stop && suiforge start',
       ].join('\n'),
     );
   }
@@ -841,12 +859,12 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
       [
         '# The engine failed to start or answer. The log tail in the message above',
         '# is the ground truth; full log:',
-        'tail -n 100 .forksui/engine.log',
-        'forksui doctor',
+        'tail -n 100 .suiforge/engine.log',
+        'suiforge doctor',
         '',
-        '# Common causes: port taken (change `port` in forksui.toml), a checkpoint',
+        '# Common causes: port taken (change `port` in suiforge.toml), a checkpoint',
         '# the engine cannot fetch, or a corrupt data dir — move it aside and retry:',
-        'forksui stop; mv .forksui/data .forksui/data.bak; forksui start',
+        'suiforge stop; mv .suiforge/data .suiforge/data.bak; suiforge start',
       ].join('\n'),
     );
   }
@@ -860,7 +878,7 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
         '# Reproduce the compile error directly (compiler only — never publish):',
         'sui move build --build-env mainnet --path <package-dir>',
         '',
-        '# ForkSUI publishes the built bytecode on the fork via PTB; a package that',
+        '# SuiForge publishes the built bytecode on the fork via PTB; a package that',
         '# does not build for mainnet cannot be tested on the fork either.',
       ].join('\n'),
     );
@@ -900,9 +918,9 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
 function defaultFix(category: ErrorCategory): string {
   switch (category) {
     case 'usage':
-      return 'forksui --help';
+      return 'suiforge --help';
     case 'test':
-      return 'forksui status   # confirm pin/seeds, then re-run the single failing test';
+      return 'suiforge status   # confirm pin/seeds, then re-run the single failing test';
     case 'seed':
       return seedSnippet({ addresses: ['0x<address>'] });
     case 'abort':
@@ -910,13 +928,13 @@ function defaultFix(category: ErrorCategory): string {
         'The transaction aborted on the fork. Resolve the abort code against',
         'the aborting module (codes are module-local), check seeded state and',
         'inputs at the pinned checkpoint, or assert it with t.expectAbort(...).',
-        'forksui status',
+        'suiforge status',
       ].join('\n');
     default:
       return [
-        'forksui doctor',
-        'forksui status',
-        'tail -n 100 .forksui/engine.log',
+        'suiforge doctor',
+        'suiforge status',
+        'tail -n 100 .suiforge/engine.log',
       ].join('\n');
   }
 }

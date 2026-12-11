@@ -1,5 +1,5 @@
 // Builder D tests: report rendering, run-record roundtrip, runner discovery.
-// Imports from ../dist/... per CONTRACTS.md; run `npm run build` first.
+// Imports from ../dist/... per the CLI reference; run `npm run build` first.
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -67,7 +67,7 @@ function baseRecord(overrides = {}) {
         after: '3500',
       },
     ],
-    command: 'forksui test examples --checkpoint 123456789',
+    command: 'suiforge test examples --checkpoint 123456789',
     ...overrides,
   };
 }
@@ -75,7 +75,7 @@ function baseRecord(overrides = {}) {
 test('FIDELITY_FOOTER carries exact DECISION §3 wording + non-guarantees', () => {
   assert.ok(
     FIDELITY_FOOTER.includes(
-      'ForkSUI is an execution-and-state fork, not a network fork. ' +
+      'SuiForge is an execution-and-state fork, not a network fork. ' +
         '"Exact" only ever with its object: exact state, exact execution — ' +
         'not exact network, time, randomness, or economics.',
     ),
@@ -88,10 +88,10 @@ test('FIDELITY_FOOTER carries exact DECISION §3 wording + non-guarantees', () =
 
 test('generateReport: Bibek format sections, clean exploit has no watermark', () => {
   const md = generateReport(baseRecord());
-  assert.ok(md.startsWith('# ForkSUI PoC Report — Example drain'));
+  assert.ok(md.startsWith('# SuiForge PoC Report — Example drain'));
   assert.ok(md.includes('## Summary'));
   assert.ok(md.includes('| Pinned checkpoint | 123456789 |'));
-  assert.ok(md.includes('```bash\nforksui test examples --checkpoint 123456789\n```'));
+  assert.ok(md.includes('```bash\nsuiforge test examples --checkpoint 123456789\n```'));
   assert.ok(md.includes('## Transaction journal'));
   assert.ok(md.includes('`ForkDigest111`'));
   assert.ok(md.includes('pipes escaped'));
@@ -166,7 +166,7 @@ test('generateReport: empty record still renders honestly', () => {
 });
 
 test('writeRunRecord/readRunRecord roundtrip + unsafe id rejected', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'forksui-runs-'));
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-runs-'));
   const rec = baseRecord();
   const path = writeRunRecord(join(dir, 'runs'), rec);
   assert.equal(path, join(dir, 'runs', 'run-2026-12-11-001.json'));
@@ -179,7 +179,7 @@ test('writeRunRecord/readRunRecord roundtrip + unsafe id rejected', () => {
 });
 
 test('runner discovers and runs temp .fork.js/.mjs/.ts, pass + fail', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'forksui-tests-'));
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-tests-'));
   mkdirSync(join(dir, 'nested'));
   mkdirSync(join(dir, 'node_modules'));
   writeFileSync(
@@ -230,14 +230,14 @@ test('runner discovers and runs temp .fork.js/.mjs/.ts, pass + fail', async () =
 });
 
 test('runner: single file, empty dir throws, bad exports fail loudly', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'forksui-tests2-'));
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-tests2-'));
   const file = join(dir, 'only.fork.js');
   writeFileSync(file, 'export default async (fork, t) => t.assert(true);\n');
   assert.deepEqual(await runForkTests({ dir: file, fork: {} }), [
     { name: 'only', ok: true },
   ]);
 
-  const empty = mkdtempSync(join(tmpdir(), 'forksui-empty-'));
+  const empty = mkdtempSync(join(tmpdir(), 'suiforge-empty-'));
   await assert.rejects(runForkTests({ dir: empty, fork: {} }), /no \*\.fork/);
 
   writeFileSync(join(dir, 'bad.fork.js'), 'export const nope = 1;\n');
@@ -247,7 +247,7 @@ test('runner: single file, empty dir throws, bad exports fail loudly', async () 
 });
 
 test('runner: non-erasable .fork.ts gets a clear fallback error', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'forksui-ts-'));
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-ts-'));
   writeFileSync(
     join(dir, 'enum.fork.ts'),
     'enum E { A }\nexport default async () => { void E.A; };\n',
@@ -271,4 +271,53 @@ test('t helpers: expectAbort rejects success and wrong code', async () => {
   }, '42');
   assert.ok(err instanceof Error);
   assert.throws(() => t.assert(false, 'boom'), /boom/);
+});
+
+// ---------------------------------------------------------- Wave 3 (GAP 4)
+
+test('GAP 4: report stamp judges pin age at startedAt — fresh GREEN, stale YELLOW, unknown YELLOW', () => {
+  const startedAt = '2026-12-11T19:00:00.000Z';
+  const startedMs = Date.parse(startedAt);
+  const cleanTaint = [
+    { kind: 'execute', phase: 'exploit', detail: 'permissionless drain', at: startedAt },
+  ];
+  const fresh = generateReport(baseRecord({
+    startedAt, taint: cleanTaint, pinTimestampMs: startedMs - 60 * 60 * 1000,
+  }));
+  assert.match(fresh, /🟢 GREEN/);
+  assert.match(fresh, /\| Pin timestamp \| 2026-12-11T18:00:00\.000Z \|/);
+
+  const stale = generateReport(baseRecord({
+    startedAt, taint: cleanTaint, pinTimestampMs: startedMs - 25 * 60 * 60 * 1000,
+  }));
+  assert.match(stale, /🟡 YELLOW/);
+  assert.match(stale, /stale pin/);
+
+  // Old records without pinTimestampMs regenerate fail-closed, and a
+  // stored GREEN stamp in the record must not flip it back.
+  const unknown = generateReport(baseRecord({
+    startedAt, taint: cleanTaint,
+    stamp: { color: 'GREEN', reasons: [], summary: 'stored lie' },
+  }));
+  assert.match(unknown, /🟡 YELLOW/);
+  assert.match(unknown, /cannot verify the pin is fresh/);
+  assert.match(unknown, /\| Pin timestamp \| unknown \(not recorded\) \|/);
+
+  const explicitNull = generateReport(baseRecord({
+    startedAt, taint: cleanTaint, pinTimestampMs: null,
+  }));
+  assert.match(explicitNull, /🟡 YELLOW/);
+});
+
+test('GAP 4: report regeneration is deterministic regardless of wall clock', () => {
+  const startedAt = '2020-01-01T00:00:00.000Z'; // long ago, fresh at run time
+  const rec = baseRecord({
+    startedAt,
+    taint: [{ kind: 'execute', phase: 'exploit', detail: 'drain', at: startedAt }],
+    pinTimestampMs: Date.parse(startedAt) - 1000,
+  });
+  const a = generateReport(rec);
+  const b = generateReport(rec);
+  assert.equal(a, b);
+  assert.match(a, /🟢 GREEN/, 'judged at startedAt, not regeneration time');
 });

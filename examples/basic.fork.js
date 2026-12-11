@@ -1,13 +1,13 @@
-// basic.fork.js — the smallest useful ForkSUI test.
+// basic.fork.js — the smallest useful SuiForge test.
 //
 // Run it against a running fork:
-//   forksui engine pull
-//   forksui init --checkpoint <N>
-//   forksui start
-//   forksui test examples
+//   suiforge engine pull
+//   suiforge init --checkpoint <N>
+//   suiforge start
+//   suiforge test examples/basic.fork.js
 //
 // Runner contract: the default export is `async (fork, t) => {}`.
-// `fork` is the SDK Fork (see `forksui` package exports); `t` carries
+// `fork` is the SDK Fork (see `suiforge` package exports); `t` carries
 // assertions such as `t.assert(cond, message)` and `t.expectAbort(...)`.
 //
 // This example is read-only apart from sealing one local checkpoint, so it

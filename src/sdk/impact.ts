@@ -1,4 +1,4 @@
-// Impact assertions for ForkSUI PoCs.
+// Impact assertions for SuiForge PoCs.
 //
 // A finding counts when impact is demonstrated, not asserted. These helpers
 // turn the three impact shapes a hunter actually proves on a fork into
@@ -85,14 +85,14 @@ function labelPrefix(opts?: ImpactOptions): string {
 export function toBalance(value: BalanceLike, what = 'balance'): bigint {
   if (typeof value === 'bigint') {
     if (value < 0n) {
-      throw new TypeError(`ForkSUI: ${what} must be >= 0, got ${value}`);
+      throw new TypeError(`SuiForge: ${what} must be >= 0, got ${value}`);
     }
     return value;
   }
   if (typeof value === 'number') {
     if (!Number.isSafeInteger(value) || value < 0) {
       throw new TypeError(
-        `ForkSUI: ${what} as a number must be a non-negative safe integer, ` +
+        `SuiForge: ${what} as a number must be a non-negative safe integer, ` +
           `got ${value} (pass a bigint for large balances)`,
       );
     }
@@ -102,14 +102,14 @@ export function toBalance(value: BalanceLike, what = 'balance'): bigint {
     const trimmed = value.trim();
     if (!/^\d+$/.test(trimmed)) {
       throw new TypeError(
-        `ForkSUI: ${what} as a string must be a non-negative decimal integer, ` +
+        `SuiForge: ${what} as a string must be a non-negative decimal integer, ` +
           `got ${JSON.stringify(value)}`,
       );
     }
     return BigInt(trimmed);
   }
   throw new TypeError(
-    `ForkSUI: ${what} must be a bigint, safe-integer number, or decimal string, ` +
+    `SuiForge: ${what} must be a bigint, safe-integer number, or decimal string, ` +
       `got ${typeof value}`,
   );
 }
@@ -133,7 +133,7 @@ export function toSignedDelta(value: SignedDeltaLike, what = 'expected delta'): 
   if (typeof value === 'number') {
     if (!Number.isSafeInteger(value)) {
       throw new TypeError(
-        `ForkSUI: ${what} as a number must be a safe integer, got ${value} ` +
+        `SuiForge: ${what} as a number must be a safe integer, got ${value} ` +
           `(pass a bigint for large deltas)`,
       );
     }
@@ -143,14 +143,14 @@ export function toSignedDelta(value: SignedDeltaLike, what = 'expected delta'): 
     const trimmed = value.trim();
     if (!/^[+-]?\d+$/.test(trimmed)) {
       throw new TypeError(
-        `ForkSUI: ${what} as a string must be a signed decimal integer, ` +
+        `SuiForge: ${what} as a string must be a signed decimal integer, ` +
           `got ${JSON.stringify(value)}`,
       );
     }
     return BigInt(trimmed);
   }
   throw new TypeError(
-    `ForkSUI: ${what} must be a bigint, safe-integer number, or signed ` +
+    `SuiForge: ${what} must be a bigint, safe-integer number, or signed ` +
       `decimal string, got ${typeof value}`,
   );
 }
@@ -221,7 +221,7 @@ export function expectBalanceDelta(
   if (deviation <= tolerance) return result;
   throw new ImpactAssertionError(
     'delta',
-    `ForkSUI expectBalanceDelta${labelPrefix(opts)}: expected balance delta ` +
+    `SuiForge expectBalanceDelta${labelPrefix(opts)}: expected balance delta ` +
       `of ${formatSigned(expectedDelta)}` +
       (tolerance > 0n ? ` (±${tolerance})` : '') +
       `, but delta was ${formatSigned(delta)} ` +
@@ -267,7 +267,7 @@ export function expectBalanceGain(
         : `only gained ${delta}`;
   throw new ImpactAssertionError(
     'delta',
-    `ForkSUI expectBalanceGain${labelPrefix(opts)}: expected a gain of at ` +
+    `SuiForge expectBalanceGain${labelPrefix(opts)}: expected a gain of at ` +
       `least ${floor}, but ${why} (before=${beforeBal}, after=${afterBal}, ` +
       `delta=${formatSigned(delta)}, shortfall=${floor - delta})`,
     { ...result, shortfall: floor - delta },
@@ -315,7 +315,7 @@ export function expectBalanceLoss(
         : `only lost ${loss}`;
   throw new ImpactAssertionError(
     'delta',
-    `ForkSUI expectBalanceLoss${labelPrefix(opts)}: expected a loss of at ` +
+    `SuiForge expectBalanceLoss${labelPrefix(opts)}: expected a loss of at ` +
       `least ${floor}, but ${why} (before=${beforeBal}, after=${afterBal}, ` +
       `delta=${formatSigned(delta)}, shortfall=${floor - loss})`,
     { ...result, shortfall: floor - loss },
@@ -363,7 +363,7 @@ function decimalToRational(value: number): { num: bigint; den: bigint } {
   const text = String(value);
   const match = /^([+-]?\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
   if (!match) {
-    throw new TypeError(`ForkSUI: cannot parse percentage ${text}`);
+    throw new TypeError(`SuiForge: cannot parse percentage ${text}`);
   }
   const [, intPart, fracPart = '', expPart] = match;
   let num = BigInt(intPart + fracPart);
@@ -377,7 +377,7 @@ function decimalToRational(value: number): { num: bigint; den: bigint } {
 function validateMinPct(minPct: number): void {
   if (typeof minPct !== 'number' || !Number.isFinite(minPct) || minPct < 0 || minPct > 100) {
     throw new TypeError(
-      `ForkSUI expectDrain: minPct must be a finite number between 0 and 100, got ${minPct}`,
+      `SuiForge expectDrain: minPct must be a finite number between 0 and 100, got ${minPct}`,
     );
   }
 }
@@ -405,7 +405,7 @@ export function drainedPct(before: BalanceLike, after: BalanceLike): number {
   if (beforeBal === 0n) {
     if (afterBal === 0n) return 0;
     throw new TypeError(
-      `ForkSUI drainedPct: before balance is 0 but after is ${afterBal}, ` +
+      `SuiForge drainedPct: before balance is 0 but after is ${afterBal}, ` +
         `so a drained percentage is undefined`,
     );
   }
@@ -511,7 +511,7 @@ export function expectDrain(
       : `needed drained >= ${requiredDrained} (remaining <= ${beforeBal - requiredDrained})`;
   throw new ImpactAssertionError(
     'drain',
-    `ForkSUI expectDrain${labelPrefix(opts)}: expected at least ` +
+    `SuiForge expectDrain${labelPrefix(opts)}: expected at least ` +
       `${formatPct(minPct)}% drained, but ${reasons.join('; ')} ` +
       `(before=${beforeBal}, after=${afterBal}, drained=${drained}, ` +
       `shortfall=${shortfall}; ${needed})`,
@@ -546,7 +546,7 @@ function validateMatch(match: number | string | RegExp | undefined, who: string)
   if (typeof match === 'number') {
     if (!Number.isSafeInteger(match) || match < 0) {
       throw new TypeError(
-        `ForkSUI ${who}: match as a number must be a non-negative safe ` +
+        `SuiForge ${who}: match as a number must be a non-negative safe ` +
           `integer abort code, got ${match}`,
       );
     }
@@ -554,12 +554,12 @@ function validateMatch(match: number | string | RegExp | undefined, who: string)
   }
   if (typeof match === 'string') {
     if (match.length === 0) {
-      throw new TypeError(`ForkSUI ${who}: match as a string must not be empty`);
+      throw new TypeError(`SuiForge ${who}: match as a string must not be empty`);
     }
     return;
   }
   throw new TypeError(
-    `ForkSUI ${who}: match must be an abort code number, substring, or ` +
+    `SuiForge ${who}: match must be an abort code number, substring, or ` +
       `RegExp, got ${typeof match}`,
   );
 }
@@ -697,7 +697,7 @@ export async function expectBricked(
   opts?: BrickedOptions,
 ): Promise<any> {
   if (typeof fn !== 'function') {
-    throw new TypeError(`ForkSUI expectBricked: fn must be a function, got ${typeof fn}`);
+    throw new TypeError(`SuiForge expectBricked: fn must be a function, got ${typeof fn}`);
   }
   validateMatch(opts?.match, 'expectBricked');
   const outcome = await runOutcome(fn);
@@ -705,7 +705,7 @@ export async function expectBricked(
     const digest = digestOf(outcome.value);
     throw new ImpactAssertionError(
       'bricked',
-      `ForkSUI expectBricked${labelPrefix(opts)}: expected the operation to ` +
+      `SuiForge expectBricked${labelPrefix(opts)}: expected the operation to ` +
         `fail (bricked/frozen), but it succeeded` +
         (digest ? ` (digest ${digest})` : ''),
       { digest },
@@ -714,7 +714,7 @@ export async function expectBricked(
   if (opts?.match !== undefined && !matchesFailure(outcome, opts.match)) {
     throw new ImpactAssertionError(
       'bricked',
-      `ForkSUI expectBricked${labelPrefix(opts)}: operation failed, but not ` +
+      `SuiForge expectBricked${labelPrefix(opts)}: operation failed, but not ` +
         `as expected: wanted ${describeMatch(opts.match)}, got: ${outcome.message}`,
       { abortCode: outcome.abortCode, message: outcome.message },
     );
@@ -737,13 +737,13 @@ export async function expectBricked(
  */
 export async function expectWorks(fn: () => any, opts?: ImpactOptions): Promise<any> {
   if (typeof fn !== 'function') {
-    throw new TypeError(`ForkSUI expectWorks: fn must be a function, got ${typeof fn}`);
+    throw new TypeError(`SuiForge expectWorks: fn must be a function, got ${typeof fn}`);
   }
   const outcome = await runOutcome(fn);
   if (!outcome.ok) {
     throw new ImpactAssertionError(
       'works',
-      `ForkSUI expectWorks${labelPrefix(opts)}: expected the operation to ` +
+      `SuiForge expectWorks${labelPrefix(opts)}: expected the operation to ` +
         `succeed (control/selectivity check), but it failed: ${outcome.message}`,
       { message: outcome.message, abortCode: outcome.abortCode },
     );
@@ -834,18 +834,18 @@ export async function expectFrozen(
 ): Promise<FrozenResult> {
   if (typeof controlFn !== 'function' || typeof exploitFn !== 'function') {
     throw new TypeError(
-      'ForkSUI expectFrozen: controlFn and exploitFn must both be functions',
+      'SuiForge expectFrozen: controlFn and exploitFn must both be functions',
     );
   }
   validateMatch(opts?.match, 'expectFrozen');
   const probeFn = opts?.probeFn ?? opts?.probe;
   if (probeFn !== undefined && typeof probeFn !== 'function') {
-    throw new TypeError('ForkSUI expectFrozen: probeFn must be a function');
+    throw new TypeError('SuiForge expectFrozen: probeFn must be a function');
   }
   if (opts?.probes !== undefined) {
     if (probeFn !== undefined) {
       throw new TypeError(
-        'ForkSUI expectFrozen: pass either probeFn or probes, not both',
+        'SuiForge expectFrozen: pass either probeFn or probes, not both',
       );
     }
     if (
@@ -854,7 +854,7 @@ export async function expectFrozen(
       opts.probes.some((probe) => typeof probe !== 'function')
     ) {
       throw new TypeError(
-        'ForkSUI expectFrozen: probes must be a non-empty array of functions',
+        'SuiForge expectFrozen: probes must be a non-empty array of functions',
       );
     }
   }
@@ -865,7 +865,7 @@ export async function expectFrozen(
   if (!control.ok) {
     throw new ImpactAssertionError(
       'frozen',
-      `ForkSUI expectFrozen${labelPrefix(opts)}: control operation failed, ` +
+      `SuiForge expectFrozen${labelPrefix(opts)}: control operation failed, ` +
         `so a freeze cannot be proven (the setup may simply be broken); ` +
         `exploit was not run. Control failure: ${control.message}`,
       { phase: 'control', message: control.message, abortCode: control.abortCode },
@@ -880,7 +880,7 @@ export async function expectFrozen(
       const digest = digestOf(exploit.value);
       throw new ImpactAssertionError(
         'frozen',
-        `ForkSUI expectFrozen${labelPrefix(opts)}: control succeeded but the ` +
+        `SuiForge expectFrozen${labelPrefix(opts)}: control succeeded but the ` +
           `exploit-side attempt also succeeded, so nothing is frozen` +
           (digest ? ` (digest ${digest})` : '') +
           '. If exploitFn only performs the attack, pass opts.probeFn to ' +
@@ -891,7 +891,7 @@ export async function expectFrozen(
     if (opts?.match !== undefined && !matchesFailure(exploit, opts.match)) {
       throw new ImpactAssertionError(
         'frozen',
-        `ForkSUI expectFrozen${labelPrefix(opts)}: exploit-side attempt ` +
+        `SuiForge expectFrozen${labelPrefix(opts)}: exploit-side attempt ` +
           `failed, but not as expected: wanted ${describeMatch(opts.match)}, ` +
           `got: ${exploit.message}`,
         { phase: 'exploit', message: exploit.message, abortCode: exploit.abortCode },
@@ -910,7 +910,7 @@ export async function expectFrozen(
   if (!exploit.ok) {
     throw new ImpactAssertionError(
       'frozen',
-      `ForkSUI expectFrozen${labelPrefix(opts)}: exploit itself failed, so ` +
+      `SuiForge expectFrozen${labelPrefix(opts)}: exploit itself failed, so ` +
         `a freeze cannot be proven; probe was not run. ` +
         `Exploit failure: ${exploit.message}`,
       { phase: 'exploit', message: exploit.message, abortCode: exploit.abortCode },
@@ -926,7 +926,7 @@ export async function expectFrozen(
       const digest = digestOf(probe.value);
       throw new ImpactAssertionError(
         'frozen',
-        `ForkSUI expectFrozen${labelPrefix(opts)}: control succeeded and the ` +
+        `SuiForge expectFrozen${labelPrefix(opts)}: control succeeded and the ` +
           `exploit landed, but ${where} still succeeded ` +
           `afterwards, so nothing is frozen` +
           (digest ? ` (digest ${digest})` : ''),
@@ -936,7 +936,7 @@ export async function expectFrozen(
     if (opts?.match !== undefined && !matchesFailure(probe, opts.match)) {
       throw new ImpactAssertionError(
         'frozen',
-        `ForkSUI expectFrozen${labelPrefix(opts)}: ${where} ` +
+        `SuiForge expectFrozen${labelPrefix(opts)}: ${where} ` +
           `failed after the exploit, but not as expected: wanted ` +
           `${describeMatch(opts.match)}, got: ${probe.message}`,
         {
@@ -994,7 +994,7 @@ export async function measureDelta<T = any>(
 ): Promise<MeasureDeltaResult<T>> {
   if (typeof readBalance !== 'function' || typeof fn !== 'function') {
     throw new TypeError(
-      'ForkSUI measureDelta: readBalance and fn must both be functions',
+      'SuiForge measureDelta: readBalance and fn must both be functions',
     );
   }
   const before = toBalance(await readBalance(), 'before balance');

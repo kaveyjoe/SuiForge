@@ -148,7 +148,7 @@ test('preflight reports missing structured + per-kind, snippet has only missing'
   assert.ok(r.warnings.includes(SEED_OBJECTS_OVER_ADDRESSES_WARNING));
 });
 
-test('preflight fixSnippet parses as forksui.toml', () => {
+test('preflight fixSnippet parses as suiforge.toml', () => {
   const r = preflightSeedCheck(null, {
     addresses: [WHALE],
     objects: [COIN, '0x6'],
@@ -240,7 +240,7 @@ test('classify: explicit seed error without id -> unknown kind, no snippet', () 
   assert.equal(c.seedKind, 'unknown');
   assert.equal(c.id, undefined);
   assert.equal(c.fixSnippet, '');
-  assert.match(c.hint, /forksui\.toml/);
+  assert.match(c.hint, /suiforge\.toml/);
 });
 
 test('classify: seed_manifest.json mismatch -> fresh-data-dir hint', () => {
@@ -569,7 +569,7 @@ test('preflight: cross-kind near-miss warnings (object vs address)', () => {
 test('classify: proxy loud error — seeded list excluded from fix', () => {
   const c = classifyMissingSeedError(
     new Error(
-      `ForkSUI BalanceProxy: refusing balance read for unseeded address ${WHALE}. ` +
+      `SuiForge BalanceProxy: refusing balance read for unseeded address ${WHALE}. ` +
         `Seeded addresses: ${COIN}, ${POOL}`,
     ),
   );

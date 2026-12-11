@@ -1,7 +1,7 @@
-// Move publish subsystem tests (CONTRACTS §F). Offline by default:
+// Move publish subsystem tests. Offline by default:
 // compiler is a mock suiBin script; the real-compiler build of the
 // example runs only when a sui CLI is discoverable; full fork e2e is
-// guarded by FORKSUI_E2E=1.
+// guarded by SUIFORGE_E2E=1.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
@@ -47,7 +47,7 @@ const BUILD_JSON = JSON.stringify({
 });
 
 function tempPackage(t, { publishedToml } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'forksui-move-test-'));
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-move-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, 'Move.toml'), '[package]\nname = "x"\nedition = "2024"\n');
   mkdirSync(join(dir, 'sources'));
@@ -58,7 +58,7 @@ function tempPackage(t, { publishedToml } = {}) {
 }
 
 function mockSui(t, scriptBody) {
-  const dir = mkdtempSync(join(tmpdir(), 'forksui-mock-sui-'));
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-mock-sui-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, 'sui');
   writeFileSync(bin, `#!/bin/sh\n${scriptBody}\n`);
@@ -125,23 +125,23 @@ test('buildPackage hash-guard throws if Published.toml is created/modified', asy
 });
 
 test('buildPackage rejects dir without Move.toml and missing binary', async (t) => {
-  const empty = mkdtempSync(join(tmpdir(), 'forksui-move-empty-'));
+  const empty = mkdtempSync(join(tmpdir(), 'suiforge-move-empty-'));
   t.after(() => rmSync(empty, { recursive: true, force: true }));
   await assert.rejects(buildPackage(empty, { suiBin: '/bin/true' }), /no Move\.toml/);
   const dir = tempPackage(t);
   await assert.rejects(
     buildPackage(dir, { suiBin: join(dir, 'no-such-sui') }),
-    /FORKSUI_SUI/,
+    /SUIFORGE_SUI/,
   );
 });
 
-test('findSuiBinary: explicit > $FORKSUI_SUI', (t) => {
+test('findSuiBinary: explicit > $SUIFORGE_SUI', (t) => {
   assert.equal(findSuiBinary('/explicit/sui'), '/explicit/sui');
-  const prev = process.env.FORKSUI_SUI;
-  process.env.FORKSUI_SUI = '/env/sui';
+  const prev = process.env.SUIFORGE_SUI;
+  process.env.SUIFORGE_SUI = '/env/sui';
   t.after(() => {
-    if (prev === undefined) delete process.env.FORKSUI_SUI;
-    else process.env.FORKSUI_SUI = prev;
+    if (prev === undefined) delete process.env.SUIFORGE_SUI;
+    else process.env.SUIFORGE_SUI = prev;
   });
   assert.equal(findSuiBinary(), '/env/sui');
 });
@@ -199,7 +199,7 @@ test('parsePublishEffects: cap type resolved via getObjects lookup', async () =>
 test('publishPackage: PTB publish+transfer cap, journal, Pub.fork.toml record', async (t) => {
   const dir = tempPackage(t, { publishedToml: '[published.mainnet]\n' });
   const suiBin = mockSui(t, `printf '%s' '${BUILD_JSON}'`);
-  const recordPath = join(dir, '.forksui', 'Pub.fork.toml');
+  const recordPath = join(dir, '.suiforge', 'Pub.fork.toml');
   const journalEntries = [];
   const fork = {
     rpcUrl: 'http://127.0.0.1:19000',
@@ -418,7 +418,7 @@ test('resolveObjectArg / clockArg produce offline-buildable refs', async () => {
 
 test('real compiler builds examples/move-counter (skips without sui CLI)', async (t) => {
   if (!findSuiBinary()) {
-    t.skip('no sui CLI discoverable (PATH / FORKSUI_SUI / dev fallback)');
+    t.skip('no sui CLI discoverable (PATH / SUIFORGE_SUI / dev fallback)');
     return;
   }
   const published = join(EXAMPLE_DIR, 'Published.toml');
@@ -435,19 +435,19 @@ test('real compiler builds examples/move-counter (skips without sui CLI)', async
 
 // Full e2e: real fork at the pinned checkpoint, seeded actor, publish +
 // create/increment/warp-clock/deposit/abort via the worked example.
-//   FORKSUI_E2E=1 FORKSUI_ENGINE=~/workspace/forksui/gate0/sui-fork \
+//   SUIFORGE_E2E=1 SUIFORGE_ENGINE=~/workspace/suiforge/gate0/sui-fork \
 //     node --test test/move.test.mjs
 test(
   'e2e: publish + call move-counter on mainnet fork @354795672',
-  { skip: process.env.FORKSUI_E2E !== '1', timeout: 600_000 },
+  { skip: process.env.SUIFORGE_E2E !== '1', timeout: 600_000 },
   async (t) => {
     const { createFork } = await import('../dist/sdk/index.js');
     const { createTestHelpers } = await import('../dist/runner/index.js');
     const example = (await import('../examples/move-counter/counter.fork.js')).default;
     const gate0Engine = join(PRODUCT_ROOT, '..', 'gate0', 'sui-fork');
     const binaryPath =
-      process.env.FORKSUI_ENGINE ?? (existsSync(gate0Engine) ? gate0Engine : undefined);
-    const dataDir = mkdtempSync(join(tmpdir(), 'forksui-move-e2e-'));
+      process.env.SUIFORGE_ENGINE ?? (existsSync(gate0Engine) ? gate0Engine : undefined);
+    const dataDir = mkdtempSync(join(tmpdir(), 'suiforge-move-e2e-'));
     t.after(() => rmSync(dataDir, { recursive: true, force: true }));
     const fork = await createFork({
       checkpoint: 354795672,
@@ -469,3 +469,119 @@ test(
     }
   },
 );
+
+// ---------------------------------------------------------- Wave 3 (GAP 10)
+
+test('GAP 10: SUI_COMPILER_PIN stays in sync with ENGINE_PIN', async () => {
+  const { SUI_COMPILER_PIN } = await import('../dist/move/index.js');
+  const { ENGINE_PIN, pinnedEngineVersion } = await import('../dist/engine/index.js');
+  assert.equal(SUI_COMPILER_PIN, pinnedEngineVersion());
+  assert.equal(ENGINE_PIN.tag, `mainnet-v${SUI_COMPILER_PIN}`);
+});
+
+test('GAP 10: probeSuiCompiler — version, broken named, absent, no PATH fallthrough', async (t) => {
+  const { probeSuiCompiler } = await import('../dist/move/index.js');
+  const good = mockSui(t, 'echo "sui 1.85.3-abc123"');
+  const info = await probeSuiCompiler(good);
+  assert.equal(info.version, '1.85.3-abc123');
+  assert.equal(info.source, 'explicit');
+  assert.match(info.raw, /sui 1\.85\.3/);
+
+  const broken = await probeSuiCompiler(join(EXAMPLE_DIR, 'no-such-sui'));
+  assert.equal(broken.version, null);
+  assert.ok(broken.error, 'broken named binary reports error, not null info');
+
+  const absent = await probeSuiCompiler(undefined, {
+    env: { PATH: '' },
+    allowDevFallback: false,
+  });
+  assert.equal(absent, null);
+
+  // Set-but-broken SUIFORGE_SUI must not fall through to a PATH sui.
+  const envBroken = await probeSuiCompiler(undefined, {
+    env: { SUIFORGE_SUI: join(EXAMPLE_DIR, 'no-such-sui'), PATH: process.env.PATH },
+    allowDevFallback: false,
+  });
+  assert.equal(envBroken.source, 'env');
+  assert.equal(envBroken.version, null);
+});
+
+test('GAP 10: buildPackage records suiVersion; probe failure is not fatal', async (t) => {
+  const dir = tempPackage(t);
+  const versioned = mockSui(
+    t,
+    `if [ "$1" = "--version" ]; then echo "sui 1.85.3-abc123"; exit 0; fi\n` +
+      `printf '%s' '${BUILD_JSON}'`,
+  );
+  const built = await buildPackage(dir, { suiBin: versioned });
+  assert.equal(built.suiVersion, '1.85.3-abc123');
+  assert.match(built.suiVersionRaw, /1\.85\.3/);
+
+  // Mock with no version output (prints build JSON for --version too):
+  // version records null, build still succeeds.
+  const unversioned = mockSui(t, `printf '%s' '${BUILD_JSON}'`);
+  const built2 = await buildPackage(dir, { suiBin: unversioned });
+  assert.equal(built2.suiVersion, null);
+  assert.deepEqual(built2.modules, ['oRzrCw==']);
+});
+
+test('GAP 10: expectedSuiVersion mismatch rejects before compiling', async (t) => {
+  const dir = tempPackage(t);
+  const argsFile = join(dir, 'build-args.txt');
+  const suiBin = mockSui(
+    t,
+    `if [ "$1" = "--version" ]; then echo "sui 1.80.0-abc"; exit 0; fi\n` +
+      `printf '%s\\n' "$@" > ${JSON.stringify(argsFile)}\n` +
+      `printf '%s' '${BUILD_JSON}'`,
+  );
+  await assert.rejects(
+    buildPackage(dir, { suiBin, expectedSuiVersion: '1.85.3' }),
+    /does not match expected 1\.85\.3/,
+  );
+  assert.equal(existsSync(argsFile), false, 'compiler build never ran');
+  // Suffix-tolerant match passes.
+  const ok = await buildPackage(dir, { suiBin, expectedSuiVersion: '1.80.0' });
+  assert.equal(ok.suiVersion, '1.80.0-abc');
+});
+
+test('GAP 10: publish record + journal carry compiler version (not path)', async (t) => {
+  const dir = tempPackage(t);
+  const suiBin = mockSui(
+    t,
+    `if [ "$1" = "--version" ]; then echo "sui 1.85.3-abc123"; exit 0; fi\n` +
+      `printf '%s' '${BUILD_JSON}'`,
+  );
+  const recordPath = join(dir, '.suiforge', 'Pub.fork.toml');
+  const journalEntries = [];
+  const fork = {
+    rpcUrl: 'http://127.0.0.1:19000',
+    logJournal: (kind, detail, digest) => journalEntries.push({ kind, detail, digest }),
+    status: async () => ({ forkedAtCheckpoint: 354795672 }),
+  };
+  const actor = {
+    address: ACTOR,
+    execute: async () => ({
+      digest: 'PublishDigest222',
+      effects: {
+        changedObjects: [
+          { objectId: PKG_ID, inputState: 1, outputState: 3, idOperation: 2, outputOwner: { kind: 4 } },
+          {
+            objectId: CAP_ID,
+            inputState: 1,
+            outputState: 2,
+            idOperation: 2,
+            outputOwner: { kind: 1, address: ACTOR },
+            objectType: '0x2::package::UpgradeCap',
+          },
+        ],
+      },
+    }),
+  };
+  const res = await publishPackage(fork, actor, dir, { suiBin, recordPath });
+  assert.equal(res.built.suiVersion, '1.85.3-abc123');
+  const record = readFileSync(recordPath, 'utf8');
+  assert.ok(record.includes('compiler_version = "1.85.3-abc123"'), record);
+  assert.ok(record.includes('compiler_build_env = "mainnet"'), record);
+  assert.ok(!record.includes(suiBin), 'binary path not recorded');
+  assert.ok(journalEntries.some((e) => /compiler sui 1\.85\.3-abc123/.test(e.detail)));
+});

@@ -1,5 +1,5 @@
 /**
- * forksui.toml — schema descriptor + semantic validation.
+ * suiforge.toml — schema descriptor + semantic validation.
  *
  * `config.ts` answers "does this file parse?"; this module answers "is the
  * parsed (or hand-built) config sane to boot a fork from?". The split is
@@ -11,9 +11,9 @@
  * unpinned checkpoint, empty seed manifest, non-mainnet network, …).
  *
  * Both spellings of the seed keys are accepted — TOML `seed_addresses` /
- * `seed_objects` and the in-memory `ForksuiConfig` camelCase
+ * `seed_objects` and the in-memory `SuiForgeConfig` camelCase
  * `seedAddresses` / `seedObjects` — so the same validator serves the CLI
- * (post-parse), `forksui doctor`, and programmatic callers. Supplying both
+ * (post-parse), `suiforge doctor`, and programmatic callers. Supplying both
  * spellings of one field is an error: silently picking one is how a fork
  * ends up seeded from a stale list.
  *
@@ -22,9 +22,9 @@
  * honest (an unpinned or non-mainnet fork must not read as a pinned
  * mainnet proof).
  */
-import type { ForksuiConfig } from './config.js';
+import type { SuiForgeConfig } from './config.js';
 
-/** Networks the engine can fork. ForkSUI's proof surface is `mainnet`. */
+/** Networks the engine can fork. SuiForge's proof surface is `mainnet`. */
 export const NETWORKS = ['mainnet', 'testnet', 'devnet'] as const;
 export type ForkNetwork = (typeof NETWORKS)[number];
 
@@ -38,10 +38,10 @@ export interface ValidationResult {
 }
 
 export interface ConfigFieldSchema {
-  /** Key as written in forksui.toml. */
+  /** Key as written in suiforge.toml. */
   tomlKey: string;
-  /** Key on the in-memory ForksuiConfig object. */
-  configKey: keyof ForksuiConfig;
+  /** Key on the in-memory SuiForgeConfig object. */
+  configKey: keyof SuiForgeConfig;
   type: 'string' | 'integer' | 'string[]';
   required: boolean;
   /** Applied by parseConfig/loadConfig when the key is absent. */
@@ -58,14 +58,14 @@ export interface ConfigFieldSchema {
 }
 
 /**
- * Machine-readable descriptor of forksui.toml. JSON-serializable (the
- * `enum` tuples serialize as arrays) so `forksui doctor --json`, editor
+ * Machine-readable descriptor of suiforge.toml. JSON-serializable (the
+ * `enum` tuples serialize as arrays) so `suiforge doctor --json`, editor
  * tooling, and docs generators can consume it without importing the
- * validator. `docs/config.md` is the human rendering of this descriptor;
+ * validator. `docs/configuration.md` is the human rendering of this descriptor;
  * keep the two in sync.
  */
 export const CONFIG_SCHEMA = Object.freeze({
-  file: 'forksui.toml',
+  file: 'suiforge.toml',
   format: 'toml-subset',
   /** Flat file: `[section]` headers are rejected by the parser. */
   sections: false,
@@ -160,7 +160,7 @@ const CANONICAL_HEX_LEN = 64;
 const SEED_COUNT_WARN = 100;
 
 /** tomlKey -> configKey, for alias resolution and unknown-key checks. */
-const ALIASES: Record<string, keyof ForksuiConfig> = {
+const ALIASES: Record<string, keyof SuiForgeConfig> = {
   network: 'network',
   checkpoint: 'checkpoint',
   port: 'port',
@@ -172,7 +172,7 @@ const ALIASES: Record<string, keyof ForksuiConfig> = {
 };
 
 /** Display name for messages: always the TOML spelling users edit. */
-const TOML_NAME: Record<keyof ForksuiConfig, string> = {
+const TOML_NAME: Record<keyof SuiForgeConfig, string> = {
   network: 'network',
   checkpoint: 'checkpoint',
   port: 'port',
@@ -193,7 +193,7 @@ function normalizeHex(value: string): string {
 }
 
 /**
- * Validate a config value (parsed forksui.toml, a ForksuiConfig, or any
+ * Validate a config value (parsed suiforge.toml, a SuiForgeConfig, or any
  * hand-built object) without throwing. Returns every error and warning
  * found in one pass; `ok` is true iff there are no errors.
  *
@@ -215,14 +215,14 @@ export function validateConfig(cfg: unknown): ValidationResult {
 
   if (cfg === null || typeof cfg !== 'object' || Array.isArray(cfg)) {
     errors.push(
-      `config must be an object (parsed forksui.toml), got ${describe(cfg)}`,
+      `config must be an object (parsed suiforge.toml), got ${describe(cfg)}`,
     );
     return done();
   }
 
   // Resolve aliases; flag unknown keys and double-spelled fields.
   const raw = cfg as Record<string, unknown>;
-  const fields = new Map<keyof ForksuiConfig, unknown>();
+  const fields = new Map<keyof SuiForgeConfig, unknown>();
   for (const key of Object.keys(raw)) {
     const configKey = ALIASES[key];
     if (configKey === undefined) {
@@ -240,8 +240,8 @@ export function validateConfig(cfg: unknown): ValidationResult {
       fields.set(configKey, raw[key]);
     }
   }
-  const get = (k: keyof ForksuiConfig): unknown => fields.get(k);
-  const present = (k: keyof ForksuiConfig): boolean =>
+  const get = (k: keyof SuiForgeConfig): unknown => fields.get(k);
+  const present = (k: keyof SuiForgeConfig): boolean =>
     fields.has(k) && fields.get(k) !== undefined;
 
   // --- network ---------------------------------------------------------
@@ -309,7 +309,7 @@ export function validateConfig(cfg: unknown): ValidationResult {
   }
 
   // --- seed lists --------------------------------------------------------
-  const seedSets = new Map<keyof ForksuiConfig, Set<string>>();
+  const seedSets = new Map<keyof SuiForgeConfig, Set<string>>();
   for (const key of ['seedAddresses', 'seedObjects'] as const) {
     const name = TOML_NAME[key];
     const set = new Set<string>();

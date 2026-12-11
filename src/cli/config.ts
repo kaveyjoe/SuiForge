@@ -1,5 +1,5 @@
 /**
- * forksui.toml — hand parser, no dependencies.
+ * suiforge.toml — hand parser, no dependencies.
  *
  * Supported subset (everything the contract requires, nothing more):
  *
@@ -17,7 +17,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export interface ForksuiConfig {
+export interface SuiForgeConfig {
   network: string;
   /** Pinned fork checkpoint; undefined = engine picks latest. */
   checkpoint?: number;
@@ -28,7 +28,7 @@ export interface ForksuiConfig {
   whale?: string;
 }
 
-export const DEFAULT_CONFIG: ForksuiConfig = {
+export const DEFAULT_CONFIG: SuiForgeConfig = {
   network: 'mainnet',
   port: 9000,
   seedAddresses: [],
@@ -91,7 +91,7 @@ function parseString(raw: string, key: string, lineNo: number): string {
   const m = /^"((?:[^"\\]|\\.)*)"$/.exec(v) ?? /^'([^']*)'$/.exec(v);
   if (!m) {
     throw new ConfigError(
-      `forksui.toml:${lineNo}: ${key} must be a quoted string, got: ${v}`,
+      `suiforge.toml:${lineNo}: ${key} must be a quoted string, got: ${v}`,
     );
   }
   // Only the escapes a config file plausibly needs.
@@ -104,12 +104,12 @@ function parseInteger(raw: string, key: string, lineNo: number): number {
   const v = raw.trim().replace(/_/g, '');
   if (!/^-?\d+$/.test(v)) {
     throw new ConfigError(
-      `forksui.toml:${lineNo}: ${key} must be an integer, got: ${raw.trim()}`,
+      `suiforge.toml:${lineNo}: ${key} must be an integer, got: ${raw.trim()}`,
     );
   }
   const n = Number(v);
   if (!Number.isSafeInteger(n)) {
-    throw new ConfigError(`forksui.toml:${lineNo}: ${key} is too large: ${v}`);
+    throw new ConfigError(`suiforge.toml:${lineNo}: ${key} is too large: ${v}`);
   }
   return n;
 }
@@ -118,7 +118,7 @@ function parseStringArray(raw: string, key: string, lineNo: number): string[] {
   const v = raw.trim();
   if (!v.startsWith('[') || !v.endsWith(']')) {
     throw new ConfigError(
-      `forksui.toml:${lineNo}: ${key} must be an array of strings, got: ${v}`,
+      `suiforge.toml:${lineNo}: ${key} must be an array of strings, got: ${v}`,
     );
   }
   const inner = v.slice(1, -1).trim();
@@ -129,7 +129,7 @@ function parseStringArray(raw: string, key: string, lineNo: number): string[] {
     const m = /^\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*(,|$)/.exec(rest);
     if (!m) {
       throw new ConfigError(
-        `forksui.toml:${lineNo}: ${key} entries must be quoted strings, near: ${rest.slice(0, 40)}`,
+        `suiforge.toml:${lineNo}: ${key} entries must be quoted strings, near: ${rest.slice(0, 40)}`,
       );
     }
     items.push(parseString(m[1], key, lineNo));
@@ -144,18 +144,18 @@ function parseStringArray(raw: string, key: string, lineNo: number): string[] {
 function checkAddress(value: string, key: string, lineNo: number): string {
   if (!ADDRESS_RE.test(value)) {
     throw new ConfigError(
-      `forksui.toml:${lineNo}: ${key} entry is not a Sui address/object id (0x + hex): ${value}`,
+      `suiforge.toml:${lineNo}: ${key} entry is not a Sui address/object id (0x + hex): ${value}`,
     );
   }
   return value.toLowerCase();
 }
 
 /**
- * Parse forksui.toml text into a config with defaults applied.
+ * Parse suiforge.toml text into a config with defaults applied.
  * Throws ConfigError with a line number on any problem.
  */
-export function parseConfig(text: string): ForksuiConfig {
-  const cfg: ForksuiConfig = {
+export function parseConfig(text: string): SuiForgeConfig {
+  const cfg: SuiForgeConfig = {
     ...DEFAULT_CONFIG,
     seedAddresses: [],
     seedObjects: [],
@@ -182,31 +182,31 @@ export function parseConfig(text: string): ForksuiConfig {
     }
   }
   if (buf !== '') {
-    throw new ConfigError(`forksui.toml:${bufLine}: unterminated array`);
+    throw new ConfigError(`suiforge.toml:${bufLine}: unterminated array`);
   }
 
   for (const { text: line, lineNo } of logical) {
     const trimmed = line.trim();
     if (trimmed.startsWith('[')) {
       throw new ConfigError(
-        `forksui.toml:${lineNo}: sections are not supported; forksui.toml is flat (network, checkpoint, port, seed_addresses, seed_objects, whale)`,
+        `suiforge.toml:${lineNo}: sections are not supported; suiforge.toml is flat (network, checkpoint, port, seed_addresses, seed_objects, whale)`,
       );
     }
     const eq = trimmed.indexOf('=');
     if (eq === -1) {
       throw new ConfigError(
-        `forksui.toml:${lineNo}: expected key = value, got: ${trimmed}`,
+        `suiforge.toml:${lineNo}: expected key = value, got: ${trimmed}`,
       );
     }
     const key = trimmed.slice(0, eq).trim();
     const rawValue = trimmed.slice(eq + 1);
     if (!KNOWN_KEYS.has(key)) {
       throw new ConfigError(
-        `forksui.toml:${lineNo}: unknown key "${key}" (known: ${[...KNOWN_KEYS].join(', ')})`,
+        `suiforge.toml:${lineNo}: unknown key "${key}" (known: ${[...KNOWN_KEYS].join(', ')})`,
       );
     }
     if (seen.has(key)) {
-      throw new ConfigError(`forksui.toml:${lineNo}: duplicate key "${key}"`);
+      throw new ConfigError(`suiforge.toml:${lineNo}: duplicate key "${key}"`);
     }
     seen.add(key);
 
@@ -214,14 +214,17 @@ export function parseConfig(text: string): ForksuiConfig {
       case 'network': {
         cfg.network = parseString(rawValue, key, lineNo);
         if (cfg.network === '') {
-          throw new ConfigError(`forksui.toml:${lineNo}: network must not be empty`);
+          throw new ConfigError(`suiforge.toml:${lineNo}: network must not be empty`);
         }
         break;
       }
       case 'checkpoint': {
         const n = parseInteger(rawValue, key, lineNo);
-        if (n < 0) {
-          throw new ConfigError(`forksui.toml:${lineNo}: checkpoint must be >= 0`);
+        if (n <= 0) {
+          throw new ConfigError(
+            `suiforge.toml:${lineNo}: checkpoint must be positive (> 0), got ${n}; ` +
+              'omit checkpoint to fork the latest checkpoint',
+          );
         }
         cfg.checkpoint = n;
         break;
@@ -230,7 +233,7 @@ export function parseConfig(text: string): ForksuiConfig {
         const n = parseInteger(rawValue, key, lineNo);
         if (n < 1 || n > 65535) {
           throw new ConfigError(
-            `forksui.toml:${lineNo}: port must be 1-65535, got ${n}`,
+            `suiforge.toml:${lineNo}: port must be 1-65535, got ${n}`,
           );
         }
         cfg.port = n;
@@ -254,12 +257,12 @@ export function parseConfig(text: string): ForksuiConfig {
   return cfg;
 }
 
-/** Render a config back to forksui.toml text (used by `forksui init`). */
-export function renderConfig(cfg: ForksuiConfig): string {
+/** Render a config back to suiforge.toml text (used by `suiforge init`). */
+export function renderConfig(cfg: SuiForgeConfig): string {
   const arr = (xs: string[]) =>
     xs.length === 0 ? '[]' : `[${xs.map((x) => `"${x}"`).join(', ')}]`;
   const lines = [
-    '# ForkSUI — exact state, exact execution.',
+    '# SuiForge — exact state, exact execution.',
     '# Not exact network, time, randomness, or economics.',
     `network = "${cfg.network}"`,
   ];
@@ -274,20 +277,20 @@ export function renderConfig(cfg: ForksuiConfig): string {
 }
 
 export interface LoadedConfig {
-  config: ForksuiConfig;
-  /** Absolute path of forksui.toml, or null when defaults are in use. */
+  config: SuiForgeConfig;
+  /** Absolute path of suiforge.toml, or null when defaults are in use. */
   configPath: string | null;
-  /** <cwd>/.forksui */
+  /** <cwd>/.suiforge */
   stateDir: string;
   dataDir: string;
   runsDir: string;
   binDir: string;
 }
 
-/** Load <cwd>/forksui.toml if present; otherwise defaults (configPath null). */
+/** Load <cwd>/suiforge.toml if present; otherwise defaults (configPath null). */
 export function loadConfig(cwd: string): LoadedConfig {
-  const configPath = join(cwd, 'forksui.toml');
-  const stateDir = join(cwd, '.forksui');
+  const configPath = join(cwd, 'suiforge.toml');
+  const stateDir = join(cwd, '.suiforge');
   const base = {
     stateDir,
     dataDir: join(stateDir, 'data'),

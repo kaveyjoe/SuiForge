@@ -1,5 +1,5 @@
 /**
- * ForkSUI oracle-refresh hardening (engineer #20).
+ * SuiForge oracle-refresh hardening (engineer #20).
  *
  * Gate 0 Run 2 finding: on a pinned fork, oracle prices go stale — a Navi
  * borrow aborted `1502 invalid_price` with the asset price ~6,137 s old
@@ -75,7 +75,7 @@ export class StaleOracleError extends Error {
 }
 
 function inputError(message: string): OracleInputError {
-  return new OracleInputError(`ForkSUI oracle: ${message}`);
+  return new OracleInputError(`SuiForge oracle: ${message}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -402,10 +402,10 @@ export function formatDuration(ms: number): string {
 
 /** One line per asset plus a header — paste-ready for logs and reports. */
 export function formatStalenessReport(verdicts: readonly StalenessVerdict[]): string {
-  if (verdicts.length === 0) return 'ForkSUI oracle: no price readings checked.';
+  if (verdicts.length === 0) return 'SuiForge oracle: no price readings checked.';
   const summary = summarizeStaleness(verdicts);
   const lines = [
-    `ForkSUI oracle: ${summary.fresh}/${summary.total} prices usable at fork time ` +
+    `SuiForge oracle: ${summary.fresh}/${summary.total} prices usable at fork time ` +
       `${verdicts[0].forkTimestampMs}` +
       (summary.allUsable ? '.' : ` — unusable: ${summary.unusableAssets.join(', ')}.`),
   ];
@@ -517,7 +517,7 @@ export function explainStaleOracleAbort(
   const code = extractMoveAbortCode(err);
   const plan = verdicts && verdicts.length > 0 ? planOracleRefresh(verdicts, planOpts) : null;
   const message =
-    `ForkSUI oracle: stale-oracle fence${code !== null ? ` (abort ${code} invalid_price)` : ' (invalid_price)'} — ` +
+    `SuiForge oracle: stale-oracle fence${code !== null ? ` (abort ${code} invalid_price)` : ' (invalid_price)'} — ` +
     'keepers are not forked, so prices froze at the pin and aged past their validity window. ' +
     'This fences price-dependent legs (borrow/liquidate); it is not by itself a protocol bug, ' +
     'and warping makes it worse, never better.' +
@@ -676,7 +676,7 @@ export function assertVerdictsFresh(
   if (plan.staleAssets.length > 0) {
     throw new StaleOracleError(
       `${formatStalenessReport(verdicts)}\n` +
-        `ForkSUI oracle: refusing to proceed — ${plan.staleAssets.length} price(s) unusable ` +
+        `SuiForge oracle: refusing to proceed — ${plan.staleAssets.length} price(s) unusable ` +
         `(${plan.staleAssets.join(', ')}). This is the stale-oracle fence (Navi abort 1502 ` +
         `invalid_price), not yet a finding. Plan (${plan.strategy}): ${plan.steps.join(' ')} ` +
         `Stamp impact: ${plan.stampImpact}.` +
@@ -899,8 +899,8 @@ export function verifyOracleRefresh(
     stillUnusable,
     notAdvanced,
     message: ok
-      ? `ForkSUI oracle: refresh verified — all ${before.length} asset(s) fresh with advanced timestamps.`
-      : `ForkSUI oracle: refresh did NOT clear the fence — still unusable: ` +
+      ? `SuiForge oracle: refresh verified — all ${before.length} asset(s) fresh with advanced timestamps.`
+      : `SuiForge oracle: refresh did NOT clear the fence — still unusable: ` +
         `${stillUnusable.join(', ') || 'none'}; timestamp not advanced: ${notAdvanced.join(', ') || 'none'}. ` +
         'Check asset-id mapping and that the refresh wrote the feed the protocol reads.',
   };
@@ -1056,7 +1056,7 @@ export function validateOracleSeedClosure(
 
 /** Render the checklist + plan as a pre-flight list for logs/reports. */
 export function formatOracleRefreshChecklist(plan?: OracleRefreshPlan): string {
-  const lines = ['ForkSUI oracle seed-closure / refresh checklist:'];
+  const lines = ['SuiForge oracle seed-closure / refresh checklist:'];
   for (const item of ORACLE_SEED_CLOSURE_ITEMS) {
     lines.push(`  [ ] ${item.label}${item.required ? '' : ' (strategy-dependent)'} — ${item.verify}`);
   }

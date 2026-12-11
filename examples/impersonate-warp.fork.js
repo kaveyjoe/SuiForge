@@ -1,26 +1,26 @@
 // impersonate-warp.fork.js — impersonation, deal, and warp.
 //
 // Run it against a running fork:
-//   forksui engine pull
-//   forksui init --checkpoint <N>
-//   forksui start
-//   forksui test examples
+//   suiforge engine pull
+//   suiforge init --checkpoint <N>
+//   suiforge start
+//   suiforge test examples/impersonate-warp.fork.js
 //
 // To exercise the impersonation leg you must seed a funded address first:
-// put it in forksui.toml as `whale = "0x…"` AND list it in
+// put it in suiforge.toml as `whale = "0x…"` AND list it in
 // `seed_addresses` (or seed its coin objects via `seed_objects`), restart
 // the fork, and export it here:
 //
-//   FORKSUI_EXAMPLE_WHALE=0x… forksui test examples
+//   SUIFORGE_EXAMPLE_WHALE=0x… suiforge test examples/impersonate-warp.fork.js
 //
 // Seeding warning: enumeration and balances are seed-bounded. An unseeded
 // address enumerates silently empty on the fork — empty means "not
 // seeded", not "holds nothing". Seed what you read.
 //
-// Without FORKSUI_EXAMPLE_WHALE this example verifies the fork is live and
+// Without SUIFORGE_EXAMPLE_WHALE this example verifies the fork is live and
 // skips the impersonation leg instead of failing on a placeholder address.
 
-import { expectBalance } from 'forksui';
+import { expectBalance } from 'suiforge';
 import { Transaction } from '@mysten/sui/transactions';
 
 const SUI = '0x2::sui::SUI';
@@ -30,11 +30,11 @@ export default async (fork, t) => {
   const status = await fork.status();
   t.assert(status.forkedAtCheckpoint > 0, 'fork is pinned to a mainnet checkpoint');
 
-  const whaleAddress = process.env.FORKSUI_EXAMPLE_WHALE;
+  const whaleAddress = process.env.SUIFORGE_EXAMPLE_WHALE;
   if (!whaleAddress) {
     console.log(
-      'impersonate-warp: FORKSUI_EXAMPLE_WHALE not set — ' +
-        'seed a whale in forksui.toml and re-run to exercise impersonation.',
+      'impersonate-warp: SUIFORGE_EXAMPLE_WHALE not set — ' +
+        'seed a whale in suiforge.toml and re-run to exercise impersonation.',
     );
     return;
   }
@@ -89,18 +89,16 @@ export default async (fork, t) => {
 
   // Balance reads go through the SDK helper: stock getBalance/getCoins are
   // broken against the fork, and every balance read is seed-bounded.
-  // Deal an exact amount to a fresh ephemeral address, then assert it
-  // exactly (the ephemeral's initial funding is SDK-defined, so deal on
-  // top of a known-zero target instead: a second ephemeral is not
-  // guaranteed zero — use the whale-funded deal to a fresh address and
-  // check with a tolerance-free exact assertion only if your SDK funds
-  // ephemerals with a documented amount).
+  // ephemeral() pre-funds a documented EPHEMERAL_DEFAULT_MIST (0.01 SUI),
+  // so after dealing ONE_SUI on top the exact balance is known — assert
+  // it exactly, never swallow the assertion.
+  const EPHEMERAL_DEFAULT_MIST = 10_000_000n;
   const fresh = await fork.ephemeral();
   await fork.deal(fresh.address, ONE_SUI, { from: whaleAddress });
-  await expectBalance(fork, fresh.address, SUI, ONE_SUI).catch(() => {
-    console.log(
-      'impersonate-warp: fresh balance != dealt amount ' +
-        '(ephemeral pre-funding is SDK-defined); skipping exact check',
-    );
-  });
+  await expectBalance(
+    fork,
+    fresh.address,
+    SUI,
+    ONE_SUI + EPHEMERAL_DEFAULT_MIST,
+  );
 };

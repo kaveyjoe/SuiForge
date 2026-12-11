@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Propose a CLI/SDK/runner/report capability for ForkSUI
+about: Propose a CLI/SDK/runner/report capability for SuiForge
 title: "[feature] "
 labels: enhancement
 assignees: ''
@@ -8,7 +8,7 @@ assignees: ''
 
 ## Problem
 
-<!-- What are you trying to prove or test on a fork that ForkSUI makes
+<!-- What are you trying to prove or test on a fork that SuiForge makes
      hard or impossible today? A concrete protocol/PoC shape helps. -->
 
 ## Proposed solution
@@ -21,7 +21,7 @@ assignees: ''
 
 ## Fidelity impact (required)
 
-ForkSUI's contract: *exact state, exact execution — not exact network,
+SuiForge's contract: *exact state, exact execution — not exact network,
 time, randomness, or economics.*
 
 - What would this feature let a user claim, and is that claim true on
@@ -32,7 +32,7 @@ time, randomness, or economics.*
   what stamp (GREEN/YELLOW/RED) should its use in setup vs. exploit
   produce? Unknown/unclassifiable steps must fail closed to RED.
 - Could it ever talk to a non-loopback endpoint, load real keys, or write
-  outside `.forksui/`? (If yes, it needs a very strong argument.)
+  outside `.suiforge/`? (If yes, it needs a very strong argument.)
 
 ## Alternatives considered
 

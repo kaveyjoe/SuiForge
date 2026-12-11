@@ -1,6 +1,6 @@
-// ForkSUI compat balance proxy (engineer #10).
+// SuiForge compat balance proxy (engineer #10).
 //
-// Gate0 evidence (~/workspace/forksui/GATE0-REPORT.md §S5): against a
+// Gate0 evidence (~/workspace/suiforge/GATE0-REPORT.md §S5): against a
 // sui-fork, stock @mysten/sui `getBalance`/`getCoins` throw client-side
 // (`Cannot read properties of undefined (reading 'includes')`, seeded and
 // unseeded), while `listBalances`/`getAllBalances` work, and enumeration of
@@ -172,7 +172,7 @@ export class UnseededAddressError extends Error {
 
   constructor(address: string, seedAddresses: string[]) {
     super(
-      `ForkSUI BalanceProxy: refusing balance read for unseeded address ${address}. ` +
+      `SuiForge BalanceProxy: refusing balance read for unseeded address ${address}. ` +
         'On a sui-fork, an address that was not seeded at boot enumerates ' +
         'silently empty, so a zero/empty answer would be a lie, not a ' +
         'balance. Seed it (engine --address / seedAddresses at fork ' +
@@ -204,7 +204,7 @@ export function normalizeAddress(address: string): string {
   const a = typeof address === 'string' ? address.trim() : '';
   if (!/^0x[0-9a-fA-F]{1,64}$/.test(a)) {
     throw new Error(
-      `ForkSUI BalanceProxy: invalid Sui address ${JSON.stringify(address)} ` +
+      `SuiForge BalanceProxy: invalid Sui address ${JSON.stringify(address)} ` +
         '(expected 0x-prefixed hex, <= 32 bytes)',
     );
   }
@@ -229,7 +229,7 @@ export function normalizeCoinType(coinType: string): string {
   const t = typeof coinType === 'string' ? coinType.trim() : '';
   const fail = (): never => {
     throw new Error(
-      `ForkSUI BalanceProxy: invalid coin type ${JSON.stringify(coinType)} ` +
+      `SuiForge BalanceProxy: invalid coin type ${JSON.stringify(coinType)} ` +
         '(expected 0x<addr>::<module>::<Name>, e.g. 0x2::sui::SUI)',
     );
   };
@@ -311,14 +311,14 @@ export class BalanceProxy {
   ) {
     if (!client || typeof client !== 'object') {
       throw new BalanceProxyUnavailableError(
-        'ForkSUI BalanceProxy: a client-like object is required ' +
+        'SuiForge BalanceProxy: a client-like object is required ' +
           '({ core: { listBalances/getAllBalances, getOwnedObjects } })',
       );
     }
     this.#client = client;
     if (opts === null || typeof opts === 'string' || typeof opts !== 'object') {
       throw new Error(
-        'ForkSUI BalanceProxy: options must be an options object or an ' +
+        'SuiForge BalanceProxy: options must be an options object or an ' +
           'iterable of seed addresses (a bare string is one address, not ' +
           'a seed list — wrap it: [address] or { seedAddresses: [address] })',
       );
@@ -334,7 +334,7 @@ export class BalanceProxy {
       if (list === undefined) continue;
       if (typeof list === 'string' || !isIterableOfStrings(list)) {
         throw new Error(
-          'ForkSUI BalanceProxy: seedAddresses must be an iterable of ' +
+          'SuiForge BalanceProxy: seedAddresses must be an iterable of ' +
             'address strings, not a bare string/value',
         );
       }
@@ -347,7 +347,7 @@ export class BalanceProxy {
         Array.isArray(options.coinMetadata))
     ) {
       throw new Error(
-        'ForkSUI BalanceProxy: coinMetadata must be an object keyed by coin type',
+        'SuiForge BalanceProxy: coinMetadata must be an object keyed by coin type',
       );
     }
     for (const [coinType, metadata] of Object.entries(
@@ -358,7 +358,7 @@ export class BalanceProxy {
       const prior = this.#coinMetadata.get(key);
       if (prior && JSON.stringify(prior) !== JSON.stringify(clean)) {
         throw new Error(
-          `ForkSUI BalanceProxy: conflicting coinMetadata for ${key} ` +
+          `SuiForge BalanceProxy: conflicting coinMetadata for ${key} ` +
             '(same coin type given twice in different address forms with ' +
             'different values); refusing to pick one silently',
         );
@@ -438,7 +438,7 @@ export class BalanceProxy {
     }
     if (offset > all.length) {
       throw new Error(
-        `ForkSUI BalanceProxy: listBalances cursor ${JSON.stringify(cursor)} ` +
+        `SuiForge BalanceProxy: listBalances cursor ${JSON.stringify(cursor)} ` +
           `is past the end (${all.length} balances); refusing to return a ` +
           'silent empty page for a cursor this proxy never issued',
       );
@@ -590,7 +590,7 @@ export class BalanceProxy {
       const total = (totals.get(coinType) ?? 0n) + amount;
       if (total > MAX_U64) {
         throw new BalanceProxyUnavailableError(
-          `ForkSUI BalanceProxy: aggregated balance for ${coinType} ` +
+          `SuiForge BalanceProxy: aggregated balance for ${coinType} ` +
             `exceeds u64 (${total}); upstream entries are inconsistent ` +
             '(e.g. a repeated page) — refusing to report it.',
         );
@@ -611,7 +611,7 @@ export class BalanceProxy {
           const rawType = entry?.coinType ?? entry?.coin_type ?? entry?.type;
           if (typeof rawType !== 'string' || !rawType) {
             throw new BalanceProxyUnavailableError(
-              'ForkSUI BalanceProxy: upstream balance entry has no coin ' +
+              'SuiForge BalanceProxy: upstream balance entry has no coin ' +
                 `type (${JSON.stringify(entry)}); refusing to skip it and ` +
                 'under-report.',
             );
@@ -621,7 +621,7 @@ export class BalanceProxy {
             coinType = normalizeCoinType(rawType);
           } catch {
             throw new BalanceProxyUnavailableError(
-              `ForkSUI BalanceProxy: upstream returned malformed coin ` +
+              `SuiForge BalanceProxy: upstream returned malformed coin ` +
                 `type ${JSON.stringify(rawType)}; refusing to skip it ` +
                 'and under-report.',
             );
@@ -630,7 +630,7 @@ export class BalanceProxy {
             entry.balance ?? entry.totalBalance ?? entry.amount;
           if (rawBalance === undefined || rawBalance === null) {
             throw new BalanceProxyUnavailableError(
-              `ForkSUI BalanceProxy: upstream balance entry for ` +
+              `SuiForge BalanceProxy: upstream balance entry for ` +
                 `${coinType} has no balance field; refusing to report ` +
                 'it as 0.',
             );
@@ -648,7 +648,7 @@ export class BalanceProxy {
       }
     } else {
       throw new BalanceProxyUnavailableError(
-        'ForkSUI BalanceProxy: wrapped client exposes neither ' +
+        'SuiForge BalanceProxy: wrapped client exposes neither ' +
           'core.listBalances/getAllBalances nor core.getOwnedObjects, so ' +
           'no balance can be synthesized (stock getBalance is broken on ' +
           'the fork — Gate0).',
@@ -665,7 +665,7 @@ export class BalanceProxy {
     const getOwnedObjects = this.#method('getOwnedObjects');
     if (!getOwnedObjects) {
       throw new BalanceProxyUnavailableError(
-        'ForkSUI BalanceProxy: wrapped client exposes no ' +
+        'SuiForge BalanceProxy: wrapped client exposes no ' +
           'core.getOwnedObjects, so coin objects cannot be enumerated.',
       );
     }
@@ -692,7 +692,7 @@ export class BalanceProxy {
             id = normalizeAddress(String(rawId));
           } catch {
             throw new BalanceProxyUnavailableError(
-              `ForkSUI BalanceProxy: upstream object has malformed id ` +
+              `SuiForge BalanceProxy: upstream object has malformed id ` +
                 `${JSON.stringify(rawId)}; refusing to enumerate it.`,
             );
           }
@@ -705,7 +705,7 @@ export class BalanceProxy {
           if (prior !== undefined) {
             if (prior !== fingerprint) {
               throw new BalanceProxyUnavailableError(
-                `ForkSUI BalanceProxy: upstream returned object ${id} ` +
+                `SuiForge BalanceProxy: upstream returned object ${id} ` +
                   'twice with different type/version/digest; refusing ' +
                   'to guess which is real.',
               );
@@ -737,7 +737,7 @@ export class BalanceProxy {
         typeof res.hasNextPage !== 'boolean'
       ) {
         throw new BalanceProxyUnavailableError(
-          `ForkSUI BalanceProxy: upstream hasNextPage is ` +
+          `SuiForge BalanceProxy: upstream hasNextPage is ` +
             `${JSON.stringify(res.hasNextPage)}, not a boolean; refusing ` +
             'to guess whether the result is truncated.',
         );
@@ -748,20 +748,20 @@ export class BalanceProxy {
       if (!hasNext) return;
       if (next === null || next === undefined || next === '') {
         throw new BalanceProxyUnavailableError(
-          'ForkSUI BalanceProxy: upstream says hasNextPage but gave no ' +
+          'SuiForge BalanceProxy: upstream says hasNextPage but gave no ' +
             'cursor; refusing to return a silently truncated result.',
         );
       }
       if (typeof next !== 'string' && typeof next !== 'number') {
         throw new BalanceProxyUnavailableError(
-          `ForkSUI BalanceProxy: upstream cursor is not a string ` +
+          `SuiForge BalanceProxy: upstream cursor is not a string ` +
             `(${JSON.stringify(next)}); refusing to guess.`,
         );
       }
       const nextCursor = String(next);
       if (nextCursor === cursor || seen.has(nextCursor)) {
         throw new BalanceProxyUnavailableError(
-          `ForkSUI BalanceProxy: upstream pagination repeated cursor ` +
+          `SuiForge BalanceProxy: upstream pagination repeated cursor ` +
             `${JSON.stringify(nextCursor)}; refusing to return a possibly ` +
             'truncated balance.',
         );
@@ -770,7 +770,7 @@ export class BalanceProxy {
       cursor = nextCursor;
     }
     throw new BalanceProxyUnavailableError(
-      `ForkSUI BalanceProxy: upstream pagination exceeded maxPages=` +
+      `SuiForge BalanceProxy: upstream pagination exceeded maxPages=` +
         `${this.#maxPages}; refusing to return a truncated balance ` +
         '(raise opts.maxPages if this address really has that many pages).',
     );
@@ -803,7 +803,7 @@ function positiveInt(value: number | undefined, fallback: number, label: string)
   if (value === undefined) return fallback;
   if (!Number.isSafeInteger(value) || value <= 0) {
     throw new Error(
-      `ForkSUI BalanceProxy: ${label} must be a positive integer, got ${JSON.stringify(value)}`,
+      `SuiForge BalanceProxy: ${label} must be a positive integer, got ${JSON.stringify(value)}`,
     );
   }
   return value;
@@ -823,7 +823,7 @@ function parseOwnerArgs(
   const raw = ownerOrOptions?.address ?? ownerOrOptions?.owner;
   if (typeof raw !== 'string') {
     throw new Error(
-      'ForkSUI BalanceProxy: owner address is required ' +
+      'SuiForge BalanceProxy: owner address is required ' +
         '(pass a string, or { address } / { owner })',
     );
   }
@@ -838,7 +838,7 @@ function parseOffsetCursor(cursor: string | null | undefined): number {
   if (cursor === undefined || cursor === null || cursor === '') return 0;
   if (!/^\d+$/.test(cursor) || !Number.isSafeInteger(Number(cursor))) {
     throw new Error(
-      `ForkSUI BalanceProxy: invalid listBalances cursor ${JSON.stringify(cursor)} ` +
+      `SuiForge BalanceProxy: invalid listBalances cursor ${JSON.stringify(cursor)} ` +
         '(use the cursor returned by a previous listBalances call)',
     );
   }
@@ -855,13 +855,13 @@ function parseBalance(value: unknown, coinType: string): bigint {
     amount = BigInt(value.trim());
   } else {
     throw new BalanceProxyUnavailableError(
-      `ForkSUI BalanceProxy: upstream returned a non-integer balance ` +
+      `SuiForge BalanceProxy: upstream returned a non-integer balance ` +
         `${JSON.stringify(String(value))} for ${coinType}; refusing to guess.`,
     );
   }
   if (amount < 0n || amount > MAX_U64) {
     throw new BalanceProxyUnavailableError(
-      `ForkSUI BalanceProxy: upstream returned an out-of-u64 balance ` +
+      `SuiForge BalanceProxy: upstream returned an out-of-u64 balance ` +
         `${amount} for ${coinType}; refusing to guess.`,
     );
   }
@@ -889,7 +889,7 @@ function pageEntries(res: any, keys: string[], label: string): any[] {
       if (res[key] !== undefined) {
         if (Array.isArray(res[key])) return res[key];
         throw new BalanceProxyUnavailableError(
-          `ForkSUI BalanceProxy: upstream ${label} page field ` +
+          `SuiForge BalanceProxy: upstream ${label} page field ` +
             `${JSON.stringify(key)} is not an array; refusing to treat ` +
             'it as empty.',
         );
@@ -897,7 +897,7 @@ function pageEntries(res: any, keys: string[], label: string): any[] {
     }
   }
   throw new BalanceProxyUnavailableError(
-    `ForkSUI BalanceProxy: upstream ${label} page has none of ` +
+    `SuiForge BalanceProxy: upstream ${label} page has none of ` +
       `${keys.join('/')} (${JSON.stringify(res)?.slice(0, 200)}); ` +
       'refusing to treat it as empty.',
   );
@@ -930,7 +930,7 @@ function assertObjectOwner(inner: any, owner: string): void {
   }
   if (!matches) {
     throw new BalanceProxyUnavailableError(
-      `ForkSUI BalanceProxy: upstream enumeration for ${owner} returned ` +
+      `SuiForge BalanceProxy: upstream enumeration for ${owner} returned ` +
         `an object owned by ${JSON.stringify(declared)}; refusing to ` +
         'count it toward this address.',
     );
@@ -948,7 +948,7 @@ function coinTypeOfObject(obj: any): string | null {
   if (type === 'package') return null;
   if (typeof type !== 'string' || !type) {
     throw new BalanceProxyUnavailableError(
-      'ForkSUI BalanceProxy: upstream object has no type; refusing to ' +
+      'SuiForge BalanceProxy: upstream object has no type; refusing to ' +
         'assume it is not a coin and under-report.',
     );
   }
@@ -957,7 +957,7 @@ function coinTypeOfObject(obj: any): string | null {
     normalized = normalizeCoinType(type);
   } catch {
     throw new BalanceProxyUnavailableError(
-      `ForkSUI BalanceProxy: upstream object type ${JSON.stringify(type)} ` +
+      `SuiForge BalanceProxy: upstream object type ${JSON.stringify(type)} ` +
         'is malformed; refusing to skip it and under-report.',
     );
   }
@@ -996,7 +996,7 @@ async function coinObjectBalance(obj: any): Promise<bigint> {
           : null;
   if (!bytes || bytes.length !== 40) {
     throw new BalanceProxyUnavailableError(
-      'ForkSUI BalanceProxy: coin object has neither a balance field, ' +
+      'SuiForge BalanceProxy: coin object has neither a balance field, ' +
         'fields.balance, nor exactly-40-byte BCS content to decode; ' +
         'refusing to report it as 0.',
     );
@@ -1017,7 +1017,7 @@ function validateCoinMetadata(
 ): CoinMetadata {
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
     throw new Error(
-      `ForkSUI BalanceProxy: coinMetadata[${JSON.stringify(coinType)}] ` +
+      `SuiForge BalanceProxy: coinMetadata[${JSON.stringify(coinType)}] ` +
         'must be a metadata object',
     );
   }
@@ -1029,7 +1029,7 @@ function validateCoinMetadata(
       metadata.decimals > 255
     ) {
       throw new Error(
-        `ForkSUI BalanceProxy: coinMetadata decimals for ${coinType} ` +
+        `SuiForge BalanceProxy: coinMetadata decimals for ${coinType} ` +
           `must be an integer 0-255 (u8 on chain), got ` +
           `${JSON.stringify(metadata.decimals)}; decimals are never ` +
           'fabricated or rounded here',
@@ -1042,7 +1042,7 @@ function validateCoinMetadata(
     if (value !== undefined) {
       if (typeof value !== 'string') {
         throw new Error(
-          `ForkSUI BalanceProxy: coinMetadata ${key} for ${coinType} ` +
+          `SuiForge BalanceProxy: coinMetadata ${key} for ${coinType} ` +
             `must be a string, got ${JSON.stringify(value)}`,
         );
       }

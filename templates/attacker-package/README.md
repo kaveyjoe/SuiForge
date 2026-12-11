@@ -1,6 +1,6 @@
 # Attacker package template
 
-Starting point for a ForkSUI proof-of-concept exploit package: copy this
+Starting point for a SuiForge proof-of-concept exploit package: copy this
 directory, rename the package in `Move.toml`, and put your exploit entry
 points in `sources/attacker.move` (flash-loan receiver, fake-coin minter,
 callback wrapper, …). The package is meant to interact, across multiple
@@ -12,20 +12,20 @@ For ready-made shapes, see the sibling templates:
 
 ## Publish onto the fork (supported in 0.1.0)
 
-Publish-on-fork is a first-class ForkSUI flow, executed end-to-end in
+Publish-on-fork is a first-class SuiForge flow, executed end-to-end in
 `examples/move-counter`:
 
 ```sh
 # fork running, publisher address seeded at fork start
-forksui publish templates/attacker-package --as <seeded-addr>
+suiforge publish templates/attacker-package --as <seeded-addr>
 ```
 
-Or from a fork test, via the SDK (`publishPackage` from `forksui/move`) —
+Or from a fork test, via the SDK (`publishPackage` from `suiforge/move`) —
 that is how `examples/move-counter/counter.fork.js` does it, and it keeps
 publish inside the taint journal so the stamp can see it. Either way the
 build is compiler-only (`sui move build`; `sui` CLI on PATH or
-`FORKSUI_SUI=/path/to/sui`), the Publish PTB is submitted by ForkSUI, and
-the record lands in `.forksui/Pub.fork.toml` only.
+`SUIFORGE_SUI=/path/to/sui`), the Publish PTB is submitted by SuiForge, and
+the record lands in `.suiforge/Pub.fork.toml` only.
 
 Honest limits: upgrade helpers are unit-tested but have no live e2e yet,
 and custom upgrade policies are not supported. If your PoC needs an
@@ -36,7 +36,7 @@ runs.
 fork.** The fork keeps mainnet chain identity, so the Sui CLI believes the
 fork *is* mainnet and can overwrite your real `Published.toml` `[mainnet]`
 entry — corrupting your mainnet deployment records while you think you
-are only touching a local fork. The same replay hazard is why ForkSUI
+are only touching a local fork. The same replay hazard is why SuiForge
 refuses non-loopback RPC endpoints and never loads real keystore keys.
 Never point real keys at a fork.
 

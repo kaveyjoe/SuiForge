@@ -1,4 +1,4 @@
-// ForkSUI PTB trace formatting — professional rendering of an executed
+// SuiForge PTB trace formatting — professional rendering of an executed
 // transaction result: digest, status/abort decode (structured location),
 // per-command PTB effects, gas breakdown, balance changes (+ net summary),
 // events, changed objects. Text for humans, JSON (`format:'json'` /
@@ -1015,7 +1015,7 @@ export function formatTrace(result: unknown, opts: TraceOptions = {}): string {
   const full = opts.fullIds === true;
   const maxRows = Math.max(1, opts.maxRows ?? 50);
   const { tx, effects } = unwrapResult(result);
-  const lines: string[] = ['ForkSUI trace'];
+  const lines: string[] = ['SuiForge trace'];
 
   // --- header -----------------------------------------------------------
   const digest =

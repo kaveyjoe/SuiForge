@@ -1,4 +1,4 @@
-/// ForkSUI attacker template: flash-loan receiver skeleton.
+/// SuiForge attacker template: flash-loan receiver skeleton.
 ///
 /// The default shape is the hot-potato pattern used by most Sui lenders:
 ///
@@ -13,7 +13,7 @@
 /// to your lender — see README.md "Adapting to a lender" for the shapes.
 ///
 /// Exact state, exact execution — not exact network, time, randomness, or
-/// economics. Publish on a fork only, via ForkSUI publishPackage();
+/// economics. Publish on a fork only, via SuiForge publishPackage();
 /// never `sui client publish` (it believes the fork is mainnet and can
 /// overwrite your real Published.toml [mainnet] entry).
 module flash_loan::receiver;

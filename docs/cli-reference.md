@@ -1,12 +1,12 @@
-# ForkSUI CLI reference
+# SuiForge CLI reference
 
-`forksui` 0.1.0 — mainnet-fork testing for Sui.
+`suiforge` 0.1.0 — mainnet-fork testing for Sui.
 
 > Exact state, exact execution — not exact network, time, randomness, or
 > economics.
 
 This reference is grounded in `src/cli/main.ts` and `src/cli/publish-cmd.ts`
-(and verified against `node bin/forksui --help`). Configuration keys are in
+(and verified against `node bin/suiforge --help`). Configuration keys are in
 [configuration.md](configuration.md); the programmatic API is in
 [sdk-reference.md](sdk-reference.md); cheatcode semantics and the stamp are in
 [cheatcodes.md](cheatcodes.md).
@@ -14,11 +14,11 @@ This reference is grounded in `src/cli/main.ts` and `src/cli/publish-cmd.ts`
 ## Synopsis
 
 ```text
-forksui [--json] <command> [options]
+suiforge [--json] <command> [options]
 
 Commands:
   init [--checkpoint N] [--port P] [--network X] [--force]
-                        write forksui.toml + .forksui/ layout
+                        write suiforge.toml + .suiforge/ layout
   start                 start the fork (prints the fidelity banner)
   stop                  stop the fork (idempotent)
   status                fork status (exit 3 when not running)
@@ -46,19 +46,19 @@ operations (`fork.as`, `fork.deal`; see [cheatcodes.md](cheatcodes.md)).
 ### Working directory and config
 
 Every command operates on the **current working directory**: it reads
-`<cwd>/forksui.toml` if present (otherwise built-in defaults:
+`<cwd>/suiforge.toml` if present (otherwise built-in defaults:
 `network = "mainnet"`, `port = 9000`, no checkpoint pin, no seeds, no whale)
-and keeps state under `<cwd>/.forksui/`. There is no `--config`, `--cwd`, or
-`--port` override on commands other than `init`; change `forksui.toml` (see
+and keeps state under `<cwd>/.suiforge/`. There is no `--config`, `--cwd`, or
+`--port` override on commands other than `init`; change `suiforge.toml` (see
 [configuration.md](configuration.md)).
 
-A malformed `forksui.toml` is a usage error (exit 2) on every command that
-loads it, with a `forksui.toml:<line>:` message.
+A malformed `suiforge.toml` is a usage error (exit 2) on every command that
+loads it, with a `suiforge.toml:<line>:` message.
 
 ### `--json`
 
-`--json` may appear **anywhere** in argv (`forksui --json status`,
-`forksui status --json` are equivalent); all occurrences are stripped before
+`--json` may appear **anywhere** in argv (`suiforge --json status`,
+`suiforge status --json` are equivalent); all occurrences are stripped before
 command parsing. In JSON mode:
 
 - stdout carries exactly one JSON object. Success objects have `"ok": true`
@@ -77,17 +77,17 @@ command parsing. In JSON mode:
 
 ### `--help` / `-h` / `help`, `--version` / `-v` / `version`
 
-- `forksui --help`, `forksui -h`, and `forksui help` print the synopsis above
+- `suiforge --help`, `suiforge -h`, and `suiforge help` print the synopsis above
   to stdout, exit 0. With `--json` they print
   `{"ok": true, "version": "0.1.0", "usage": "<synopsis>"}`.
 - **There is no per-command help.** `--help`/`-h` anywhere after a command
-  (`forksui init --help`, `forksui publish --help`) prints the same global
+  (`suiforge init --help`, `suiforge publish --help`) prints the same global
   synopsis and exits 0 without running the command. This document is the
   per-command reference.
-- `forksui --version`, `-v`, and `version` print `forksui 0.1.0`
+- `suiforge --version`, `-v`, and `version` print `suiforge 0.1.0`
   (`{"ok": true, "version": "0.1.0"}` with `--json`), exit 0.
 - No command at all prints the synopsis to stderr, exit 2. An unknown command
-  prints `forksui: unknown command "<cmd>"` plus the synopsis to stderr,
+  prints `suiforge: unknown command "<cmd>"` plus the synopsis to stderr,
   exit 2.
 
 ### Option parsing rules
@@ -105,30 +105,30 @@ positional argument. `publish` has its own parser with the same rules for
 | --- | --- | --- |
 | 0 | ok | Command succeeded. Includes `stop` when nothing was running, `start` when the fork was already running, `doctor` with warnings but no failures. |
 | 1 | test/script failure | `test` with ≥1 failing test; `run` whose module threw (unless the throw classifies as seed/abort, which is 4). |
-| 2 | usage | Unknown command/option, missing/invalid argument, malformed `forksui.toml`, missing test directory / run file / Move package directory. |
-| 3 | infra | Engine binary not found, fork not running (`status`, `warp`, `advance`), port held by another process (`doctor`), no run records yet (`report`), `init` when `forksui.toml` already exists without `--force`, non-loopback refusal, engine failed to start/answer. |
+| 2 | usage | Unknown command/option, missing/invalid argument, malformed `suiforge.toml`, missing test directory / run file / Move package directory. |
+| 3 | infra | Engine binary not found, fork not running (`status`, `warp`, `advance`), port held by another process (`doctor`), no run records yet (`report`), `init` when `suiforge.toml` already exists without `--force`, non-loopback refusal, engine failed to start/answer. |
 | 4 | seed/abort | Seed-scope failures (unseeded address/object, seed-manifest mismatch, whale cannot fund `deal()`), and Move aborts escaping `run`/`publish`/fork start. |
 
 Errors thrown inside commands are classified (`src/cli/errors.ts`) by name,
 errno, and message patterns; recognised failures append a paste-ready
-`fix:` block (exact command or `forksui.toml` snippet) to the message. In
+`fix:` block (exact command or `suiforge.toml` snippet) to the message. In
 human mode the error goes to stderr; stdout is left for results.
 
 ## Commands
 
-### `forksui init [--checkpoint N] [--port P] [--network X] [--force]`
+### `suiforge init [--checkpoint N] [--port P] [--network X] [--force]`
 
-Writes `forksui.toml` in the current directory, creates the `.forksui/`
-layout (`data/`, `runs/`, `bin/`, plus a `.forksui/.gitignore` containing
+Writes `suiforge.toml` in the current directory, creates the `.suiforge/`
+layout (`data/`, `runs/`, `bin/`, plus a `.suiforge/.gitignore` containing
 `*`), and — only if no `tests/` directory exists yet — writes a runnable
 smoke test at `tests/smoke.fork.js`.
 
 | Flag | Value | Default | Notes |
 | --- | --- | --- | --- |
-| `--checkpoint N` | safe integer, `>= 0` | *(omitted)* | Pin for reproducible reports. Omitted = a commented-out example line is written and the engine forks the latest checkpoint at boot. |
+| `--checkpoint N` | safe integer, `> 0` | *(omitted)* | Pin for reproducible reports. `0` is rejected (exit 2, nothing written). Omitted = a commented-out example line is written and the engine forks the latest checkpoint at boot. |
 | `--port P` | integer 1–65535 | `9000` | Loopback RPC port written to the config. |
-| `--network X` | string | `"mainnet"` | Written verbatim. `init` does not validate it against the `mainnet`/`testnet`/`devnet` enum — a typo boots wrong later, so check it (see [configuration.md](configuration.md#network)). |
-| `--force` | boolean | off | Overwrite an existing `forksui.toml`. Without it, an existing file is an **infra error (exit 3)**: `forksui.toml already exists (use --force to overwrite)`. |
+| `--network X` | string | `"mainnet"` | Validated against the `mainnet`/`testnet`/`devnet` enum before anything is written — a typo exits 2 with no config/layout created (see [configuration.md](configuration.md#network)). |
+| `--force` | boolean | off | Overwrite an existing `suiforge.toml`. Without it, an existing file is an **infra error (exit 3)**: `suiforge.toml already exists (use --force to overwrite)`. |
 
 Seeds and whale are always written empty/commented — edit the file to add
 `seed_addresses`, `seed_objects`, and `whale` before starting (seeding is a
@@ -143,20 +143,20 @@ Human output lists what was created and the next steps. `--json`:
 Exit: 0; 2 on bad flags/values or a positional argument; 3 if the config
 already exists without `--force`.
 
-### `forksui start`
+### `suiforge start`
 
-Starts the fork from `forksui.toml` (or defaults, with a stderr note when no
+Starts the fork from `suiforge.toml` (or defaults, with a stderr note when no
 config file exists) and prints the fidelity banner first — always, in both
 output modes (stderr in JSON mode).
 
 - Requires the engine binary; if none is found it fails with exit 3 and the
-  `forksui engine pull` / `FORKSUI_ENGINE` guidance.
+  `suiforge engine pull` / `SUIFORGE_ENGINE` guidance.
 - **Idempotent**: if a fork is already answering on the configured port, it
   prints `Fork already running.` plus status and exits 0. (If that fork is
   pinned at a different checkpoint than the config, the engine refuses to
   adopt it silently — stop it or change port.)
 - The engine is spawned detached and outlives the CLI; `stop` finds it via
-  `.forksui/state.json`. Engine output goes to `.forksui/engine.log`.
+  `.suiforge/state.json`. Engine output goes to `.suiforge/engine.log`.
 - Seed failures during boot classify to exit 4; other boot failures to 3,
   with the engine log tail in the message.
 
@@ -166,9 +166,9 @@ Human output: `Fork started.` (or `Fork already running.`) then
 "...", "status": {epoch, checkpoint, timestampMs, forkedAtCheckpoint, rpcUrl,
 pid?}}`.
 
-### `forksui stop`
+### `suiforge stop`
 
-Stops the fork recorded in `.forksui/state.json` (SIGTERM, then SIGKILL after
+Stops the fork recorded in `.suiforge/state.json` (SIGTERM, then SIGKILL after
 a grace period; state file removed on success). **Idempotent**: when nothing
 is running it prints `Fork is not running.` and exits 0. It refuses to kill a
 pid that no longer looks like `sui-fork` (pid-reuse guard) and refuses to
@@ -177,12 +177,12 @@ guess a pid when a fork answers but none is recorded (exit 3).
 `--json`: `{"ok": true, "running": false, "stopped": bool}` — `stopped` is
 false when nothing was running.
 
-### `forksui status`
+### `suiforge status`
 
 Prints the running fork's `rpc` / `epoch` / `checkpoint (forked at …)` /
 `time` / `pid`. When no fork is running it prints
-`Fork is not running. Start it with \`forksui start\`.` and exits **3**
-(JSON: `{"ok": false, "running": false}`). This makes `forksui status` safe
+`Fork is not running. Start it with \`suiforge start\`.` and exits **3**
+(JSON: `{"ok": false, "running": false}`). This makes `suiforge status` safe
 to use as a shell probe. `--json` on success:
 `{"ok": true, "running": true, "status": {...}}`.
 
@@ -190,7 +190,7 @@ Note: `checkpoint` is the fork's current local checkpoint (it advances as
 transactions seal); `forkedAtCheckpoint` is the mainnet pin. `epoch` is the
 epoch at the pin — warp does not advance it (see [cheatcodes.md](cheatcodes.md)).
 
-### `forksui warp <seconds>`
+### `suiforge warp <seconds>`
 
 Advances the fork Clock (`0x6`) by `<seconds>` — a positive number, fractions
 allowed (rounded to whole milliseconds, minimum 1 ms). Clock only: epoch,
@@ -209,7 +209,7 @@ CLI warp is outside any test's phase tagging — it moves the clock for
 whatever runs next on that fork. Inside a test, prefer `fork.warp()` so the
 step is taint-logged under the right phase.
 
-### `forksui advance`
+### `suiforge advance`
 
 Seals one new local checkpoint without advancing the Clock. Requires a
 running fork (exit 3 otherwise). No arguments. Human output:
@@ -217,13 +217,13 @@ running fork (exit 3 otherwise). No arguments. Human output:
 `{"ok": true, "status"}`. Post-fork checkpoint numbers are fork-local
 artifacts, not mainnet checkpoints.
 
-### `forksui test [dir] [--no-isolation]`
+### `suiforge test [dir] [--no-isolation]`
 
 Discovers and runs fork tests sequentially against one fork.
 
 - `[dir]` defaults to `tests/` if it exists, else `.`. A nonexistent
   directory is exit 2. Discovery is recursive (skipping `node_modules`,
-  `.forksui`, `.git`, `dist`) and matches `*.fork.js`, `*.fork.mjs`, and
+  `.suiforge`, `.git`, `dist`) and matches `*.fork.js`, `*.fork.mjs`, and
   `*.fork.ts` (the last via Node ≥24 type stripping — erasable syntax only).
   Files run in sorted path order. **No test files found is a failure**, never
   a green run: the runner throws and the command exits non-zero (classified;
@@ -233,15 +233,15 @@ Discovers and runs fork tests sequentially against one fork.
   functions, `[name, fn]` pairs, or `{name, run}` / `{name, fn}` /
   `{name, test}` objects. A module exporting none of these, or an import
   failure, is a failed test with the reason — not a crash of the run.
-  `t` is the helper set from `forksui/test` (`t.assert`, `t.assertEqual`,
+  `t` is the helper set from `suiforge/test` (`t.assert`, `t.assertEqual`,
   `t.expectAbort`, `t.expectEvent`, `t.expectBalance`, `t.expectObject`;
-  see [sdk-reference.md](sdk-reference.md#forksuitest--test-runner)).
+  see [sdk-reference.md](sdk-reference.md#suiforgetest--test-runner)).
 - **Fork acquisition**: if a fork is already running on the configured port,
   the command attaches to it and leaves it running afterwards. Otherwise it
-  boots its own fork from `forksui.toml` (banner printed; engine binary
+  boots its own fork from `suiforge.toml` (banner printed; engine binary
   required, exit 3 without one) and closes it when done.
 - **Isolation**: per-test snapshot/revert is on by default **only when the
-  command booted the fork itself**. When attached to a `forksui start` fork,
+  command booted the fork itself**. When attached to a `suiforge start` fork,
   isolation is off (snapshot/revert need an owned engine) and tests share
   state. `--no-isolation` forces shared state in owned mode too — use it when
   entries deliberately build on each other. A snapshot failure runs the test
@@ -253,8 +253,8 @@ Discovers and runs fork tests sequentially against one fork.
 Output: `[PASS] name (gas: N, Xms)` / `[FAIL] name: detail` lines (gas and
 duration omitted when not measured — never fabricated; warnings always
 shown), a `N passed, M failed` summary, the mainnet-equivalence stamp, and
-the paths of the run record (`.forksui/runs/run-*.json`) and generated report
-(`.forksui/runs/run-*.md`). Both files are written even when tests fail.
+the paths of the run record (`.suiforge/runs/run-*.json`) and generated report
+(`.suiforge/runs/run-*.md`). Both files are written even when tests fail.
 `--json`: `{"ok": true, "passed", "failed", "tests": [{name, ok, detail?,
 warning?, gasUsed?, durationMs?}], "attached": bool, "stamp": {color,
 reasons, summary}, "recordPath", "reportPath"}`. Note `"ok": true` means the
@@ -263,7 +263,7 @@ command ran; test outcome is in `passed`/`failed` and the exit code.
 Exit: 0 when every test passes; 1 when any test fails; 2 for usage errors;
 3/4 for infra/seed failures while acquiring the fork.
 
-### `forksui run <file>`
+### `suiforge run <file>`
 
 Runs one module against a fork: the file must **default-export a function**
 `(fork) => {}` (async or not). Unlike `test`, there is no `t` helpers
@@ -272,7 +272,7 @@ close behaviour) is identical to `test`; there is no isolation flag.
 
 A missing file or a module without a function default export is exit 2,
 checked before any fork is acquired. The run always writes a run record and
-report (`.forksui/runs/run-*.json` / `.md`), pass or fail, and prints the
+report (`.suiforge/runs/run-*.json` / `.md`), pass or fail, and prints the
 stamp on success.
 
 Exit: 0 on success; 1 when the module throws; **4 when the throw classifies
@@ -281,13 +281,13 @@ as a seed/abort failure** (e.g. an uncaught Move abort). `--json` success:
 failure: `{"ok": false, "error": {"exitCode", "message"}, "recordPath",
 "reportPath"}`.
 
-### `forksui publish <dir> --as <addr>`
+### `suiforge publish <dir> --as <addr>`
 
 Publishes a Move package onto the **already-running** fork, impersonating
 `<addr>` (empty signatures). It never starts or stops a fork, and it can
 never target mainnet: it attaches to `http://127.0.0.1:<port from
-forksui.toml>` and the SDK refuses non-loopback endpoints before any client
-exists. Start the fork first (`forksui start`); if nothing answers, the
+suiforge.toml>` and the SDK refuses non-loopback endpoints before any client
+exists. Start the fork first (`suiforge start`); if nothing answers, the
 command fails with exit 3 and start guidance.
 
 - `<dir>` is the package directory containing `Move.toml` (relative to cwd
@@ -298,12 +298,17 @@ command fails with exit 3 and start guidance.
   plus address balance. Missing/invalid/duplicate `--as` is exit 2.
 - Compilation uses the Sui CLI as **compiler only**
   (`sui move build --dump-bytecode-as-base64 --no-tree-shaking --build-env
-  mainnet`, retrying without `--build-env` on old CLIs). ForkSUI never runs
-  `sui client publish`. Binary discovery: `$FORKSUI_SUI`, then `sui` on
+  mainnet`, retrying without `--build-env` on old CLIs). SuiForge never runs
+  `sui client publish`. Binary discovery: `$SUIFORGE_SUI`, then `sui` on
   `PATH` (see [configuration.md](configuration.md#environment-variables)).
   If compilation creates or modifies `<dir>/Published.toml`, the command
-  refuses — that file is your real mainnet deployment record.
-- The publish record is appended to `.forksui/Pub.fork.toml`. The package ID
+  refuses — that file is your real mainnet deployment record. The
+  compiler version is probed (`sui --version`, pinned compiler 1.85.3)
+  and recorded in the journal and publish record
+  (`compiler_version`/`compiler_build_env`); output carries
+  `compilerVersion` (`--json`) / a `compiler:` line. A set-but-broken
+  `SUIFORGE_SUI` is reported broken, never replaced via `PATH`.
+- The publish record is appended to `.suiforge/Pub.fork.toml`. The package ID
   is a fork-local artifact, not a mainnet deployment; linkage is against the
   real mainnet framework and dependencies at the pin.
 
@@ -319,13 +324,13 @@ publish transaction aborts.
 
 Note: `publish` does not write a run record or stamp — the impersonation is
 setup for whatever test you run next, and that test's journal is what gets
-stamped. Publishing from inside a test (`publishPackage` from `forksui/move`)
+stamped. Publishing from inside a test (`publishPackage` from `suiforge/move`)
 keeps it inside the journal instead.
 
-### `forksui report [--out <file>]`
+### `suiforge report [--out <file>]`
 
 Regenerates the Markdown report from the **latest** run record in
-`.forksui/runs/` (newest `*.json` by modification time). It does not need a
+`.suiforge/runs/` (newest `*.json` by modification time). It does not need a
 running fork and does not re-run anything.
 
 - Default output path: the record path with `.json` replaced by `.md`
@@ -334,41 +339,51 @@ running fork and does not re-run anything.
   `--out=<file>` also works).
 - `--out -` prints the Markdown to stdout. With `--json` it prints
   `{"ok": true, "recordPath", "markdown"}` instead.
-- No run records yet is exit 3: `no run records yet — run \`forksui test\`
-  or \`forksui run <file>\` first`. An unreadable/corrupt latest record is
+- No run records yet is exit 3: `no run records yet — run \`suiforge test\`
+  or \`suiforge run <file>\` first`. An unreadable/corrupt latest record is
   also exit 3.
 
 `--json` (file mode): `{"ok": true, "recordPath", "reportPath"}`.
 
-### `forksui doctor`
+### `suiforge doctor`
 
 Runs a health board and prints one line per check (`✓` ok, `!` warn, `✗`
 fail), then `Doctor: ready.` or `Doctor: N problem(s) to fix.`
 
 | Check | ok | warn | fail |
 | --- | --- | --- | --- |
-| `node` | Node ≥24 | Node 20–23 (`ForkSUI targets Node 24`) | Node <20 |
-| `config` | `forksui.toml` present and parses (detail shows network/port/checkpoint/seed counts) | no `forksui.toml` — defaults in use | config file fails to parse |
-| `engine binary` | binary found (detail shows path + pinned tag) | — | not found, or engine module failed to load |
+| `node` | Node ≥24 | Node 20–23 (`SuiForge targets Node 24`) | Node <20 |
+| `config` | `suiforge.toml` present and parses (detail shows network/port/checkpoint/seed counts) | no `suiforge.toml` — defaults in use | config file fails to parse |
+| `config semantics` | semantic validation passed | warnings only (unpinned checkpoint, no seeds, non-mainnet, …) | semantic errors (bogus network, whale not seeded, …) |
+| `engine binary` | binary found + authorised (detail shows path, source, sha256, pin-or-user-named) | — | not found, refused by the digest/provenance gate, or engine module failed to load |
+| `engine binary-exists` / `engine binary-executable` / `engine binary-digest` | present, executable, digest-verified (ambient) or user-named with digest recorded | — | missing / not executable / ambient binary fails the pin (reported, never executed) |
+| `engine version-runs` / `engine version-matches-pin` | `--version` runs and matches the pinned engine version | — | does not run (wrong-arch/non-Linux ELF is the usual cause), unparseable, or version mismatch |
+| `engine port` | free, or in use by a responding fork | — | in use by a non-fork process |
+| `engine platform` | host and binary format match (or a pull would fetch a matching pinned ELF) | — | Linux ELF on macOS/Windows or wrong CPU architecture — cannot run natively here |
+| `sui compiler` | found, version matches the pinned compiler (1.85.3) | not found, version mismatch, or unprobeable — **warn-only**, never fails doctor (compiler is only needed for Move publish/upgrade) | — |
 | `rpc loopback` | configured port forms a loopback URL | — | loopback assertion failed |
 | `port` | free, or in use by the running fork | — | in use by another process |
-| `state dir` | `.forksui/` exists and is writable | does not exist yet (init/start creates it) | exists but not writable |
+| `state dir` | `.suiforge/` exists and is writable | does not exist yet (init/start creates it) | exists but not writable |
 
 Warnings do not fail doctor. Exit: 0 when no check fails; 3 otherwise.
 `--json`: `{"ok": bool, "checks": [{"name", "status": "ok"|"warn"|"fail",
 "detail"}]}`.
 
-What doctor does **not** do in 0.1.0: it does not run the semantic config
-validator (`validateConfig` — e.g. whale-not-seeded, non-mainnet network,
-unpinned checkpoint produce no doctor warning), does not execute the engine
-binary to verify its version/architecture, and does not check for the Sui
-compiler CLI. A green doctor means "ready to try `start`", not "the config
-means what you think" — read [configuration.md](configuration.md) for the
-semantic rules.
+Doctor runs the semantic config validator, the full engine health
+board (including executing `--version` — but only on a binary that
+passed the digest/provenance gate; an unverified ambient binary is
+reported, never probe-executed), and the warn-only compiler check. A
+green doctor means the config means what you think, the engine binary
+is the pinned build (or a user-named one, named as such) that can run
+on this platform, and the port is usable. Semantic enforcement itself
+happens on `init`/`start`/`test`/`run`/`publish` (exit 2);
+`stop`/`status`/`warp`/`advance`/`report`/`engine` are not
+semantically gated, and `stop` works even with an unparseable config
+(via the recorded state pid).
 
-### `forksui engine pull`
+### `suiforge engine pull`
 
-Downloads the pinned `sui-fork` engine into `.forksui/bin/` **without
+Downloads the pinned `sui-fork` engine into `.suiforge/bin/` **without
 Docker**: anonymous Docker Hub registry token → `mysten/sui-tools` image
 manifest → the layer containing `usr/local/bin/sui-fork` → sha256
 verification against the pin → extract just that file. On amd64 the pin is
@@ -383,27 +398,27 @@ Human output: `Engine installed: <path>`, `version:`, `digest:`.
 "manifestDigest", "layerDigest"}}`.
 
 Exit: 0; 2 on extra arguments; 3 on download/verification failure
-(classified). `engine pull` creates the `.forksui/` layout if needed and
-works without a `forksui.toml`.
+(classified). `engine pull` creates the `.suiforge/` layout if needed and
+works without a `suiforge.toml`.
 
-### `forksui engine status`
+### `suiforge engine status`
 
 Reports the discovered engine binary, its `--version` output (first line;
 `unknown` if the binary does not answer `--version` within 5 s), the pinned
 tag, and whether a fork is currently running on the configured port.
 
 Human output when installed: `engine:` / `version:` / `pinned:` / `fork:`
-lines; when not: `engine:  not installed — run \`forksui engine pull\`` plus
+lines; when not: `engine:  not installed — run \`suiforge engine pull\`` plus
 `pinned:`. `--json`: `{"ok": bool, "installed": bool, "path" (or null),
 "version" (or null), "pin": {...}, "forkRunning": bool}`.
 
-Exit: 0 when a binary is installed; **3 when none is found**. `forksui
+Exit: 0 when a binary is installed; **3 when none is found**. `suiforge
 engine` with no or an unknown subcommand is exit 2
-(`usage: forksui engine pull|status`).
+(`usage: suiforge engine pull|status`).
 
 Binary discovery order (shared by all commands): explicit path (SDK only) →
-`$FORKSUI_ENGINE` → `./.forksui/bin/sui-fork` → `~/.forksui/bin/sui-fork` →
-`sui-fork` on `PATH`. A set-but-not-executable `$FORKSUI_ENGINE` returns
+`$SUIFORGE_ENGINE` → `./.suiforge/bin/sui-fork` → `~/.suiforge/bin/sui-fork` →
+`sui-fork` on `PATH`. A set-but-not-executable `$SUIFORGE_ENGINE` returns
 "not found" rather than silently falling through to a different binary — fix
 or unset it. See [configuration.md](configuration.md#environment-variables).
 
@@ -411,22 +426,22 @@ or unset it. See [configuration.md](configuration.md#environment-variables).
 
 | Path | Written by | Notes |
 | --- | --- | --- |
-| `forksui.toml` | `init` | Commit it — pin + seeds are part of the proof. |
-| `.forksui/data/` | engine (`start`, owned `test`/`run`) | Fork chain data; persists across stop/start. Contains the immutable seed manifest: changing checkpoint/network/seeds against existing data does not re-fork in place — stop and move `data/` aside. |
-| `.forksui/state.json` | `start` (and warp/advance refresh) | pid, rpcUrl, port, network, checkpoints, seeds. Removed by `stop`. |
-| `.forksui/engine.log` | engine spawn | Appended across starts; first place to look on boot failure. |
-| `.forksui/runs/run-*.json` / `.md` | `test`, `run`, `report` | Run record + generated report. |
-| `.forksui/bin/sui-fork` | `engine pull` | Pinned engine binary. |
-| `.forksui/Pub.fork.toml` | `publish` | Fork-local publish records. Never `Published.toml`. |
-| `.forksui/.gitignore` | `init`/`start`/`test`/`run`/`engine pull` layout step | Contains `*` so state is never committed by accident. |
+| `suiforge.toml` | `init` | Commit it — pin + seeds are part of the proof. |
+| `.suiforge/data/` | engine (`start`, owned `test`/`run`) | Fork chain data; persists across stop/start. Contains the immutable seed manifest: changing checkpoint/network/seeds against existing data does not re-fork in place — stop and move `data/` aside. |
+| `.suiforge/state.json` | `start` (and warp/advance refresh) | pid, rpcUrl, port, network, checkpoints, seeds. Removed by `stop`. |
+| `.suiforge/engine.log` | engine spawn | Appended across starts; first place to look on boot failure. |
+| `.suiforge/runs/run-*.json` / `.md` | `test`, `run`, `report` | Run record + generated report. |
+| `.suiforge/bin/sui-fork` | `engine pull` | Pinned engine binary. |
+| `.suiforge/Pub.fork.toml` | `publish` | Fork-local publish records. Never `Published.toml`. |
+| `.suiforge/.gitignore` | `init`/`start`/`test`/`run`/`engine pull` layout step | Contains `*` so state is never committed by accident. |
 | `tests/smoke.fork.js` | `init` (only when `tests/` did not exist) | Starter smoke test. |
 
 Snapshot data for SDK-owned forks lives beside the data dir as
-`<dataDir>.snapshots/<id>` (`.forksui/data.snapshots/` by default).
+`<dataDir>.snapshots/<id>` (`.suiforge/data.snapshots/` by default).
 
 ## Environment variables
 
-The CLI itself reads two: `FORKSUI_ENGINE` (engine binary path) and
-`FORKSUI_SUI` (Sui compiler path, for `publish`). Full semantics, discovery
+The CLI itself reads two: `SUIFORGE_ENGINE` (engine binary path) and
+`SUIFORGE_SUI` (Sui compiler path, for `publish`). Full semantics, discovery
 order, and the example-only variables are in
 [configuration.md](configuration.md#environment-variables).

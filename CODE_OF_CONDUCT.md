@@ -62,7 +62,7 @@ representative at an online or offline event.
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement via GitHub:
 open a private report through the repository's Security tab
-(<https://github.com/kaveyjoe/ForkSUI/security/advisories/new>) or contact
+(<https://github.com/kaveyjoe/SuiForge/security/advisories/new>) or contact
 the maintainer through GitHub (<https://github.com/kaveyjoe>). Please do not
 post conduct reports, or other people's private information, in public
 issues.

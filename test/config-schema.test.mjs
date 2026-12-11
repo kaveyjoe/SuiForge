@@ -177,7 +177,7 @@ test('all problems are collected in one pass', () => {
 });
 
 test('CONFIG_SCHEMA describes every key and is JSON-serializable', () => {
-  assert.equal(CONFIG_SCHEMA.file, 'forksui.toml');
+  assert.equal(CONFIG_SCHEMA.file, 'suiforge.toml');
   assert.equal(CONFIG_SCHEMA.sections, false);
   assert.equal(CONFIG_SCHEMA.additionalProperties, false);
   assert.deepEqual(

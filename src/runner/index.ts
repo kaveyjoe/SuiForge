@@ -1,4 +1,4 @@
-// ForkSUI test runner (CONTRACTS.md §D + Steer §G).
+// SuiForge test runner.
 //
 // Discovers `*.fork.js` / `*.fork.mjs` / `*.fork.ts` files and runs them
 // sequentially against a single fork, forge-test style: per-test
@@ -55,6 +55,15 @@ export interface RunForkTestsOptions {
    * un-isolated with a loud warning on every result.
    */
   isolation?: boolean;
+  /**
+   * Include `acceptance/` subdirectories in discovery. Default false:
+   * acceptance scaffolds are opt-in (guarded, seeded, env-driven) and
+   * must never be swept into a default `suiforge test` run, where an
+   * unguarded scaffold could fake-pass. Pointing `dir` directly at an
+   * acceptance directory (or a single scaffold file) always includes
+   * it — that is the explicit opt-in.
+   */
+  includeAcceptance?: boolean;
 }
 
 export type ObjectPredicate =
@@ -123,9 +132,18 @@ export type ForkTestEntry =
   | { name: string; test: ForkTestFn };
 
 const FORK_FILE = /\.fork\.(?:js|mjs|ts)$/;
-const SKIP_DIRS = new Set(['node_modules', '.forksui', '.git', 'dist']);
+const SKIP_DIRS = new Set(['node_modules', '.suiforge', '.git', 'dist']);
 
 let importCounter = 0;
+
+function safeString(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    // Object.create(null), throwing toString, revoked proxy, …
+    return '<unprintable>';
+  }
+}
 
 function stringify(value: unknown): string {
   if (typeof value === 'bigint') return `${value}n`;
@@ -133,24 +151,71 @@ function stringify(value: unknown): string {
     const s = JSON.stringify(value, (_k, v) =>
       typeof v === 'bigint' ? `${v}n` : v,
     );
-    return s === undefined ? String(value) : s;
+    return s === undefined ? safeString(value) : s;
   } catch {
-    return String(value);
+    return safeString(value);
   }
 }
 
-function errorText(err: unknown): string {
-  if (err instanceof Error) {
-    // Include cause chain: SDK/gRPC errors often nest the abort reason.
-    let text = err.message || err.name;
-    let cause: unknown = (err as { cause?: unknown }).cause;
-    while (cause instanceof Error) {
-      text += ` (cause: ${cause.message || cause.name})`;
-      cause = (cause as { cause?: unknown }).cause;
-    }
-    return text;
+/** Property read that cannot throw (hostile getters/proxies included). */
+function safeGet(obj: unknown, key: string): unknown {
+  try {
+    return (obj as Record<string, unknown> | null)?.[key];
+  } catch {
+    return undefined;
   }
-  return stringify(err);
+}
+
+const MAX_CAUSE_CHAIN = 32;
+const MAX_ERROR_TEXT = 2000;
+
+function capErrorText(text: string): string {
+  return text.length <= MAX_ERROR_TEXT
+    ? text
+    : `${text.slice(0, MAX_ERROR_TEXT)}… [truncated]`;
+}
+
+function errorHeadline(err: Error): string {
+  const message = safeGet(err, 'message');
+  if (typeof message === 'string' && message) return message;
+  const name = safeGet(err, 'name');
+  if (typeof name === 'string' && name) return name;
+  return 'Error';
+}
+
+function errorText(err: unknown): string {
+  if (!(err instanceof Error)) return capErrorText(stringify(err));
+  // Include cause chain: SDK/gRPC errors often nest the abort reason.
+  // GAP 7b: seen-set + depth cap (a self-cause or a<->b cycle must not
+  // hang the run building an unbounded string), safe getters (a
+  // throwing cause/message getter must not mask the original failure
+  // from inside a catch block), non-Error causes kept, length capped.
+  // Mirrors src/cli/errors.ts; duplicated small because the runner
+  // must not import cli/.
+  let text = errorHeadline(err);
+  const seen = new Set<unknown>([err]);
+  let cause: unknown = safeGet(err, 'cause');
+  let depth = 0;
+  while (cause !== undefined && cause !== null) {
+    if (seen.has(cause)) {
+      text += ' (cause: <cycle>)';
+      break;
+    }
+    if (depth >= MAX_CAUSE_CHAIN) {
+      text += ' (cause: <truncated>)';
+      break;
+    }
+    seen.add(cause);
+    depth++;
+    if (cause instanceof Error) {
+      text += ` (cause: ${errorHeadline(cause)})`;
+      cause = safeGet(cause, 'cause');
+    } else {
+      text += ` (cause: ${stringify(cause)})`;
+      break;
+    }
+  }
+  return capErrorText(text);
 }
 
 // ---------------------------------------------------------------------------
@@ -201,7 +266,7 @@ function expectEventLocal(result: any, typeIncludes: string): any {
     const eventsDigest =
       result?.effects?.eventsDigest ?? result?.events?.digest ?? undefined;
     throw new Error(
-      `ForkSUI expectEvent: no events present in result, so cannot confirm ` +
+      `SuiForge expectEvent: no events present in result, so cannot confirm ` +
         `${JSON.stringify(typeIncludes)}` +
         (eventsDigest
           ? ` (effects carry eventsDigest ${eventsDigest}: events fired but ` +
@@ -210,7 +275,7 @@ function expectEventLocal(result: any, typeIncludes: string): any {
     );
   }
   throw new Error(
-    `ForkSUI expectEvent: no event type includes ${JSON.stringify(typeIncludes)}; ` +
+    `SuiForge expectEvent: no event type includes ${JSON.stringify(typeIncludes)}; ` +
       `saw: ${events.map(typeOf).join(', ')}`,
   );
 }
@@ -294,7 +359,7 @@ async function expectBalanceViaClient(
   }
   if (total !== expected) {
     throw new Error(
-      `ForkSUI expectBalance: ${address} ${wanted} expected ${expected}, ` +
+      `SuiForge expectBalance: ${address} ${wanted} expected ${expected}, ` +
         `got ${total} (balance reads are seed-bounded on the fork: an ` +
         'unseeded address reads empty, not zero)',
     );
@@ -505,9 +570,15 @@ export function createTestHelpers(fork?: any, sdk?: SdkHelpers | null): TestHelp
 
 /**
  * Discover fork test files under `dir` (recursive, sorted). If `dir` is
- * itself a `*.fork.*` file, returns just it — this backs `forksui run <file>`.
+ * itself a `*.fork.*` file, returns just it — this backs `suiforge run <file>`.
+ * `acceptance/` subdirectories are excluded unless `includeAcceptance`
+ * is set or `dir` itself is an acceptance directory (explicit opt-in):
+ * guarded acceptance scaffolds must not ride along in a default run.
  */
-export async function discoverForkTests(dir: string): Promise<string[]> {
+export async function discoverForkTests(
+  dir: string,
+  opts?: { includeAcceptance?: boolean },
+): Promise<string[]> {
   const info = await stat(dir); // throws with a clear ENOENT for a bad path
   if (info.isFile()) {
     if (!FORK_FILE.test(dir)) {
@@ -519,6 +590,8 @@ export async function discoverForkTests(dir: string): Promise<string[]> {
     return [dir];
   }
   const found: string[] = [];
+  const rootIsAcceptance = basename(dir.replace(/[/\\]+$/, '')) === 'acceptance';
+  const includeAcceptance = opts?.includeAcceptance === true || rootIsAcceptance;
   async function walk(current: string): Promise<void> {
     const entries = await readdir(current, { withFileTypes: true });
     entries.sort((a: { name: string }, b: { name: string }) =>
@@ -527,7 +600,9 @@ export async function discoverForkTests(dir: string): Promise<string[]> {
     for (const entry of entries) {
       const path = join(current, entry.name);
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name)) await walk(path);
+        if (SKIP_DIRS.has(entry.name)) continue;
+        if (entry.name === 'acceptance' && !includeAcceptance) continue;
+        await walk(path);
       } else if (entry.isFile() && FORK_FILE.test(entry.name)) {
         found.push(path);
       }
@@ -570,14 +645,14 @@ async function loadModule(file: string): Promise<Record<string, unknown>> {
   // Cache-bust so rerunning the same file in one process re-executes it
   // (fresh module state per run; the fork itself is the shared state).
   const url = pathToFileURL(file);
-  url.searchParams.set('forksuiRun', `${Date.now()}-${++importCounter}`);
+  url.searchParams.set('suiforgeRun', `${Date.now()}-${++importCounter}`);
   try {
     return (await import(url.href)) as Record<string, unknown>;
   } catch (err) {
     if (file.endsWith('.ts')) {
       throw new Error(
         `failed to load ${basename(file)}: ${errorText(err)}. ` +
-          'ForkSUI runs .fork.ts via Node 24 type stripping, which supports ' +
+          'SuiForge runs .fork.ts via Node 24 type stripping, which supports ' +
           'only erasable TypeScript syntax (no enums, namespaces or ' +
           'parameter properties). Remove non-erasable syntax, or compile ' +
           'the test to .fork.js with tsc and run that instead.',
@@ -709,7 +784,9 @@ export function formatResults(results: ForkTestResult[]): string {
 export async function runForkTests(
   opts: RunForkTestsOptions,
 ): Promise<ForkTestResult[]> {
-  const files = await discoverForkTests(opts.dir);
+  const files = await discoverForkTests(opts.dir, {
+    includeAcceptance: opts.includeAcceptance,
+  });
   if (files.length === 0) {
     throw new Error(
       `runForkTests: no *.fork.js / *.fork.mjs / *.fork.ts files found in ${opts.dir}`,

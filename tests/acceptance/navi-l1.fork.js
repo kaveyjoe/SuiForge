@@ -1,7 +1,6 @@
-// navi-l1.fork.js — ForkSUI acceptance scaffold for Navi L-1 (Gate 0 S4).
+// navi-l1.fork.js — SuiForge acceptance scaffold for Navi L-1 (Gate 0 S4).
 //
-// Source of truth: ~/workspace/forksui/gate0/S3-S4-runbooks.md §3 (Navi leg)
-// + ~/workspace/forksui/product/CONTRACTS.md (§B SDK, §D runner, §H stamp).
+// Source of truth: ~/workspace/suiforge/gate0/S3-S4-runbooks.md §3 (Navi leg)
 // IDs below are copied character-for-character from the runbook. Anything
 // the runbook flags MISSING / fetch-at-pin is an env var here — never guessed.
 //
@@ -17,7 +16,7 @@
 // first fork-proven form. Do not call it fork-proven before that run record
 // exists (pinned checkpoint + engine digest + seed manifest + taint split).
 //
-// Guard: without FORKSUI_ACCEPTANCE=1 this throws a SKIP error. The runner
+// Guard: without SUIFORGE_ACCEPTANCE=1 this throws a SKIP error. The runner
 // has no skip status (a plain return renders [PASS]), so throwing is the
 // only honest skip — it surfaces as [FAIL] with a SKIP detail, never a
 // fake pass. Same for missing fetch-at-pin config: SETUP-BLOCKED, not pass.
@@ -46,7 +45,7 @@ import { Transaction } from '@mysten/sui/transactions';
 // ---------------------------------------------------------------------------
 // Seed manifest (runbook §3.1). Initial-manifest IDs are named on disk;
 // pre-declared fetch-at-pin items come from env (see requiredConfig()).
-// Put every ID here in forksui.toml seed_objects (and coin-owner / whale /
+// Put every ID here in suiforge.toml seed_objects (and coin-owner / whale /
 // feeder-holder addresses in seed_addresses) BEFORE first boot, or the
 // discovery counts against the K1 tally (README-navi.md).
 // ---------------------------------------------------------------------------
@@ -226,7 +225,7 @@ function requiredConfig() {
         missing.join(', ') +
         '. Fetch each by the method in README-navi.md BEFORE first boot ' +
         '(pre-declared fetch-at-pin, not a manual discovery), seed them, ' +
-        'and re-run. This is not a pass and not a Navi/ForkSUI kill.',
+        'and re-run. This is not a pass and not a Navi/SuiForge kill.',
     );
   }
 
@@ -359,9 +358,9 @@ async function step(label, promise) {
 // ---------------------------------------------------------------------------
 
 export default async (fork, t) => {
-  if (process.env.FORKSUI_ACCEPTANCE !== '1') {
+  if (process.env.SUIFORGE_ACCEPTANCE !== '1') {
     throw new Error(
-      'SKIP navi-l1: FORKSUI_ACCEPTANCE != 1 — acceptance not run. ' +
+      'SKIP navi-l1: SUIFORGE_ACCEPTANCE != 1 — acceptance not run. ' +
         'This is a skip, NOT a pass (runner has no skip status, so it ' +
         'renders as FAIL with this detail). See README-navi.md to run it.',
     );

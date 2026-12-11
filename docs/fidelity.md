@@ -1,6 +1,6 @@
 # Fork fidelity — what "exact" means, and what it does not
 
-ForkSUI is an execution-and-state fork, not a network fork. "Exact" only
+SuiForge is an execution-and-state fork, not a network fork. "Exact" only
 ever with its object: exact state, exact execution — not exact network,
 time, randomness, or economics.
 
@@ -13,7 +13,7 @@ of every exported report. If anything in this document conflicts with a
 shorter claim elsewhere (a README headline, a CLI banner, a template),
 this document and the report footer win.
 
-The lie ForkSUI never tells:
+The lie SuiForge never tells:
 
 > "If your PoC works here, it works on mainnet, for the same amounts,
 > across epochs, with the same randomness and ordering."
@@ -32,7 +32,7 @@ The lie ForkSUI never tells:
   Enumeration is seed-bounded (N8).
 - **G3 — Persistent multi-transaction writes.** Local transactions
   persist across the run (and across stop/start on the same
-  `.forksui/data/`), and each is sealed in a local checkpoint, so
+  `.suiforge/data/`), and each is sealed in a local checkpoint, so
   exploit sequences spanning many transactions behave as sequential
   on-chain transactions would — under author-chosen ordering (N1).
 - **G4 — Mainnet ownership/capability semantics given an asserted
@@ -104,7 +104,7 @@ Printed in every report. Read before you file.
   no error. Empty means "not seeded", not "holds nothing". Objects
   referenced by ID are still lazy-fetched byte-identically (G2), but
   enumeration is authoritative only for seeded addresses/objects.
-  ForkSUI's balance proxy (`forksui/proxy`) converts this into a loud
+  SuiForge's balance proxy (`suiforge/proxy`) converts this into a loud
   `UnseededAddressError` for addresses outside the caller-declared seed
   set; raw client reads do not. See
   [troubleshooting.md](troubleshooting.md#empty-enumeration-or-zero-balance-for-an-address-that-holds-funds).
@@ -120,13 +120,13 @@ Printed in every report. Read before you file.
   [troubleshooting.md](troubleshooting.md#move-abort-1502--invalid_price-stale-oracle).
 - **N12 — The fork keeps mainnet chain identity** — a replay footgun.
   Sui transaction data carries no chain-id, so a transaction built for
-  the fork is replay-shaped for mainnet. This is why ForkSUI refuses
+  the fork is replay-shaped for mainnet. This is why SuiForge refuses
   non-loopback endpoints and never loads real keys; see
   [security.md](security.md).
 
 ## The mainnet-equivalence stamp
 
-Every `forksui test` / `forksui run` prints a stamp, stores it in the
+Every `suiforge test` / `suiforge run` prints a stamp, stores it in the
 run record JSON (`record.stamp`), and puts it at the top of the exported
 report. The stamp is computed from the cheatcode taint journal alone
 (`src/stamp/`): it answers "what does this passing fork PoC prove about
@@ -214,14 +214,103 @@ a GREEN drain are graded on who had to consent, not on how much moved.
   (N7). Warping past a timelock in setup is YELLOW and needs a
   reachability argument (the wait is real time on mainnet).
 
+## Coverage matrix
+
+Status means: **SUPPORTED** — executed evidence exists; **PARTIAL** —
+mechanism exists, surface/evidence incomplete, fence named; **MISSING** —
+no SuiForge surface yet (may work via raw SDK/PTB);
+**IMPOSSIBLE-UPSTREAM** — the pinned `sui-fork` engine cannot do it,
+never claimed as support.
+
+## Move / PTB / objects
+
+| Test type | Status | Evidence / fence |
+|---|---|---|
+| Multi-tx state persistence | SUPPORTED | e2e transfer + snapshot/revert @354795672 |
+| Publish package on fork + call it | SUPPORTED | move-counter e2e (counter = 42) |
+| Single MoveCall, SplitCoins→call/transfer, gas input | SUPPORTED | e2e + unit |
+| Multi-MoveCall / result chaining / NestedResult / MakeMoveVec / MergeCoins | PARTIAL | raw PTB works; no helpers, unit-only |
+| Bare `tx.object(id)` in execute | PARTIAL | auto-resolves against fork state in `actor.execute`; e2e bare `tx.object(0x6)` executed @354795672 (mutability derived from MoveCall params); owned/Receiving unit-proven |
+| Owned objects (seeded / by-id) | SUPPORTED | explicit `seedObjects` exact; address seeding can silently return empty at old pins (upstream retention, reproduced 2026-12-11) |
+| Shared mutable / immutable / initialSharedVersion | SUPPORTED | lazy fetch + e2e clock |
+| Wrapped / Receiving / party objects | MISSING | no helpers |
+| Dynamic fields read/list/closure | PARTIAL | helpers shipped; singular read e2e-proven (0x5 u64=2 field @354795672); enumeration is local-writes-only (0x5/DenyList mainnet children enumerate empty even seeded; probe @354826136), by-name read is the mainnet path |
+| Move unit/scenario (`sui move test`) integration | MISSING | use upstream tooling; SuiForge is fork-e2e only |
+
+## Coins / capabilities
+
+| Test type | Status | Evidence / fence |
+|---|---|---|
+| SUI split/merge/transfer, deal, ephemeral | SUPPORTED | e2e |
+| Arbitrary-coin funding (`dealCoin`) | PARTIAL | executor wired (whale-transfer + TreasuryCap mint unit-proven; SUI delegation e2e @354795672); arbitrary-coin real-fork e2e pending |
+| `coinWithBalance` offline | PARTIAL | broken by construction offline; use explicit coins |
+| SIP-58 address balance | PARTIAL | readable + gas top-up; not spendable/splittable |
+| Coin metadata | PARTIAL | synthesized proxy; decimals may be omitted |
+| TreasuryCap/AdminCap helpers | MISSING | impersonate holder + raw PTB |
+
+## Events / aborts / clock / randomness / epoch
+
+| Test type | Status | Evidence / fence |
+|---|---|---|
+| Events assertion | PARTIAL | type-substring match only |
+| Abort assertion | SUPPORTED | code match; non-abort errors rejected (no false brick proof) |
+| Clock warp forward | SUPPORTED | +3600s exact e2e; forward-only |
+| Randomness 0x8 | IMPOSSIBLE-UPSTREAM | object absent on fork; treat any randomness-dependent exploit as RED/unproven |
+| Epoch advance | IMPOSSIBLE-UPSTREAM | warp +25h leaves epoch unchanged (multi-angle); staking rewards/epoch-gated logic unprovable |
+| Deny list / JWK | IMPOSSIBLE-UPSTREAM | system objects absent-fenced |
+
+## Staking / oracle / flash loan
+
+| Test type | Status | Evidence / fence |
+|---|---|---|
+| Liquid staking stake leg (Haedal) | SUPPORTED | 100 WAL → 99.671446914 haWAL on fork |
+| Staking rewards / unstake-after-epoch | IMPOSSIBLE-UPSTREAM | epoch fence |
+| Oracle-priced borrow (Navi) | PARTIAL | deposits executed; borrow fenced by stale oracle abort 1502; keeper-refresh helpers exist, no live refresh executed |
+| Flash loan | PARTIAL | template + unit tests; zero real-lender fork runs |
+
+## Auth / gas / sponsored
+
+| Test type | Status | Evidence / fence |
+|---|---|---|
+| Multisig / zkLogin impersonation | SUPPORTED | empty-signature execute; RED in exploit phase |
+| Real signing / auth-failure PoCs | IMPOSSIBLE-UPSTREAM | fork skips sigverify by design |
+| Sponsored tx | PARTIAL | bytes sender/gas-owner parsed and tainted; no sponsor API |
+| Gas selection / address-balance top-up | SUPPORTED | unit + e2e |
+| Storage rebate attribution | PARTIAL | rebate to gas owner not attributed in reports |
+
+## Linkage / Display / Kiosk / upgrade
+
+| Test type | Status | Evidence / fence |
+|---|---|---|
+| Package linkage execution | PARTIAL | inherited from engine; no original/latest resolver, superseded-ID trap |
+| Display / Kiosk / TransferPolicy / royalties | MISSING | no helpers |
+| Package upgrade | PARTIAL | cap preflight + policy checks unit-tested; no live upgrade e2e, no CLI |
+| Templates (attacker/fake-coin/flash-loan) | PARTIAL | compile/unit only; only counter publish-executed |
+
+## Protocol integrations
+
+| Integration | Status | Evidence / fence |
+|---|---|---|
+| Navi lending | PARTIAL | deposit proven; borrow oracle-fenced; liquidation scaffold only |
+| Haedal haWAL stake | SUPPORTED | fork digest above |
+| DeepBook / AMM-DEX swap+LP | MISSING | untested; no presets claimed |
+| Bridges / wrapped assets / Seal | MISSING | untested + external-service fenced |
+
+## Stamp integrity
+
+| Check | Status | Evidence / fence |
+|---|---|---|
+| Impersonated execute in exploit → RED | SUPPORTED | adversarial stamp tests 31/31 |
+| Tx-bytes sender/gas-owner laundering | SUPPORTED | parsed + tainted at execute |
+| Stored-stamp tampering | SUPPORTED | report recomputes stamp from journal |
+| Stale-pin YELLOW | PARTIAL | stamp logic supports it; CLI does not yet pass pin age |
+
 ## See also
 
 - [security.md](security.md) — why loopback-only, replay hazard,
   impersonation consent.
 - [troubleshooting.md](troubleshooting.md) — seeding, stale oracle,
   balance APIs, epoch, and other measured failure modes.
-- [faq.md](faq.md) — devstack vs. ForkSUI, simulation vs. fork, epoch,
-  deal, publish.
+- [troubleshooting.md](troubleshooting.md#faq) — devstack vs. SuiForge,
+  simulation vs. fork, epoch, deal, publish.
 - [architecture.md](architecture.md) — how the pieces fit together.
-- [fidelity-audit.md](fidelity-audit.md) — a dated wording audit against
-  this contract (historical snapshot; see its header note).

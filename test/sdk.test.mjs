@@ -1,6 +1,6 @@
 // SDK unit tests: fully offline (mock client / mock engine).
-// E2E (real sui-fork boot) is guarded by FORKSUI_E2E=1 and expects
-// FORKSUI_ENGINE to point at a sui-fork binary.
+// E2E (real sui-fork boot) is guarded by SUIFORGE_E2E=1 and expects
+// SUIFORGE_ENGINE to point at a sui-fork binary.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -447,7 +447,7 @@ test('expectBalance: getAllBalances path, short/padded type, missing = 0', async
 });
 
 test('snapshot/revert: stop-copy-restart with mock engine, traversal refused', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'forksui-sdk-test-'));
+  const root = await mkdtemp(join(tmpdir(), 'suiforge-sdk-test-'));
   const dataDir = join(root, 'data');
   const { mkdir } = await import('node:fs/promises');
   await mkdir(dataDir, { recursive: true });
@@ -510,22 +510,22 @@ test('attach warp without binary fails with the unblocker named', async () => {
     rpcUrl: 'http://127.0.0.1:19000',
     binaryPath: '/nonexistent/sui-fork',
   });
-  await assert.rejects(fork.warp(60), /need the sui-fork binary.*FORKSUI_ENGINE/s);
+  await assert.rejects(fork.warp(60), /need the sui-fork binary.*SUIFORGE_ENGINE/s);
   await assert.rejects(fork.status(), /need the sui-fork binary/);
 });
 
 // ---------------------------------------------------------------------------
-// E2E: real engine boot. Guarded; set FORKSUI_E2E=1 and FORKSUI_ENGINE.
+// E2E: real engine boot. Guarded; set SUIFORGE_E2E=1 and SUIFORGE_ENGINE.
 // ---------------------------------------------------------------------------
-const e2e = process.env.FORKSUI_E2E === '1';
+const e2e = process.env.SUIFORGE_E2E === '1';
 test(
   'e2e: boot fork @354795672, impersonate transfer, warp, snapshot/revert',
-  { skip: e2e ? false : 'set FORKSUI_E2E=1 (and FORKSUI_ENGINE) to run', timeout: 300_000 },
+  { skip: e2e ? false : 'set SUIFORGE_E2E=1 (and SUIFORGE_ENGINE) to run', timeout: 300_000 },
   async () => {
-    const root = await mkdtemp(join(tmpdir(), 'forksui-sdk-e2e-'));
+    const root = await mkdtemp(join(tmpdir(), 'suiforge-sdk-e2e-'));
     const fork = await createFork({
       checkpoint: 354795672,
-      port: Number(process.env.FORKSUI_E2E_PORT ?? 19099),
+      port: Number(process.env.SUIFORGE_E2E_PORT ?? 19099),
       dataDir: join(root, 'data'),
       seedAddresses: [ACTOR],
       // Address seeding at an old pin can silently return no entries
@@ -576,7 +576,7 @@ test(
         '0xfa535b3b99a3c85c4fc22745a50a53e07eccdda69255aa20dce2dbbe61fccc0b',
       ],
       whale: ACTOR,
-      binaryPath: process.env.FORKSUI_ENGINE,
+      binaryPath: process.env.SUIFORGE_ENGINE,
     });
     try {
       const status = await fork.status();

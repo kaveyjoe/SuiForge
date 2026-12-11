@@ -1,20 +1,20 @@
-// counter.fork.js — ForkSUI worked example: Move testing on a mainnet fork.
+// counter.fork.js — SuiForge worked example: Move testing on a mainnet fork.
 //
 // Publishes examples/move-counter (a brand-new package that exists only on
 // the fork), then drives it against REAL mainnet state: the Clock object
 // 0x6 (warp moves it) and SUI split from the impersonated actor's actual
 // mainnet coin objects (deposited into the counter's vault).
 //
-// Run it (from the forksui product root):
-//   forksui engine pull
-//   forksui init --checkpoint 354795672
-//   # seed the actor in forksui.toml:  seed_addresses = ["0xc69b…eb6f"]
-//   forksui start
-//   forksui test examples/move-counter
+// Run it (from the suiforge product root):
+//   suiforge engine pull
+//   suiforge init --checkpoint 354795672
+//   # seed the actor in suiforge.toml:  seed_addresses = ["0xc69b…eb6f"]
+//   suiforge start
+//   suiforge test examples/move-counter
 //
-// Requirements: a `sui` CLI on PATH (or FORKSUI_SUI=/path/to/sui) — used as
+// Requirements: a `sui` CLI on PATH (or SUIFORGE_SUI=/path/to/sui) — used as
 // compiler only, never `sui client publish` — and a seeded, funded actor.
-// Override the actor with FORKSUI_ACTOR=0x… (must be seeded at fork start
+// Override the actor with SUIFORGE_ACTOR=0x… (must be seeded at fork start
 // and hold SUI coin objects; enumeration is seed-bounded on the fork).
 //
 // Exact state, exact execution — not exact network, time, randomness, or
@@ -36,9 +36,9 @@ import {
 } from '../../dist/move/index.js';
 
 const PACKAGE_DIR = dirname(fileURLToPath(import.meta.url));
-// Gate0 seeded actor (checkpoint 354795672). Override with FORKSUI_ACTOR.
+// Gate0 seeded actor (checkpoint 354795672). Override with SUIFORGE_ACTOR.
 const ACTOR =
-  process.env.FORKSUI_ACTOR ??
+  process.env.SUIFORGE_ACTOR ??
   '0xc69be1643c03894535d653664282da5ef18ecce0c996c634d2cf012f0c66eb6f';
 const DEPOSIT_MIST = 1_000_000n; // 0.001 SUI of real forked-mainnet SUI
 
@@ -119,7 +119,7 @@ export default async (fork, t) => {
     coins.length > 0 && coinTotal > DEPOSIT_MIST,
     `actor ${ACTOR} must be seeded with SUI coin objects ` +
       `(found ${coins.length} coin(s), ${coinTotal} MIST). Seed it at fork ` +
-      'start (seed_addresses in forksui.toml) or set FORKSUI_ACTOR to a ' +
+      'start (seed_addresses in suiforge.toml) or set SUIFORGE_ACTOR to a ' +
       'seeded, funded address.',
   );
   // Publish computation alone measured 1,030,100,000 MIST at gas price
@@ -131,12 +131,12 @@ export default async (fork, t) => {
     totalBalance >= 1_200_000_000n,
     `actor ${ACTOR} total SUI balance ${totalBalance} MIST is below the ` +
       '~1.2 SUI publish needs (coin objects + address balance). ' +
-      'Set FORKSUI_ACTOR to a seeded address holding more SUI.',
+      'Set SUIFORGE_ACTOR to a seeded address holding more SUI.',
   );
 
   // 1. Publish the new package onto forked mainnet state. Compiler only
-  //    (`sui move build`); the Publish PTB is submitted by ForkSUI and
-  //    recorded in .forksui/Pub.fork.toml — Published.toml is untouched.
+  //    (`sui move build`); the Publish PTB is submitted by SuiForge and
+  //    recorded in .suiforge/Pub.fork.toml — Published.toml is untouched.
   const { packageId, upgradeCapId, digest } = await publishPackage(
     fork,
     actor,

@@ -1,9 +1,9 @@
-# ForkSUI configuration — `forksui.toml` reference
+# SuiForge configuration — `suiforge.toml` reference
 
-ForkSUI is configured by one flat file, `forksui.toml`, in the project root
-(the directory you run `forksui` from). `forksui init` writes it; every CLI
+SuiForge is configured by one flat file, `suiforge.toml`, in the project root
+(the directory you run `suiforge` from). `suiforge init` writes it; every CLI
 command reads it. There are no sections, no nested tables, and no other
-config files — state the fork creates lives under `.forksui/` (see
+config files — state the fork creates lives under `.suiforge/` (see
 [State directory](#state-directory)). Two environment variables override
 binary discovery (see [Environment variables](#environment-variables)).
 
@@ -14,7 +14,6 @@ binary discovery (see [Environment variables](#environment-variables)).
 > [Seeding](#seeding--the-correctness-surface) before trusting any empty
 > result.
 
-This document supersedes the older `docs/config.md`, which now points here.
 It is grounded in `src/cli/config.ts` (parser + defaults),
 `src/cli/config-schema.ts` (schema descriptor + semantic validator), and
 `src/engine/index.ts` (what the engine accepts). Where the parser and the
@@ -24,7 +23,7 @@ validator disagree, this document says so — see
 ## Example
 
 ```toml
-# ForkSUI — exact state, exact execution.
+# SuiForge — exact state, exact execution.
 network = "mainnet"
 checkpoint = 354795672
 port = 9000
@@ -36,7 +35,7 @@ whale = "0x0000000000000000000000000000000000000000000000000000000000000abc"
 Every key is optional; an absent file means all defaults (and `start` notes
 that on stderr). A minimal exploration config is an empty file. A config you
 intend to file a report from should pin `checkpoint` and seed everything the
-PoC reads. Commit `forksui.toml` — the pinned checkpoint and seed manifest
+PoC reads. Commit `suiforge.toml` — the pinned checkpoint and seed manifest
 are part of the proof's reproducibility.
 
 ## Keys at a glance
@@ -70,7 +69,7 @@ network = "mainnet"   # "mainnet" | "testnet" | "devnet"
 Which network's state the engine forks. The schema enum is exact and
 lowercase — `"Mainnet"`, `"main-net"`, and RPC URLs are not valid values.
 
-ForkSUI's proof surface is mainnet: only a `mainnet` fork can carry a GREEN
+SuiForge's proof surface is mainnet: only a `mainnet` fork can carry a GREEN
 mainnet-equivalence stamp in spirit (the stamp itself judges only the taint
 journal — it cannot see the network, so a GREEN stamp on a testnet fork
 proves nothing about mainnet). `testnet`/`devnet` forks boot and behave the
@@ -78,12 +77,12 @@ same mechanically. Checkpoint numbers are network-specific — a checkpoint
 pinned against the wrong network is a different (or nonexistent) point in
 history.
 
-Enforcement note: the parser only requires a non-empty string, and
-`forksui init --network X` writes `X` verbatim. The enum is enforced by
-`validateConfig`, which no CLI command currently calls (see
-[Validation](#validation-what-is-actually-enforced)) — a typo'd network
-reaches the engine, which will fail or fork the wrong thing. Check the
-value yourself; `forksui doctor` prints it.
+Enforcement: the enum is enforced by `validateConfig` on `init`
+(candidate, before anything is written), `start`, `test`, `run` and
+`publish` (exit 2 listing every semantic error), and reported by
+`suiforge doctor` as the `config semantics` check. A typo'd network is
+refused before any fork boots. See
+[Validation](#validation-what-is-actually-enforced).
 
 ## `checkpoint`
 
@@ -98,26 +97,29 @@ The checkpoint whose state the fork starts from.
   run record carries the pin and the exact rerun command.
 - **Omitted**: the engine forks the latest checkpoint at boot. Fine for
   exploring; the state moves under you between runs. Pin before you write
-  anything up. (The stamp's stale-pin downgrade only applies when a caller
-  passes pin age to `computeStamp`; the CLI does not, so an unpinned CLI run
-  is not automatically YELLOW — the reproducibility problem is yours to
-  notice.)
+  anything up. (Stale-pin judging is wired: the CLI captures the pinned
+  checkpoint's own timestamp at acquire and stamps YELLOW when it is
+  more than 24h older than the run start; unknown pin time also stamps
+  YELLOW. An unpinned run forks latest-at-boot, so its pin is fresh and
+  can still stamp GREEN — unpinned is a reproducibility problem, not
+  automatically a stamp downgrade.)
 
 There is no `epoch` key: epoch derives from the pinned checkpoint, and
-`forksui warp` advances the Clock without advancing the epoch (a known
+`suiforge warp` advances the Clock without advancing the epoch (a known
 fidelity gap — see [cheatcodes.md](cheatcodes.md)).
 
-Enforcement note: the parser, `init --checkpoint`, and the engine all accept
-`0` (non-negative integer); floats, quoted numbers, negatives, and unsafe
-integers are parse errors. The schema descriptor declares `min: 1` and
-`validateConfig` errors on `checkpoint <= 0`. Treat `0` as invalid — it is
-not a meaningful pin — even though the CLI will write and pass it through.
+Enforcement: `checkpoint` must be positive (`> 0`) at every layer — the
+parser, `init --checkpoint`, `validateConfig`, the engine, and SDK
+`createFork` all reject `0` (and negatives/floats/quoted numbers).
+Omit the key to fork the latest checkpoint. (`suiforge stop` stays
+usable even if the config is edited invalid after start: it stops via
+the pid recorded in `.suiforge/state.json`.)
 
 Changing `checkpoint` (or `network`, or the seeds) against an existing
-`.forksui/data/` does **not** re-fork in place: the data dir's seed manifest
+`.suiforge/data/` does **not** re-fork in place: the data dir's seed manifest
 is immutable and the engine refuses re-seeding, even with identical seeds.
-Stop the fork and move `.forksui/data/` aside (or use a fresh project
-directory) so the new pin/seeds take effect. Likewise, `forksui start`
+Stop the fork and move `.suiforge/data/` aside (or use a fresh project
+directory) so the new pin/seeds take effect. Likewise, `suiforge start`
 refuses to silently adopt a fork already running on the port at a different
 pin.
 
@@ -138,9 +140,9 @@ and the CLI always uses `127.0.0.1`).
 - Ports below 1024 are privileged on most systems and may fail to bind
   without elevation.
 - If the port is already taken (another fork, another service),
-  `forksui doctor` reports it and `start` fails or adopts the running fork
+  `suiforge doctor` reports it and `start` fails or adopts the running fork
   (same pin) — pick another port per concurrent fork. Each project directory
-  has its own `.forksui/` state, so parallel forks differ only by port.
+  has its own `.suiforge/` state, so parallel forks differ only by port.
   `publish`, `warp`, `advance`, and attached `test`/`run` all find the fork
   via this port, so it must match the running fork's port.
 
@@ -158,7 +160,7 @@ by ID exactly, but **enumeration is bounded by the boot-time seed manifest**:
   address holding many SUI coins on mainnet returns an empty list on the
   fork — no error. Empty means "not seeded", **not** "holds nothing". Never
   report a balance, a drain, or a "victim had nothing" based on an unseeded
-  read. (The `BalanceProxy` in `forksui/proxy` exists to turn this silent
+  read. (The `BalanceProxy` in `suiforge/proxy` exists to turn this silent
   empty into a loud `UnseededAddressError` for balance reads.)
 - **Referencing an object by ID works without seeding** — ID, version,
   digest, owner, and contents are fetched exactly on first touch. Seeding an
@@ -169,7 +171,7 @@ by ID exactly, but **enumeration is bounded by the boot-time seed manifest**:
   when the PoC enumerates it (owned-objects scans, balance reads, gas-coin
   selection for impersonation). The engine seed helpers
   (`suggestSeeds`, `preflightSeedCheck`, `validateSeedManifest`,
-  `estimateSeedCost` in `forksui/engine`) model this before boot; total
+  `estimateSeedCost` in `suiforge/engine`) model this before boot; total
   seeds over 1,000 warn and over 10,000 are refused by
   `validateSeedManifest` (a programmatic check — the CLI does not call it,
   so an oversized manifest reaches the engine as boot arguments).
@@ -182,7 +184,7 @@ harmless (the engine dedupes case-insensitively).
 Seed everything the PoC enumerates or reads balances for, at `init` time.
 If a read comes back empty, suspect seeding first, protocol second. And
 remember the manifest is immutable per data dir: adding a seed means a
-fresh `.forksui/data/`, not just a restart.
+fresh `.suiforge/data/`, not just a restart.
 
 ## `whale`
 
@@ -199,9 +201,9 @@ fragmented coins; the `deal()` error names the coin-object total).
 
 Because dealing enumerates the whale's coin objects, **the whale must also
 be listed in `seed_addresses`**. `validateConfig` treats a whale missing
-from `seed_addresses` as an error; the parser does not check it, so a
-missing seed surfaces later as a `deal()` failure against an apparently
-empty whale.
+from `seed_addresses` as an error, enforced on `start`/`test`/`run`/
+`publish` (exit 2) and reported by `doctor` — it no longer surfaces
+only as a later `deal()` failure against an apparently empty whale.
 
 Omit `whale` if the PoC only impersonates existing holders and never needs a
 freshly funded attacker; `ephemeral()` then throws a clear error instead of
@@ -234,10 +236,10 @@ supports exactly what the schema needs:
 
 Anything else — unknown keys, duplicate keys, sections, unquoted strings,
 non-integer numbers, unterminated arrays, malformed addresses — is a
-`ConfigError` naming the line (`forksui.toml:<line>: …`), surfaced by the
+`ConfigError` naming the line (`suiforge.toml:<line>: …`), surfaced by the
 CLI as exit 2.
 
-What `forksui init` writes: `network`, `checkpoint` (or a commented example
+What `suiforge init` writes: `network`, `checkpoint` (or a commented example
 when unpinned), `port`, both seed arrays (empty), and `whale` as a commented
 example. It never writes seeds or a whale for you — edit the file, then
 start. `init --force` rewrites the whole file from the flags, discarding
@@ -245,19 +247,24 @@ existing seeds.
 
 ## Validation: what is actually enforced
 
-There are two layers, and in 0.1.0 only the first is wired into the CLI:
+There are two layers, both wired into the CLI:
 
 1. **Parser** (`parseConfig` in `src/cli/config.ts`) — enforced on every
    command that loads the config. Syntax, known keys, no duplicates, no
    sections, integer ranges for `port` (1–65535) and `checkpoint`
-   (non-negative), address shape for seeds/whale, non-empty `network`.
+   (positive), address shape for seeds/whale, non-empty `network`.
    Defaults applied: `network = "mainnet"`, `port = 9000`, empty seed lists.
 2. **Semantic validator** (`validateConfig` + `CONFIG_SCHEMA` in
    `src/cli/config-schema.ts`) — a pure function that collects every
-   semantic error and warning in one pass. **No CLI command calls it in
-   0.1.0** (including `doctor`, whose config check is parse-only), and it is
-   not a package export. The rules below are therefore the contract you
-   should hold your config to, not checks the CLI will perform for you.
+   semantic error and warning in one pass. Enforcement is per command:
+   `init` validates the candidate before writing; `start`, `test`, `run`
+   and `publish` hard-fail (exit 2, all errors listed) and print warnings
+   to stderr on the boot paths (`start`/`test`/`run`); `doctor` reports
+   it as the `config semantics` check (errors fail, warnings warn).
+   `stop`, `status`, `warp`, `advance`, `report` and `engine` are
+   deliberately **not** semantically gated — a config edited invalid
+   after start must not trap a running fork or block report
+   regeneration. It is not a package export.
 
 `CONFIG_SCHEMA` is the machine-readable descriptor: file name, flat /
 no-additional-properties flags, and one descriptor per key (`tomlKey`,
@@ -271,8 +278,8 @@ this document and `CONFIG_SCHEMA` ever disagree, the descriptor plus
 - config is not an object; unknown keys; a seed key given in both spellings
   (`seed_addresses` *and* `seedAddresses`, programmatic callers only)
 - `network` not one of `"mainnet" | "testnet" | "devnet"`
-- `checkpoint` present but not a positive integer (note the parser/engine
-  accept `0`; the validator does not)
+- `checkpoint` present but not a positive integer (`0` is rejected by
+  the parser, `init`, the validator, the engine and `createFork`)
 - `port` present but not an integer in 1–65535
 - a `seed_addresses`/`seed_objects` entry, or `whale`, that is not
   `0x` + 1–64 hex characters
@@ -300,78 +307,94 @@ loopback bind) regardless of source.
 Two variables are product configuration. Both name binaries; neither
 changes fork semantics, seeds, or the pin.
 
-### `FORKSUI_ENGINE`
+### `SUIFORGE_ENGINE`
 
 Path to a `sui-fork` engine binary. Discovery order (`findBinary` in
-`forksui/engine`, used by every command and by attach-mode
+`suiforge/engine`, used by every command and by attach-mode
 warp/advance/status):
 
 1. explicit `binaryPath` option (SDK/engine API only)
-2. `$FORKSUI_ENGINE`
-3. `./.forksui/bin/sui-fork` (project-local, from `forksui engine pull`)
-4. `~/.forksui/bin/sui-fork`
+2. `$SUIFORGE_ENGINE`
+3. `./.suiforge/bin/sui-fork` (project-local, from `suiforge engine pull`)
+4. `~/.suiforge/bin/sui-fork`
 5. `sui-fork` on `PATH`
 
-A set-but-not-executable `FORKSUI_ENGINE` (or explicit path) returns "not
+A set-but-not-executable `SUIFORGE_ENGINE` (or explicit path) returns "not
 found" rather than silently falling through to a different binary — the
 binary you named is reported broken, not replaced. Relative paths are
 resolved against the current directory. The pinned engine is a Linux ELF
 (`mysten/sui-tools:mainnet-v1.85.3`); on macOS or the wrong architecture,
 point this at a native build or run in a Linux VM/container/CI.
-`checkEngineHealth` (programmatic) can diagnose format/version mismatches;
-`forksui doctor` only checks presence.
+`suiforge doctor` runs the full `checkEngineHealth` board (binary
+exists/executable/digest, `--version` runs and matches the pin, port
+ownership, platform — a Linux ELF on macOS or the wrong architecture
+fails doctor honestly) without ever probe-executing an unverified
+ambient binary.
 
-### `FORKSUI_SUI`
+### `SUIFORGE_SUI`
 
 Path to the Sui CLI used as **compiler only** for Move publish/upgrade
-(`forksui publish`, `publishPackage`, `upgradePackage`, `buildPackage`).
-Discovery order (`findSuiBinary` in `forksui/move`):
+(`suiforge publish`, `publishPackage`, `upgradePackage`, `buildPackage`).
+Discovery order (`findSuiBinary` in `suiforge/move`):
 
 1. explicit `suiBin` option (SDK only)
-2. `$FORKSUI_SUI`
+2. `$SUIFORGE_SUI`
 3. `sui` on `PATH`
 4. a documented dev-VM fallback path (only if it exists; never on end-user
    machines)
 
-Unlike `FORKSUI_ENGINE`, a set-but-not-executable `FORKSUI_SUI` falls
-through to `PATH`. ForkSUI only ever invokes it as `sui move build` — never
-`sui client publish`/`upgrade`, which would believe the fork is mainnet and
-overwrite your real `Published.toml`.
+Like `SUIFORGE_ENGINE`, a set-but-broken `SUIFORGE_SUI` is reported as
+that binary broken — it does **not** silently fall through to a
+different compiler on `PATH` (silently swapping compilers would break
+bytecode reproducibility). SuiForge only ever invokes it as
+`sui move build` (plus `sui --version` to probe/record the compiler
+version) — never `sui client publish`/`upgrade`, which would believe
+the fork is mainnet and overwrite your real `Published.toml`.
+
+The pinned compiler version is **1.85.3** (`SUI_COMPILER_PIN`, aligned
+with the engine pin). Every build probes and records the compiler
+version (journal + `.suiforge/Pub.fork.toml` `compiler_version` /
+`compiler_build_env`; `suiforge publish` prints `compilerVersion`).
+Other versions still build; reproducibility is claimed against the
+pin. `buildPackage`/`publishPackage`/`upgradePackage` accept
+`expectedSuiVersion` for opt-in strictness (mismatch throws before
+compiling). `suiforge doctor` reports a warn-only `sui compiler` check —
+absence or mismatch never fails doctor for non-Move users.
 
 ### Not configuration
 
-- `FORKSUI_NO_AUTORUN=1` — internal: suppresses CLI self-execution when
+- `SUIFORGE_NO_AUTORUN=1` — internal: suppresses CLI self-execution when
   `dist/cli/main.js` is imported (tests). Not a user knob.
 - `PATH` and the home directory are consulted for binary discovery as
   described above. The engine child process inherits the parent environment.
 - Example/acceptance scripts read their own variables
-  (`FORKSUI_EXAMPLE_WHALE`, `FORKSUI_ACTOR`, `FORKSUI_E2E`, …). Those belong
-  to the examples and tests, not to ForkSUI configuration, and no product
+  (`SUIFORGE_EXAMPLE_WHALE`, `SUIFORGE_ACTOR`, `SUIFORGE_E2E`, …). Those belong
+  to the examples and tests, not to SuiForge configuration, and no product
   code reads them.
 
 There are no environment overrides for network, checkpoint, port, seeds, or
-whale. If it is not in `forksui.toml` (or passed to `createFork`), it is a
+whale. If it is not in `suiforge.toml` (or passed to `createFork`), it is a
 default.
 
 ## State directory
 
-Everything ForkSUI creates lives under `.forksui/` beside `forksui.toml`
-(the layout step also writes `.forksui/.gitignore` containing `*`):
+Everything SuiForge creates lives under `.suiforge/` beside `suiforge.toml`
+(the layout step also writes `.suiforge/.gitignore` containing `*`):
 
 ```text
-.forksui/
+.suiforge/
   data/             fork chain data + immutable seed manifest (persists across stop/start)
   data.snapshots/   SDK snapshot copies (owned-engine mode), one dir per snapshot id
   state.json        running-fork state (pid, rpcUrl, port, network, pin, seeds); removed by stop
   engine.log        engine stdout/stderr, appended across starts
   runs/             run records (run-*.json) + reports (run-*.md) from test/run/report
-  bin/              engine binary (forksui engine pull)
+  bin/              engine binary (suiforge engine pull)
   Pub.fork.toml     fork-local publish/upgrade records (never Published.toml)
   .gitignore        "*" — state is never committed by accident
 ```
 
-Add `.forksui/` to your project's `.gitignore` as well; commit
-`forksui.toml`. Nothing under `.forksui/` is a mainnet deployment record,
+Add `.suiforge/` to your project's `.gitignore` as well; commit
+`suiforge.toml`. Nothing under `.suiforge/` is a mainnet deployment record,
 and package IDs in `Pub.fork.toml` exist only on the fork.
 
 ## Recipes

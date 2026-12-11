@@ -19,7 +19,7 @@ function named(name, message, extra = {}) {
   return Object.assign(e, extra);
 }
 
-test('exit codes follow CONTRACTS.md: test 1, usage 2, infra 3, seed/abort 4', () => {
+test('exit codes: test 1, usage 2, infra 3, seed/abort 4', () => {
   assert.deepEqual(CATEGORY_EXIT_CODE, { test: 1, usage: 2, infra: 3, seed: 4, abort: 4 });
 });
 
@@ -28,14 +28,14 @@ test('exit codes follow CONTRACTS.md: test 1, usage 2, infra 3, seed/abort 4', (
 test('missing engine binary -> infra/3 with engine pull fix', () => {
   const c = classifyError(
     new Error(
-      'ForkSUI: sui-fork engine binary not found. Run `forksui engine pull` ' +
-        'or set FORKSUI_ENGINE to the path of a sui-fork binary (pinned upstream: mysten/sui-tools:mainnet-v1.85.3).',
+      'SuiForge: sui-fork engine binary not found. Run `suiforge engine pull` ' +
+        'or set SUIFORGE_ENGINE to the path of a sui-fork binary (pinned upstream: mysten/sui-tools:mainnet-v1.85.3).',
     ),
   );
   assert.equal(c.category, 'infra');
   assert.equal(c.exitCode, 3);
-  assert.match(c.fix, /^forksui engine pull$/m);
-  assert.match(c.fix, /FORKSUI_ENGINE=/);
+  assert.match(c.fix, /^suiforge engine pull$/m);
+  assert.match(c.fix, /SUIFORGE_ENGINE=/);
 });
 
 test('ENOENT spawn of sui-fork -> infra/3 engine pull; bare ENOENT does not', () => {
@@ -48,11 +48,11 @@ test('ENOENT spawn of sui-fork -> infra/3 engine pull; bare ENOENT does not', ()
 
 test('non-executable binary (EACCES) -> infra/3 with chmod + re-pull', () => {
   const c = classifyError(
-    named('Error', 'spawn /home/u/.forksui/bin/sui-fork EACCES', { code: 'EACCES' }),
+    named('Error', 'spawn /home/u/.suiforge/bin/sui-fork EACCES', { code: 'EACCES' }),
   );
   assert.equal(c.category, 'infra');
-  assert.match(c.fix, /chmod \+x \/home\/u\/\.forksui\/bin\/sui-fork/);
-  assert.match(c.fix, /forksui engine pull/);
+  assert.match(c.fix, /chmod \+x \/home\/u\/\.suiforge\/bin\/sui-fork/);
+  assert.match(c.fix, /suiforge engine pull/);
 });
 
 // ------------------------------------------------------------- port busy
@@ -67,11 +67,11 @@ test('EADDRINUSE -> infra/3, fix names the port and offers port+1 snippet', () =
   assert.equal(c.exitCode, 3);
   assert.match(c.fix, /lsof -nP -iTCP:9000/);
   assert.match(c.fix, /^port = 9001$/m);
-  assert.match(c.fix, /forksui stop/);
+  assert.match(c.fix, /suiforge stop/);
 });
 
 test('port-busy text without errno still classifies, port extracted', () => {
-  const c = classifyError(new Error('9000 is in use by another process — change port in forksui.toml'));
+  const c = classifyError(new Error('9000 is in use by another process — change port in suiforge.toml'));
   assert.equal(c.category, 'infra');
   assert.match(c.fix, /^port = 9001$/m);
 });
@@ -82,14 +82,14 @@ test('MainnetRefusalError -> infra/3, loopback fix, never seed/abort', () => {
   const c = classifyError(
     named(
       'MainnetRefusalError',
-      'ForkSUI refuses non-loopback RPC endpoint "https://fullnode.mainnet.sui.io:443": ' +
+      'SuiForge refuses non-loopback RPC endpoint "https://fullnode.mainnet.sui.io:443": ' +
         'only 127.0.0.1, localhost or ::1 are allowed. A fork keeps mainnet chain identity…',
     ),
   );
   assert.equal(c.category, 'infra');
   assert.equal(c.exitCode, 3);
   assert.match(c.fix, /createFork\(\{ rpcUrl: 'http:\/\/127\.0\.0\.1:9000' \}\)/);
-  assert.match(c.fix, /forksui start/);
+  assert.match(c.fix, /suiforge start/);
 });
 
 // ------------------------------------------------------------------- seed
@@ -97,14 +97,14 @@ test('MainnetRefusalError -> infra/3, loopback fix, never seed/abort', () => {
 test('unseeded actor with no gas coins -> seed/4 with seed_addresses snippet', () => {
   const c = classifyError(
     new Error(
-      `ForkSUI: actor ${ADDR} has no SUI coin objects to pay gas with. ` +
+      `SuiForge: actor ${ADDR} has no SUI coin objects to pay gas with. ` +
         'Enumeration/balances are seed-bounded on the fork (seed the address or its coins at fork start)…',
     ),
   );
   assert.equal(c.category, 'seed');
   assert.equal(c.exitCode, 4);
   assert.ok(c.fix.includes(`seed_addresses = ["${ADDR}"]`), c.fix);
-  assert.match(c.fix, /mv \.forksui\/data \.forksui\/data\.bak && forksui start/);
+  assert.match(c.fix, /mv \.suiforge\/data \.suiforge\/data\.bak && suiforge start/);
 });
 
 test('object not found on fork -> seed/4 with seed_objects snippet', () => {
@@ -116,7 +116,7 @@ test('object not found on fork -> seed/4 with seed_objects snippet', () => {
 test('ephemeral/deal without whale -> seed/4 with whale snippet', () => {
   const c = classifyError(
     new Error(
-      'ForkSUI: ephemeral() needs a whale to fund the fresh address. ' +
+      'SuiForge: ephemeral() needs a whale to fund the fresh address. ' +
         'Pass { whale } to createFork (a seeded, funded address)…',
     ),
   );
@@ -128,7 +128,7 @@ test('ephemeral/deal without whale -> seed/4 with whale snippet', () => {
 test('deal source too poor in coin objects -> seed/4', () => {
   const c = classifyError(
     new Error(
-      `ForkSUI: deal() source ${ADDR} holds 0 MIST in SUI coin objects, cannot deal 1000000000 MIST plus gas.`,
+      `SuiForge: deal() source ${ADDR} holds 0 MIST in SUI coin objects, cannot deal 1000000000 MIST plus gas.`,
     ),
   );
   assert.equal(c.category, 'seed');
@@ -142,12 +142,12 @@ test('seed manifest mismatch -> seed/4, fresh-data-dir fix', () => {
     ),
   );
   assert.equal(c.category, 'seed');
-  assert.match(c.fix, /mv \.forksui\/data \.forksui\/data\.bak/);
+  assert.match(c.fix, /mv \.suiforge\/data \.suiforge\/data\.bak/);
 });
 
 test('invalid seed address FORMAT is usage/2, not seed/4', () => {
   const c = classifyError(
-    new Error('ForkSUI: invalid seed address "not-hex" (expected 0x-prefixed hex, <= 32 bytes)'),
+    new Error('SuiForge: invalid seed address "not-hex" (expected 0x-prefixed hex, <= 32 bytes)'),
   );
   assert.equal(c.category, 'usage');
   assert.equal(c.exitCode, 2);
@@ -158,7 +158,7 @@ test('invalid seed address FORMAT is usage/2, not seed/4', () => {
 test('TransactionAbortError fields decode: code, digest, expectAbort fix', () => {
   const err = named(
     'TransactionAbortError',
-    `ForkSUI: transaction aborted on fork (digest AbcDigest111) abort code 7: Move abort in ${OBJ}::pool::withdraw, abort code: 7`,
+    `SuiForge: transaction aborted on fork (digest AbcDigest111) abort code 7: Move abort in ${OBJ}::pool::withdraw, abort code: 7`,
     { abortCode: 7n, digest: 'AbcDigest111' },
   );
   const c = classifyError(err);
@@ -191,7 +191,7 @@ test('raw MoveAbort(MoveLocation …) text decodes module/function/instruction/c
 });
 
 test('abort nested in result.effects errorDetails decodes; u64 code stays exact', () => {
-  const err = named('Error', 'ForkSUI: transaction aborted on fork', {
+  const err = named('Error', 'SuiForge: transaction aborted on fork', {
     result: {
       digest: 'BigDigest',
       effects: {
@@ -220,12 +220,12 @@ test('named error constant is surfaced in the decode', () => {
 
 test('expectAbort assertion failure is test/1, NOT abort/4', () => {
   const succeeded = classifyError(
-    new Error('ForkSUI expectAbort: expected abort 7 but transaction succeeded (digest X)'),
+    new Error('SuiForge expectAbort: expected abort 7 but transaction succeeded (digest X)'),
   );
   assert.equal(succeeded.category, 'test');
   assert.equal(succeeded.exitCode, 1);
   const wrongCode = classifyError(
-    new Error('ForkSUI expectAbort: expected abort 7, got abort code 9: Move abort'),
+    new Error('SuiForge expectAbort: expected abort 7, got abort code 9: Move abort'),
   );
   assert.equal(wrongCode.category, 'test');
   assert.equal(wrongCode.exitCode, 1);
@@ -233,24 +233,24 @@ test('expectAbort assertion failure is test/1, NOT abort/4', () => {
 
 // ------------------------------------------------------------- usage/test
 
-test('ConfigError -> usage/2 with flat forksui.toml snippet', () => {
+test('ConfigError -> usage/2 with flat suiforge.toml snippet', () => {
   const c = classifyError(
-    named('ConfigError', 'forksui.toml:3: unknown key "seed_address" (known: network, checkpoint, port, seed_addresses, seed_objects, whale)'),
+    named('ConfigError', 'suiforge.toml:3: unknown key "seed_address" (known: network, checkpoint, port, seed_addresses, seed_objects, whale)'),
   );
   assert.equal(c.category, 'usage');
   assert.equal(c.exitCode, 2);
   assert.match(c.fix, /^seed_addresses = /m);
-  assert.match(c.fix, /forksui init --force/);
+  assert.match(c.fix, /suiforge init --force/);
 });
 
 test('CLI parse errors and missing paths -> usage/2', () => {
-  assert.equal(classifyError(new Error('forksui warp: unknown option --fast')).category, 'usage');
-  assert.equal(classifyError(new Error('forksui init: --port needs a value')).exitCode, 2);
-  const missing = classifyError(new Error('forksui test: no such directory: tests'));
+  assert.equal(classifyError(new Error('suiforge warp: unknown option --fast')).category, 'usage');
+  assert.equal(classifyError(new Error('suiforge init: --port needs a value')).exitCode, 2);
+  const missing = classifyError(new Error('suiforge test: no such directory: tests'));
   assert.equal(missing.category, 'usage');
-  assert.match(missing.fix, /forksui test tests\//);
+  assert.match(missing.fix, /suiforge test tests\//);
   assert.equal(
-    classifyError(new Error('ForkSUI: invalid port "99999" (expected integer 1-65535)')).category,
+    classifyError(new Error('SuiForge: invalid port "99999" (expected integer 1-65535)')).category,
     'usage',
   );
 });
@@ -259,7 +259,7 @@ test('assertion failures -> test/1 (incl. expectBalance unseeded hint)', () => {
   assert.equal(classifyError(named('AssertionError', 'expected 5 to equal 6')).exitCode, 1);
   const bal = classifyError(
     new Error(
-      'ForkSUI expectBalance: expected 100, got 0 (balance reads are seed-bounded on the fork: an unseeded address reads empty, not zero)',
+      'SuiForge expectBalance: expected 100, got 0 (balance reads are seed-bounded on the fork: an unseeded address reads empty, not zero)',
     ),
   );
   assert.equal(bal.category, 'test');
@@ -276,21 +276,21 @@ test('Move build failure -> test/1 with compiler-only repro', () => {
 // ------------------------------------------------------------------ infra
 
 test('fork not running / ECONNREFUSED -> infra/3 with start fix', () => {
-  const c = classifyError(new Error('fork is not running — run `forksui start` before `forksui warp`'));
+  const c = classifyError(new Error('fork is not running — run `suiforge start` before `suiforge warp`'));
   assert.equal(c.category, 'infra');
-  assert.match(c.fix, /^forksui start$/m);
+  assert.match(c.fix, /^suiforge start$/m);
   const refused = classifyError(
     named('Error', 'connect ECONNREFUSED 127.0.0.1:9000', { code: 'ECONNREFUSED' }),
   );
   assert.equal(refused.category, 'infra');
-  assert.match(refused.fix, /forksui doctor/);
+  assert.match(refused.fix, /suiforge doctor/);
 });
 
 test('engine died during start -> infra/3, log path in fix, message capped', () => {
-  const long = 'ForkSUI: sui-fork exited during start (code 1, signal null). Engine log tail:\n' + 'x'.repeat(5000);
+  const long = 'SuiForge: sui-fork exited during start (code 1, signal null). Engine log tail:\n' + 'x'.repeat(5000);
   const c = classifyError(new Error(long));
   assert.equal(c.category, 'infra');
-  assert.match(c.fix, /tail -n 100 \.forksui\/engine\.log/);
+  assert.match(c.fix, /tail -n 100 \.suiforge\/engine\.log/);
   assert.ok(c.message.length < 2100, `message capped, got ${c.message.length}`);
   assert.match(c.message, /\[truncated\]$/);
 });
@@ -298,11 +298,11 @@ test('engine died during start -> infra/3, log path in fix, message capped', () 
 test('already running at a different pin -> infra/3 stop/start fix', () => {
   const c = classifyError(
     new Error(
-      'ForkSUI: a fork is already running at http://127.0.0.1:9000 pinned at checkpoint 100, not 200. Stop it first (`forksui stop`) or choose another port.',
+      'SuiForge: a fork is already running at http://127.0.0.1:9000 pinned at checkpoint 100, not 200. Stop it first (`suiforge stop`) or choose another port.',
     ),
   );
   assert.equal(c.category, 'infra');
-  assert.match(c.fix, /forksui stop && forksui start/);
+  assert.match(c.fix, /suiforge stop && suiforge start/);
 });
 
 // ------------------------------------------------------- chains & fallback
@@ -334,11 +334,11 @@ test('unknown error: infra/3 by default, test/1 duringTest, non-Error values ok'
 test('every classified error carries a non-empty paste-ready fix', () => {
   const samples = [
     new Error('x'),
-    named('MainnetRefusalError', 'ForkSUI refuses non-loopback RPC endpoint "https://x"'),
+    named('MainnetRefusalError', 'SuiForge refuses non-loopback RPC endpoint "https://x"'),
     new Error('sui-fork engine binary not found'),
     new Error(`actor ${ADDR} has no SUI coin objects`),
     new Error('MoveAbort code 1'),
-    named('ConfigError', 'forksui.toml:1: bad'),
+    named('ConfigError', 'suiforge.toml:1: bad'),
     named('AssertionError', 'nope'),
   ];
   for (const s of samples) {
@@ -352,12 +352,12 @@ test('formatClassifiedError renders category, exit code, indented fix', () => {
   const out = formatClassifiedError(classifyError(new Error('sui-fork engine binary not found')));
   assert.match(out, /^error \[infra, exit 3\]: sui-fork engine binary not found/);
   assert.match(out, /\nfix:\n {2}# Download/);
-  assert.match(out, /\n {2}forksui engine pull/);
+  assert.match(out, /\n {2}suiforge engine pull/);
 });
 
 test('decodeMoveAbort returns null for non-abort errors', () => {
   assert.equal(decodeMoveAbort(new Error('connection refused')), null);
-  assert.equal(decodeMoveAbort(new Error('forksui.toml:2: duplicate key "port"')), null);
+  assert.equal(decodeMoveAbort(new Error('suiforge.toml:2: duplicate key "port"')), null);
 });
 
 // ------------------------------------------------- audit fixes (engineer 7)
@@ -397,13 +397,13 @@ test('non-Error and empty throws keep their detail', () => {
 
 test('EACCES away from the engine does not blame the binary', () => {
   const c = classifyError(
-    named('Error', 'EACCES: permission denied, open forksui.toml', { code: 'EACCES' }),
+    named('Error', 'EACCES: permission denied, open suiforge.toml', { code: 'EACCES' }),
   );
   assert.equal(c.category, 'infra');
   assert.doesNotMatch(c.fix, /chmod \+x .*sui-fork/);
   assert.match(c.fix, /not the engine binary/);
   const enospc = classifyError(
-    named('Error', 'ENOSPC: no space left on device, write .forksui/data/x', { code: 'ENOSPC' }),
+    named('Error', 'ENOSPC: no space left on device, write .suiforge/data/x', { code: 'ENOSPC' }),
   );
   assert.equal(enospc.category, 'infra');
   assert.match(enospc.fix, /df -h/);
@@ -421,11 +421,11 @@ test('port 65535 busy does not suggest the same port', () => {
 
 test('impact assertions are test/1, incl. expectDrain/Frozen/Bricked', () => {
   assert.equal(
-    classifyError(named('ImpactAssertionError', 'ForkSUI expectDrain: only 10% drained')).exitCode,
+    classifyError(named('ImpactAssertionError', 'SuiForge expectDrain: only 10% drained')).exitCode,
     1,
   );
-  assert.equal(classifyError(new Error('ForkSUI expectFrozen: probe succeeded')).category, 'test');
-  assert.equal(classifyError(new Error('ForkSUI expectBricked: call succeeded')).category, 'test');
+  assert.equal(classifyError(new Error('SuiForge expectFrozen: probe succeeded')).category, 'test');
+  assert.equal(classifyError(new Error('SuiForge expectBricked: call succeeded')).category, 'test');
   assert.equal(classifyError(new Error('assertEqual failed: expected 1, got 2')).category, 'test');
 });
 

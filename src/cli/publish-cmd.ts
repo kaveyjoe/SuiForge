@@ -1,5 +1,5 @@
 /**
- * `forksui publish <dir> --as <addr> [--json]` — publish a Move package
+ * `suiforge publish <dir> --as <addr> [--json]` — publish a Move package
  * onto the already-running fork, impersonating <addr> (empty signatures).
  *
  * Coordinator wiring (main.ts): strip nothing except the command name —
@@ -10,26 +10,31 @@
  * prints its own output/errors, mirroring the other cmd* functions.
  *
  * Flow: parse -> load src/move (clear error if that module is missing)
- * -> createFork ATTACH mode (rpcUrl from forksui.toml port; loopback
+ * -> createFork ATTACH mode (rpcUrl from suiforge.toml port; loopback
  * asserted inside createFork, so this can never target mainnet) ->
  * fork.as(addr) -> publishPackage(fork, actor, dir). The package exists
- * only on the fork; the record goes to <cwd>/.forksui/Pub.fork.toml.
+ * only on the fork; the record goes to <cwd>/.suiforge/Pub.fork.toml.
  * The sui CLI is used by publishPackage as compiler only — never
  * `sui client publish` (see src/move/index.ts header).
  */
 import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 
-import { loadConfig, type LoadedConfig } from './config.js';
+import { ConfigError, loadConfig, type LoadedConfig } from './config.js';
+import { validateConfig } from './config-schema.js';
+import {
+  assertNotPublishedToml,
+  assertSafeManagedPath,
+} from '../fs/safe-write.js';
 
 export const PUBLISH_USAGE =
-  'usage: forksui publish <dir> --as <address> [--json]\n' +
+  'usage: suiforge publish <dir> --as <address> [--json]\n' +
   '  <dir>       Move package directory (containing Move.toml)\n' +
   '  --as <addr> publisher address to impersonate on the fork\n' +
   '              (must be seeded/funded on the fork, e.g. via\n' +
-  '              seed_addresses in forksui.toml)\n' +
+  '              seed_addresses in suiforge.toml)\n' +
   '  --json      machine-readable stdout\n' +
-  'Publishes onto the running fork only (start it with `forksui start`);\n' +
+  'Publishes onto the running fork only (start it with `suiforge start`);\n' +
   'the package ID is a fork-local artifact, not a mainnet deployment.';
 
 // Exit codes mirror src/cli/main.ts EXIT.
@@ -54,6 +59,7 @@ export interface PublishResultLike {
   upgradeCapId?: string;
   digest?: string;
   recordPath?: string;
+  built?: { suiVersion?: string | null; [key: string]: unknown };
   [key: string]: unknown;
 }
 
@@ -134,17 +140,17 @@ export function parsePublishArgs(args: string[]): ParsedPublishArgs {
       help = true;
     } else if (a === '--as' || a.startsWith('--as=')) {
       if (as !== undefined) {
-        throw usageError('forksui publish: --as given more than once');
+        throw usageError('suiforge publish: --as given more than once');
       }
       const value = a === '--as' ? argv[++i] : a.slice('--as='.length);
       if (value === undefined || value === '' || value.startsWith('--')) {
         throw usageError(
-          'forksui publish: --as needs a publisher address, e.g. --as 0xabc…',
+          'suiforge publish: --as needs a publisher address, e.g. --as 0xabc…',
         );
       }
       as = value;
     } else if (a.startsWith('-') && a !== '-') {
-      throw usageError(`forksui publish: unknown option ${a}\n\n${PUBLISH_USAGE}`);
+      throw usageError(`suiforge publish: unknown option ${a}\n\n${PUBLISH_USAGE}`);
     } else {
       positionals.push(a);
     }
@@ -153,23 +159,23 @@ export function parsePublishArgs(args: string[]): ParsedPublishArgs {
   if (help) return { dir: positionals[0] ?? '', as: as ?? '', json, help };
   if (positionals.length === 0) {
     throw usageError(
-      `forksui publish: missing Move package directory\n\n${PUBLISH_USAGE}`,
+      `suiforge publish: missing Move package directory\n\n${PUBLISH_USAGE}`,
     );
   }
   if (positionals.length > 1) {
     throw usageError(
-      `forksui publish: unexpected argument ${positionals[1]}\n\n${PUBLISH_USAGE}`,
+      `suiforge publish: unexpected argument ${positionals[1]}\n\n${PUBLISH_USAGE}`,
     );
   }
   if (as === undefined) {
     throw usageError(
-      'forksui publish: missing --as <address> (the seeded/funded ' +
+      'suiforge publish: missing --as <address> (the seeded/funded ' +
         `publisher to impersonate on the fork)\n\n${PUBLISH_USAGE}`,
     );
   }
   if (!ADDRESS_RE.test(as)) {
     throw usageError(
-      `forksui publish: --as is not a Sui address (0x + up to 64 hex chars): ${as}`,
+      `suiforge publish: --as is not a Sui address (0x + up to 64 hex chars): ${as}`,
     );
   }
   return { dir: positionals[0], as: as.toLowerCase(), json, help };
@@ -205,22 +211,22 @@ async function resolvePublishPackage(
   } catch (err) {
     if (isModuleNotFound(err)) {
       throw infraError(
-        'forksui publish: the Move publish module is missing ' +
+        'suiforge publish: the Move publish module is missing ' +
           '(src/move/index.ts, built to dist/move/index.js). ' +
-          'Run `npm run build` in the forksui package; if it is still ' +
-          'missing, this forksui build does not include Move publish ' +
+          'Run `npm run build` in the suiforge package; if it is still ' +
+          'missing, this suiforge build does not include Move publish ' +
           'support. Nothing was published.',
       );
     }
     throw infraError(
-      `forksui publish: failed to load the Move publish module ` +
+      `suiforge publish: failed to load the Move publish module ` +
         `(dist/move/index.js): ${(err as Error)?.message ?? String(err)}`,
     );
   }
   if (!mod || typeof mod.publishPackage !== 'function') {
     throw infraError(
-      'forksui publish: the Move module (dist/move/index.js) does not ' +
-        'export publishPackage() — rebuild forksui (`npm run build`) ' +
+      'suiforge publish: the Move module (dist/move/index.js) does not ' +
+        'export publishPackage() — rebuild suiforge (`npm run build`) ' +
         'or update it. Nothing was published.',
     );
   }
@@ -237,17 +243,17 @@ async function resolveCreateFork(
   } catch (err) {
     if (isModuleNotFound(err)) {
       throw infraError(
-        'forksui publish: the SDK module is missing ' +
+        'suiforge publish: the SDK module is missing ' +
           '(src/sdk/index.ts, built to dist/sdk/index.js). ' +
-          'Run `npm run build` in the forksui package. Nothing was published.',
+          'Run `npm run build` in the suiforge package. Nothing was published.',
       );
     }
     throw err;
   }
   if (!mod || typeof mod.createFork !== 'function') {
     throw infraError(
-      'forksui publish: the SDK module (dist/sdk/index.js) does not ' +
-        'export createFork() — rebuild forksui (`npm run build`).',
+      'suiforge publish: the SDK module (dist/sdk/index.js) does not ' +
+        'export createFork() — rebuild suiforge (`npm run build`).',
     );
   }
   return mod.createFork as NonNullable<PublishDeps['createFork']>;
@@ -273,9 +279,9 @@ function classify(err: unknown): { message: string; exitCode: number } {
   ) {
     return {
       message:
-        `${message}\nforksui publish: could not reach the fork — ` +
-        'is it running? Start it with `forksui start` (check the port ' +
-        'in forksui.toml), then retry.',
+        `${message}\nsuiforge publish: could not reach the fork — ` +
+        'is it running? Start it with `suiforge start` (check the port ' +
+        'in suiforge.toml), then retry.',
       exitCode: EXIT.INFRA,
     };
   }
@@ -313,17 +319,36 @@ export async function runPublishCommand(
     // injected publishPackage (tests), validation is the dep's job.
     if (!deps.publishPackage) {
       if (!existsSync(dir)) {
-        throw usageError(`forksui publish: no such directory: ${parsed.dir}`);
+        throw usageError(`suiforge publish: no such directory: ${parsed.dir}`);
       }
       if (!existsSync(join(dir, 'Move.toml'))) {
         throw usageError(
-          `forksui publish: no Move.toml in ${dir} — ` +
+          `suiforge publish: no Move.toml in ${dir} — ` +
             'pass the Move package directory (the one containing Move.toml).',
         );
       }
     }
 
+    // GAP 6/9 preflight, before attaching/executing: the fixed record
+    // path is a managed path under cwd. A planted `.suiforge` link or
+    // `.suiforge/Pub.fork.toml -> ../Published.toml` in a cloned repo
+    // refuses here, not after the publish has executed.
+    const recordPath = join(cwd, '.suiforge', 'Pub.fork.toml');
+    assertNotPublishedToml(recordPath, dir);
+    assertSafeManagedPath(recordPath, cwd);
+
     const loaded = (deps.loadConfig ?? loadConfig)(cwd);
+    // GAP 8: semantic config enforcement before attaching (exit 2 via
+    // ConfigError). Warnings are not printed here — publish output stays
+    // clean; boot paths and doctor surface them.
+    const validation = validateConfig(loaded.config);
+    if (!validation.ok) {
+      throw new ConfigError(
+        `invalid suiforge.toml${loaded.configPath ? ` (${loaded.configPath})` : ''}:\n` +
+          validation.errors.map((e) => `  - ${e}`).join('\n') +
+          '\nfix the config, or run `suiforge doctor` for the full board',
+      );
+    }
     const rpcUrl = `http://127.0.0.1:${loaded.config.port}`;
     const createFork = await resolveCreateFork(deps);
     // Attach mode only: publish never starts (or stops) a fork.
@@ -337,18 +362,18 @@ export async function runPublishCommand(
     });
     if (!fork || typeof fork.as !== 'function') {
       throw infraError(
-        'forksui publish: createFork did not return a fork with as() — ' +
-          'SDK contract mismatch; rebuild forksui (`npm run build`).',
+        'suiforge publish: createFork did not return a fork with as() — ' +
+          'SDK contract mismatch; rebuild suiforge (`npm run build`).',
       );
     }
     const actor = fork.as(parsed.as);
 
     const result = await publishPackage(fork, actor, dir, {
-      recordPath: join(cwd, '.forksui', 'Pub.fork.toml'),
+      recordPath,
     });
     if (!result || typeof result.packageId !== 'string' || !result.packageId) {
       throw infraError(
-        'forksui publish: publishPackage returned no packageId — ' +
+        'suiforge publish: publishPackage returned no packageId — ' +
           'the publish may not have executed; check the fork journal.',
       );
     }
@@ -366,6 +391,7 @@ export async function runPublishCommand(
             dir,
             rpcUrl: fork.rpcUrl ?? rpcUrl,
             recordPath: result.recordPath ?? null,
+            compilerVersion: result.built?.suiVersion ?? null,
             note: 'fork-local publish; not a mainnet deployment',
           },
           null,
@@ -379,6 +405,9 @@ export async function runPublishCommand(
       if (result.digest) out(`digest:       ${result.digest}`);
       out(`publisher:    ${publisher}`);
       out(`rpc:          ${fork.rpcUrl ?? rpcUrl}`);
+      if (result.built) {
+        out(`compiler:     sui ${result.built.suiVersion ?? 'unknown'}`);
+      }
       if (result.recordPath) out(`record:       ${result.recordPath}`);
     }
     return EXIT.OK;
@@ -388,9 +417,9 @@ export async function runPublishCommand(
       out(JSON.stringify({ ok: false, error: { exitCode, message } }, null, 2));
     } else {
       errOut(
-        message.startsWith('forksui') || message.includes('\n')
+        message.startsWith('suiforge') || message.includes('\n')
           ? message
-          : `forksui publish: ${message}`,
+          : `suiforge publish: ${message}`,
       );
     }
     return exitCode;

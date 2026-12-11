@@ -1,17 +1,17 @@
-// Product end-to-end test — the whole user journey through bin/forksui:
+// Product end-to-end test — the whole user journey through bin/suiforge:
 //
 //   init (pinned checkpoint, free port) -> start -> status --json ->
 //   warp 60 -> write smoke fork test -> test -> run record + report
 //   (with mainnet-equivalence stamp) -> report -> stop
 //
-// Guarded: skipped unless FORKSUI_E2E=1. When enabled, FORKSUI_ENGINE must
+// Guarded: skipped unless SUIFORGE_E2E=1. When enabled, SUIFORGE_ENGINE must
 // point at a sui-fork binary (contracts: e2e sets it; shipped code never
 // hardcodes a dev engine path), e.g.:
 //
-//   FORKSUI_E2E=1 FORKSUI_ENGINE=~/workspace/forksui/gate0/sui-fork \
+//   SUIFORGE_E2E=1 SUIFORGE_ENGINE=~/workspace/suiforge/gate0/sui-fork \
 //     node --test test/e2e-product.test.mjs
 //
-// Set FORKSUI_E2E_KEEP=1 to keep the temp project dir after a pass
+// Set SUIFORGE_E2E_KEEP=1 to keep the temp project dir after a pass
 // (it is always kept after a failure, for debugging).
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -32,11 +32,11 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const productRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
-const binPath = join(productRoot, 'bin', 'forksui');
+const binPath = join(productRoot, 'bin', 'suiforge');
 const CHECKPOINT = 354795672;
-const e2eEnabled = process.env.FORKSUI_E2E === '1';
+const e2eEnabled = process.env.SUIFORGE_E2E === '1';
 
-// A stamp counts wherever the coordinator surfaces it: `forksui test`
+// A stamp counts wherever the coordinator surfaces it: `suiforge test`
 // stdout, the run-record JSON, or the generated report. Accept the
 // formatStamp() rendering (emoji + colour), a structured record field
 // ({ stamp: { color: 'YELLOW', ... } }), or a labelled header line.
@@ -52,16 +52,16 @@ async function freePort() {
 }
 
 /**
- * Run bin/forksui in the temp project. Never throws on a non-zero exit —
+ * Run bin/suiforge in the temp project. Never throws on a non-zero exit —
  * exit codes are part of the contract under test — but kills the child
  * (and fails the step) if it exceeds its timeout.
  */
 function runCli(dir, args, { timeoutMs = 120_000 } = {}) {
-  // Resolve a relative FORKSUI_ENGINE against the test runner's cwd, not
-  // the temp project, so `FORKSUI_ENGINE=../gate0/sui-fork` still works.
+  // Resolve a relative SUIFORGE_ENGINE against the test runner's cwd, not
+  // the temp project, so `SUIFORGE_ENGINE=../gate0/sui-fork` still works.
   const env = { ...process.env };
-  if (env.FORKSUI_ENGINE && !isAbsolute(env.FORKSUI_ENGINE)) {
-    env.FORKSUI_ENGINE = resolve(env.FORKSUI_ENGINE);
+  if (env.SUIFORGE_ENGINE && !isAbsolute(env.SUIFORGE_ENGINE)) {
+    env.SUIFORGE_ENGINE = resolve(env.SUIFORGE_ENGINE);
   }
   return new Promise((resolvePromise, reject) => {
     const child = spawn(process.execPath, [binPath, ...args], {
@@ -83,7 +83,7 @@ function runCli(dir, args, { timeoutMs = 120_000 } = {}) {
       child.kill('SIGKILL');
       reject(
         new Error(
-          `forksui ${args.join(' ')} timed out after ${timeoutMs}ms\n` +
+          `suiforge ${args.join(' ')} timed out after ${timeoutMs}ms\n` +
             `stdout:\n${stdout}\nstderr:\n${stderr}`,
         ),
       );
@@ -120,16 +120,16 @@ function parseJson(step, result) {
 test(
   'e2e product: init -> start -> status -> warp -> test -> report -> stop',
   {
-    skip: e2eEnabled ? false : 'set FORKSUI_E2E=1 (and FORKSUI_ENGINE) to run',
+    skip: e2eEnabled ? false : 'set SUIFORGE_E2E=1 (and SUIFORGE_ENGINE) to run',
     timeout: 600_000,
   },
   async (t) => {
     assert.ok(
-      process.env.FORKSUI_ENGINE,
-      'FORKSUI_E2E=1 requires FORKSUI_ENGINE pointing at a sui-fork binary',
+      process.env.SUIFORGE_ENGINE,
+      'SUIFORGE_E2E=1 requires SUIFORGE_ENGINE pointing at a sui-fork binary',
     );
 
-    const dir = mkdtempSync(join(tmpdir(), 'forksui-e2e-product-'));
+    const dir = mkdtempSync(join(tmpdir(), 'suiforge-e2e-product-'));
     const port = await freePort();
     t.diagnostic(`temp project: ${dir}`);
     t.diagnostic(`fork port: ${port}, pinned checkpoint: ${CHECKPOINT}`);
@@ -143,11 +143,11 @@ test(
         { timeoutMs: 60_000 },
       );
       assertExit('init', init);
-      const toml = readFileSync(join(dir, 'forksui.toml'), 'utf8');
+      const toml = readFileSync(join(dir, 'suiforge.toml'), 'utf8');
       assert.match(toml, new RegExp(`checkpoint\\s*=\\s*${CHECKPOINT}\\b`), toml);
       assert.match(toml, new RegExp(`port\\s*=\\s*${port}\\b`), toml);
       for (const sub of ['data', 'runs', 'bin']) {
-        assert.ok(existsSync(join(dir, '.forksui', sub)), `.forksui/${sub} created by init`);
+        assert.ok(existsSync(join(dir, '.suiforge', sub)), `.suiforge/${sub} created by init`);
       }
 
       // --------------------------------------------------------- start
@@ -161,8 +161,8 @@ test(
         start.stdout,
       );
       assert.ok(
-        existsSync(join(dir, '.forksui', 'state.json')),
-        'state.json written under .forksui/',
+        existsSync(join(dir, '.suiforge', 'state.json')),
+        'state.json written under .suiforge/',
       );
 
       // -------------------------------------------------- status --json
@@ -208,7 +208,7 @@ test(
       writeFileSync(
         join(testsDir, 'smoke.fork.js'),
         [
-          '// ForkSUI e2e smoke test — written by test/e2e-product.test.mjs.',
+          '// SuiForge e2e smoke test — written by test/e2e-product.test.mjs.',
           'export default async (fork, t) => {',
           '  const s = await fork.status();',
           `  t.assert(s.forkedAtCheckpoint === ${CHECKPOINT},`,
@@ -243,7 +243,7 @@ test(
         : join(dir, reportMatch[1].trim());
 
       // Exactly one run record on disk, and it is the one test printed.
-      const runsDir = join(dir, '.forksui', 'runs');
+      const runsDir = join(dir, '.suiforge', 'runs');
       const recordFiles = readdirSync(runsDir).filter((f) => f.endsWith('.json'));
       assert.equal(recordFiles.length, 1, `run records in ${runsDir}: ${recordFiles}`);
       // Basename, not full path: the child's cwd may be symlink-resolved
@@ -260,7 +260,7 @@ test(
       assert.equal(record.network, 'mainnet', recordRaw);
       assert.ok(record.id, 'record has an id');
       assert.ok(record.startedAt, 'record has startedAt');
-      assert.match(String(record.command), /forksui test/, recordRaw);
+      assert.match(String(record.command), /suiforge test/, recordRaw);
       assert.equal(record.tests?.length, 1, recordRaw);
       assert.equal(record.tests[0].ok, true, recordRaw);
       assert.match(String(record.tests[0].name), /smoke/, recordRaw);
@@ -272,7 +272,7 @@ test(
       }
 
       const reportMd = readFileSync(reportPath, 'utf8');
-      assert.match(reportMd, /ForkSUI PoC Report/, reportMd.slice(0, 2000));
+      assert.match(reportMd, /SuiForge PoC Report/, reportMd.slice(0, 2000));
       assert.ok(
         reportMd.includes(String(CHECKPOINT)),
         'report names the pinned checkpoint',
@@ -319,7 +319,7 @@ test(
       } catch {
         /* best effort; pid fallback below */
       }
-      const statePath = join(dir, '.forksui', 'state.json');
+      const statePath = join(dir, '.suiforge', 'state.json');
       if (existsSync(statePath)) {
         try {
           const { pid } = JSON.parse(readFileSync(statePath, 'utf8'));
@@ -328,7 +328,7 @@ test(
           /* engine already gone or state unreadable */
         }
       }
-      if (completed && process.env.FORKSUI_E2E_KEEP !== '1') {
+      if (completed && process.env.SUIFORGE_E2E_KEEP !== '1') {
         rmSync(dir, { recursive: true, force: true });
       } else {
         t.diagnostic(`kept temp project for inspection: ${dir}`);

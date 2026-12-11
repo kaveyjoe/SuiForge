@@ -1,5 +1,5 @@
 /**
- * ForkSUI package upgrade-on-fork (engineer #16; CONTRACTS §F companion).
+ * SuiForge package upgrade-on-fork .
  *
  * Upgrades a package previously published on the fork (see publishPackage
  * in ./index.ts) to a new version built from a local Move directory, in
@@ -40,8 +40,7 @@
  * static cycle if ./index.ts later re-exports it, and so a missing /
  * renamed builder-F export fails with a clear, actionable error.
  */
-import { appendFile, mkdir } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { Transaction } from '@mysten/sui/transactions';
 import type {
   BuildPackageOptions,
@@ -49,6 +48,12 @@ import type {
   MoveActor,
   MoveFork,
 } from './index.js';
+import {
+  assertNotPublishedToml,
+  assertSafeLeaf,
+  assertSafeManagedPath,
+  safeAppendFile,
+} from '../fs/safe-write.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -80,6 +85,10 @@ export interface BuiltLike {
   digest: number[] | Uint8Array | string;
   digestHex?: string;
   dir?: string;
+  /** Probed compiler version from buildPackage (GAP 10); absent/null
+   *  for injected fakes — recorded as `unknown`. */
+  suiVersion?: string | null;
+  usedBuildEnv?: boolean;
 }
 
 export type UpgradePolicyName = 'compatible' | 'additive' | 'dep-only';
@@ -106,7 +115,7 @@ export interface UpgradeOptions extends BuildPackageOptions {
   /** Default 'compatible' (0), matching a freshly published cap. */
   policy?: UpgradePolicyName | number;
   /** Where to append the [[upgrade]] record. Default
-   *  <cwd>/.forksui/Pub.fork.toml; null skips recording. */
+   *  <cwd>/.suiforge/Pub.fork.toml; null skips recording. */
   recordPath?: string | null;
   /** Gas budget forwarded to actor.execute. Default 0.5 SUI request. */
   gasBudget?: bigint | number;
@@ -152,11 +161,11 @@ export const DEFAULT_UPGRADE_GAS_BUDGET = 500_000_000n;
 /** Lowercase, 0x-prefixed, zero-padded to 32 bytes. Throws on non-hex. */
 export function normalizePackageId(id: string): string {
   if (typeof id !== 'string') {
-    throw new Error(`ForkSUI upgrade: package id must be a string, got ${typeof id}`);
+    throw new Error(`SuiForge upgrade: package id must be a string, got ${typeof id}`);
   }
   const hex = id.trim().replace(/^0x/i, '').toLowerCase();
   if (!/^[0-9a-f]{1,64}$/.test(hex)) {
-    throw new Error(`ForkSUI upgrade: invalid package/object id ${JSON.stringify(id)}`);
+    throw new Error(`SuiForge upgrade: invalid package/object id ${JSON.stringify(id)}`);
   }
   return `0x${hex.padStart(64, '0')}`;
 }
@@ -167,7 +176,7 @@ const MOVE_IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 function validateIdent(kind: string, value: string): string {
   if (typeof value !== 'string' || !MOVE_IDENT.test(value)) {
     throw new Error(
-      `ForkSUI upgrade: invalid Move ${kind} ${JSON.stringify(value)} ` +
+      `SuiForge upgrade: invalid Move ${kind} ${JSON.stringify(value)} ` +
         `(expected a plain identifier, no '::', spaces or generics).`,
     );
   }
@@ -177,14 +186,14 @@ function validateIdent(kind: string, value: string): string {
 function validateHandle(handle: PackageHandle): PackageHandle {
   if (!handle || typeof handle !== 'object') {
     throw new Error(
-      'ForkSUI upgrade: handle must be a PackageHandle ' +
+      'SuiForge upgrade: handle must be a PackageHandle ' +
         '{ originalId, latestId, upgradeCapId } (see handleFromPublish).',
     );
   }
   for (const field of ['originalId', 'latestId', 'upgradeCapId'] as const) {
     if (!handle[field]) {
       throw new Error(
-        `ForkSUI upgrade: handle.${field} is required` +
+        `SuiForge upgrade: handle.${field} is required` +
           (field === 'upgradeCapId'
             ? ' — without the UpgradeCap the package cannot be upgraded ' +
               '(publishPackage returns it; an immutable package has none).'
@@ -192,7 +201,7 @@ function validateHandle(handle: PackageHandle): PackageHandle {
       );
     }
     if (normalizePackageId(handle[field]) === ZERO_ID) {
-      throw new Error(`ForkSUI upgrade: handle.${field} must not be the zero id.`);
+      throw new Error(`SuiForge upgrade: handle.${field} must not be the zero id.`);
     }
   }
   if (
@@ -202,7 +211,7 @@ function validateHandle(handle: PackageHandle): PackageHandle {
       normalizePackageId(handle.latestId)
   ) {
     throw new Error(
-      'ForkSUI upgrade: handle.upgradeCapId equals a package id — the cap ' +
+      'SuiForge upgrade: handle.upgradeCapId equals a package id — the cap ' +
         'is a separate 0x2::package::UpgradeCap object, not the package.',
     );
   }
@@ -211,12 +220,12 @@ function validateHandle(handle: PackageHandle): PackageHandle {
     (!Number.isInteger(handle.version) || handle.version < 1)
   ) {
     throw new Error(
-      `ForkSUI upgrade: handle.version must be a positive integer, got ${handle.version}.`,
+      `SuiForge upgrade: handle.version must be a positive integer, got ${handle.version}.`,
     );
   }
   if (handle.history !== undefined) {
     if (!Array.isArray(handle.history)) {
-      throw new Error('ForkSUI upgrade: handle.history must be an array of package ids.');
+      throw new Error('SuiForge upgrade: handle.history must be an array of package ids.');
     }
     for (const h of handle.history) normalizePackageId(h);
   }
@@ -252,11 +261,11 @@ export function handleFromPublish(publishResult: {
   upgradeCapId?: string;
 }): PackageHandle {
   if (!publishResult?.packageId) {
-    throw new Error('ForkSUI upgrade: handleFromPublish needs publishResult.packageId.');
+    throw new Error('SuiForge upgrade: handleFromPublish needs publishResult.packageId.');
   }
   if (!publishResult.upgradeCapId) {
     throw new Error(
-      'ForkSUI upgrade: publish result has no upgradeCapId — the package ' +
+      'SuiForge upgrade: publish result has no upgradeCapId — the package ' +
         'cannot be upgraded (cap not found in effects, or already immutable).',
     );
   }
@@ -341,7 +350,7 @@ export function assertLatest(
   const context = opts.context ?? 'call';
   if (context !== 'call' && context !== 'type') {
     throw new Error(
-      `ForkSUI upgrade: assertLatest context must be 'call' or 'type', got ${JSON.stringify(opts.context)}.`,
+      `SuiForge upgrade: assertLatest context must be 'call' or 'type', got ${JSON.stringify(opts.context)}.`,
     );
   }
   // Accept a full type string; judge its package part.
@@ -364,14 +373,14 @@ export function assertLatest(
     if (norm === original) return true;
     if (norm === latest || history.includes(norm)) {
       return fail(
-        `ForkSUI upgrade: type package ${norm} is a later version; type ` +
+        `SuiForge upgrade: type package ${norm} is a later version; type ` +
           `identity stays at originalId ${original} across upgrades — ` +
           `build type strings with typeId(handle, module, name).`,
         true,
       );
     }
     return fail(
-      `ForkSUI upgrade: type package ${norm} is not in this package family ` +
+      `SuiForge upgrade: type package ${norm} is not in this package family ` +
         `(originalId ${original}, latestId ${latest}).`,
       false,
     );
@@ -383,14 +392,14 @@ export function assertLatest(
   // latest has moved away from it.
   if (history.includes(norm) || (knownOld && latest !== original)) {
     return fail(
-      `ForkSUI upgrade: ${norm} is SUPERSEDED — calling it runs old code. ` +
+      `SuiForge upgrade: ${norm} is SUPERSEDED — calling it runs old code. ` +
         `Use latestId ${latest} for Move calls (originalId ${original} ` +
         `remains correct only inside type strings).`,
       true,
     );
   }
   return fail(
-    `ForkSUI upgrade: ${norm} is not the latest package in this family ` +
+    `SuiForge upgrade: ${norm} is not the latest package in this family ` +
       `(latestId ${latest}, originalId ${original}). Refusing to guess ` +
       `which package you meant.`,
     false,
@@ -530,7 +539,7 @@ export function classifyUpgradeError(
 ): UpgradeError {
   if (err instanceof UpgradeError) return err;
   const raw = err instanceof Error ? err.message : String(err);
-  const msg = `ForkSUI upgrade failed: ${raw}`;
+  const msg = `SuiForge upgrade failed: ${raw}`;
   const has = (re: RegExp) => re.test(raw);
   const capId = ctx.handle ? normalizePackageId(ctx.handle.upgradeCapId) : undefined;
 
@@ -766,7 +775,7 @@ function resolvePolicy(policy: UpgradeOptions['policy']): number {
     const value = map[policy.toLowerCase()];
     if (value === undefined) {
       throw new Error(
-        `ForkSUI upgrade: unknown policy ${JSON.stringify(policy)} — ` +
+        `SuiForge upgrade: unknown policy ${JSON.stringify(policy)} — ` +
           `use 'compatible' | 'additive' | 'dep-only' or a policy byte.`,
       );
     }
@@ -779,7 +788,7 @@ function resolvePolicy(policy: UpgradeOptions['policy']): number {
   ];
   if (!known.includes(policy)) {
     throw new Error(
-      `ForkSUI upgrade: policy byte must be 0 (compatible), 128 (additive) ` +
+      `SuiForge upgrade: policy byte must be 0 (compatible), 128 (additive) ` +
         `or 192 (dep-only), got ${policy} — any other byte aborts in ` +
         `authorize_upgrade. Note a cap's policy can only be restricted ` +
         `further (restrict_upgrade_policy), never loosened.`,
@@ -814,7 +823,7 @@ function digestBytes(built: BuiltLike): number[] {
     // ticket/digest mismatch, so reject malformed hex here.
     if (!/^[0-9a-fA-F]+$/.test(hex) || hex.length % 2 !== 0) {
       throw new Error(
-        `ForkSUI upgrade: built.digest hex string is malformed: ${JSON.stringify(d)}`,
+        `SuiForge upgrade: built.digest hex string is malformed: ${JSON.stringify(d)}`,
       );
     }
     bytes = Array.from(Buffer.from(hex, 'hex'));
@@ -824,7 +833,7 @@ function digestBytes(built: BuiltLike): number[] {
     !bytes.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)
   ) {
     throw new Error(
-      'ForkSUI upgrade: built package has no valid digest — authorize_upgrade ' +
+      'SuiForge upgrade: built package has no valid digest — authorize_upgrade ' +
         'needs the 32-byte compiler digest (`sui move build ' +
         '--dump-bytecode-as-base64` emits it; buildPackage returns it as ' +
         `built.digest; got ${bytes.length} byte(s)). A digest that does not ` +
@@ -836,7 +845,7 @@ function digestBytes(built: BuiltLike): number[] {
 
 function validateBuilt(built: BuiltLike, handle?: PackageHandle): BuiltLike {
   if (!built || !Array.isArray(built.modules) || built.modules.length === 0) {
-    throw new Error('ForkSUI upgrade: built package has no modules.');
+    throw new Error('SuiForge upgrade: built package has no modules.');
   }
   for (const [i, m] of built.modules.entries()) {
     if (
@@ -846,17 +855,17 @@ function validateBuilt(built: BuiltLike, handle?: PackageHandle): BuiltLike {
       Buffer.from(m, 'base64').length === 0
     ) {
       throw new Error(
-        `ForkSUI upgrade: built.modules[${i}] is not non-empty base64 bytecode ` +
+        `SuiForge upgrade: built.modules[${i}] is not non-empty base64 bytecode ` +
           `(compiler output of --dump-bytecode-as-base64 expected).`,
       );
     }
   }
   if (!Array.isArray(built.dependencies)) {
-    throw new Error('ForkSUI upgrade: built package dependencies must be an array.');
+    throw new Error('SuiForge upgrade: built package dependencies must be an array.');
   }
   const deps = built.dependencies.map((d) => normalizePackageId(d));
   if (deps.includes(ZERO_ID)) {
-    throw new Error('ForkSUI upgrade: built.dependencies contains the zero id.');
+    throw new Error('SuiForge upgrade: built.dependencies contains the zero id.');
   }
   if (handle) {
     const self = new Set([
@@ -866,7 +875,7 @@ function validateBuilt(built: BuiltLike, handle?: PackageHandle): BuiltLike {
     const selfDep = deps.find((d) => self.has(d));
     if (selfDep) {
       throw new Error(
-        `ForkSUI upgrade: built.dependencies contains this package itself ` +
+        `SuiForge upgrade: built.dependencies contains this package itself ` +
           `(${selfDep}) — compiler linkage lists dependencies, not self; ` +
           `this usually means stale build output from another package.`,
       );
@@ -1045,7 +1054,7 @@ async function resolveBuildPackage(
     mod = await import('./index.js');
   } catch (err) {
     throw new Error(
-      'ForkSUI upgradePackage: could not load buildPackage from ' +
+      'SuiForge upgradePackage: could not load buildPackage from ' +
         './index.js (src/move/index.ts, builder F). Build the project ' +
         '(`npx tsc`) or pass { built } / { buildPackage }. Cause: ' +
         (err instanceof Error ? err.message : String(err)),
@@ -1053,7 +1062,7 @@ async function resolveBuildPackage(
   }
   if (typeof mod?.buildPackage !== 'function') {
     throw new Error(
-      'ForkSUI upgradePackage: ./index.js does not export buildPackage — ' +
+      'SuiForge upgradePackage: ./index.js does not export buildPackage — ' +
         'the Move builder (src/move/index.ts) is missing or renamed its ' +
         'export. Pass { built } (pre-built modules/dependencies/digest) ' +
         'or { buildPackage } to upgrade without it.',
@@ -1103,13 +1112,13 @@ export async function upgradePackage(
   validateHandle(handle);
   if (!actor || typeof actor.execute !== 'function' || !actor.address) {
     throw new Error(
-      'ForkSUI upgradePackage: actor must be an SDK Actor ' +
+      'SuiForge upgradePackage: actor must be an SDK Actor ' +
         '(fork.as(address) / fork.ephemeral()) with address + execute(). ' +
         'The actor must own the UpgradeCap.',
     );
   }
   if (!opts.built && !dir) {
-    throw new Error('ForkSUI upgradePackage: pass the Move package dir (or { built }).');
+    throw new Error('SuiForge upgradePackage: pass the Move package dir (or { built }).');
   }
   normalizePackageId(actor.address); // throws naming a malformed address
   if (
@@ -1119,7 +1128,7 @@ export async function upgradePackage(
       : Number.isInteger(opts.gasBudget) && opts.gasBudget > 0)
   ) {
     throw new Error(
-      `ForkSUI upgradePackage: gasBudget must be a positive integer, got ${opts.gasBudget}.`,
+      `SuiForge upgradePackage: gasBudget must be a positive integer, got ${opts.gasBudget}.`,
     );
   }
   const policy = resolvePolicy(opts.policy);
@@ -1127,12 +1136,37 @@ export async function upgradePackage(
   const originalId = normalizePackageId(handle.originalId);
   const upgradeCapId = normalizePackageId(handle.upgradeCapId);
 
+  // GAP 9 preflight, before compilation (opts.built / injected
+  // buildPackage included) and before execute: a record target that
+  // is / resolves to / hardlinks Published.toml, a leaf-symlink
+  // record target, or a planted `.suiforge` link on the default path
+  // THROWS here. (Warn-only below stays for post-execute IO failures
+  // only — a refusal must never look like upgrade failure after the
+  // upgrade has executed.)
+  let recordTarget: { recordPath: string; anchor?: string } | undefined;
+  if (opts.recordPath !== null) {
+    const isDefault = opts.recordPath === undefined;
+    const recordPath = resolve(
+      opts.recordPath ?? join(process.cwd(), '.suiforge', 'Pub.fork.toml'),
+    );
+    assertNotPublishedToml(recordPath, dir ? resolve(dir) : opts.built?.dir);
+    if (opts.built?.dir) assertNotPublishedToml(recordPath, opts.built.dir);
+    if (isDefault) {
+      assertSafeManagedPath(recordPath, process.cwd());
+      recordTarget = { recordPath, anchor: process.cwd() };
+    } else {
+      assertSafeLeaf(recordPath);
+      recordTarget = { recordPath };
+    }
+  }
+
   const built = validateBuilt(
     opts.built ??
       (await (await resolveBuildPackage(opts))(dir, {
         suiBin: opts.suiBin,
         buildEnv: opts.buildEnv,
         timeoutMs: opts.timeoutMs,
+        expectedSuiVersion: opts.expectedSuiVersion,
       })),
     handle,
   );
@@ -1153,7 +1187,7 @@ export async function upgradePackage(
     cap = (await inspectUpgradeCap(fork, upgradeCapId)) ?? undefined;
     if (!cap) {
       const m =
-        `ForkSUI upgrade: UpgradeCap ${upgradeCapId} could not be read via ` +
+        `SuiForge upgrade: UpgradeCap ${upgradeCapId} could not be read via ` +
         `the fork client (unseeded cap, consumed by make_immutable, or ` +
         `wrong id) — proceeding; execution will surface the real error. ` +
         `Seed the cap object/owner at fork start to enable preflight.`;
@@ -1165,7 +1199,7 @@ export async function upgradePackage(
       if (cap.type && !/::package::UpgradeCap$/.test(cap.type)) {
         throw new UpgradeError(
           'not-upgrade-cap',
-          `ForkSUI upgrade: object ${upgradeCapId} is ${cap.type}, not ` +
+          `SuiForge upgrade: object ${upgradeCapId} is ${cap.type}, not ` +
             `0x2::package::UpgradeCap — handle.upgradeCapId is wrong.`,
           'Use the UpgradeCap id returned by publishPackage (handleFromPublish).',
         );
@@ -1173,7 +1207,7 @@ export async function upgradePackage(
       if (cap.owner && cap.owner !== normalizePackageId(actor.address)) {
         throw new UpgradeError(
           'cap-not-owned',
-          `ForkSUI upgrade: UpgradeCap ${upgradeCapId} is owned by ` +
+          `SuiForge upgrade: UpgradeCap ${upgradeCapId} is owned by ` +
             `${cap.owner}, not by actor ${normalizePackageId(actor.address)}.`,
           'Execute as the cap owner (fork.as(owner), taint-logged) or ' +
             'transfer the cap to the actor first.',
@@ -1182,7 +1216,7 @@ export async function upgradePackage(
       if (cap.packageId && cap.packageId !== previousLatestId) {
         throw new UpgradeError(
           'cap-mismatch',
-          `ForkSUI upgrade: stale handle — cap.package is ${cap.packageId} ` +
+          `SuiForge upgrade: stale handle — cap.package is ${cap.packageId} ` +
             `but handle.latestId is ${previousLatestId} (superseded). ` +
             `Upgrading from ${previousLatestId} would abort / target old code.`,
           'inspectUpgradeCap(fork, capId) then syncHandleFromCap(handle, cap), ' +
@@ -1204,7 +1238,7 @@ export async function upgradePackage(
         cap.version !== handle.version
       ) {
         warn(
-          `ForkSUI upgrade: handle.version ${handle.version} != cap.version ` +
+          `SuiForge upgrade: handle.version ${handle.version} != cap.version ` +
             `${cap.version}; trusting the cap.`,
         );
       }
@@ -1216,7 +1250,8 @@ export async function upgradePackage(
     fork,
     `upgrading ${built.dir ? basename(built.dir) : basename(resolve(dir || '.'))} ` +
       `${previousLatestId} (original ${originalId}, cap ${upgradeCapId}, ` +
-      `policy ${policy}, ${built.modules.length} module(s)) as ${actor.address}`,
+      `policy ${policy}, ${built.modules.length} module(s), ` +
+      `compiler sui ${built.suiVersion ?? 'unknown'}) as ${actor.address}`,
   );
   let result: any;
   try {
@@ -1250,7 +1285,7 @@ export async function upgradePackage(
   if (!packageId) {
     throw new UpgradeError(
       'effects-unparseable',
-      'ForkSUI upgradePackage: upgrade executed' +
+      'SuiForge upgradePackage: upgrade executed' +
         (digest ? ` (digest ${digest})` : '') +
         (candidates?.length
           ? ` but effects contain ${candidates.length} candidate package ` +
@@ -1291,10 +1326,8 @@ export async function upgradePackage(
   );
 
   let recordPath: string | undefined;
-  if (opts.recordPath !== null) {
-    recordPath = resolve(
-      opts.recordPath ?? join(process.cwd(), '.forksui', 'Pub.fork.toml'),
-    );
+  if (recordTarget) {
+    recordPath = recordTarget.recordPath;
     let checkpoint: string | undefined;
     try {
       const status = await fork?.status?.();
@@ -1316,25 +1349,36 @@ export async function upgradePackage(
       digest,
       build_digest:
         built.digestHex ?? `0x${Buffer.from(digestBytes(built)).toString('hex')}`,
+      compiler_version: built.suiVersion ?? 'unknown',
+      compiler_build_env:
+        built.usedBuildEnv === undefined
+          ? 'unknown'
+          : built.usedBuildEnv
+            ? 'mainnet'
+            : 'none',
       fork_rpc: fork?.rpcUrl,
       forked_at_checkpoint: checkpoint,
       upgraded_at: new Date().toISOString(),
       note: 'fork-local upgrade; not a mainnet deployment',
     };
     try {
-      await mkdir(dirname(recordPath), { recursive: true });
       const lines = ['[[upgrade]]'];
       for (const [key, value] of Object.entries(fields)) {
         if (value !== undefined) lines.push(`${key} = ${JSON.stringify(value)}`);
       }
       lines.push('');
-      await appendFile(recordPath, lines.join('\n'), 'utf8');
+      // Belt-and-braces re-check at append time; never follows a leaf
+      // link, and the managed default refuses a linked `.suiforge`.
+      await safeAppendFile(recordPath, lines.join('\n'), {
+        anchor: recordTarget.anchor,
+        forbidPublishedToml: built.dir ?? (dir ? resolve(dir) : undefined),
+      });
     } catch (err) {
       // The upgrade EXECUTED and the handle already moved. Throwing here
       // would look like upgrade failure and invite a double-upgrade
       // retry, so this is a warning, not an error.
       warn(
-        `ForkSUI upgrade: upgraded to ${packageId} but writing the record ` +
+        `SuiForge upgrade: upgraded to ${packageId} but writing the record ` +
           `to ${recordPath} failed: ${err instanceof Error ? err.message : String(err)}`,
       );
       recordPath = undefined;

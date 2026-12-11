@@ -1,5 +1,5 @@
 /**
- * forksui CLI.
+ * suiforge CLI.
  *
  * Commands: init, start, stop, status, warp, advance, test, run, report,
  * doctor, engine pull|status. Global --json on every command (stdout stays
@@ -14,14 +14,13 @@ import {
   accessSync,
   constants as fsConstants,
   existsSync,
-  mkdirSync,
+  lstatSync,
   readdirSync,
   readFileSync,
   statSync,
-  writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
-import { basename, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -30,21 +29,32 @@ import {
   DEFAULT_CONFIG,
   loadConfig,
   renderConfig,
-  type ForksuiConfig,
+  type SuiForgeConfig,
   type LoadedConfig,
 } from './config.js';
+import { validateConfig } from './config-schema.js';
 import {
   loadEngine,
+  loadMove,
   loadReport,
   loadRunner,
   loadSdk,
   loadStamp,
   type EngineInstance,
   type ForkHandle,
+  type ResolvedBinary,
   type RunRecord,
 } from './deps.js';
 import { classifyError, formatClassifiedError } from './errors.js';
 import { runPublishCommand } from './publish-cmd.js';
+import {
+  assertNotPublishedToml,
+  assertSafeDir,
+  assertSafeLeaf,
+  ensureSafeDir,
+  safeWriteFileSync,
+  SafeWriteError,
+} from '../fs/safe-write.js';
 
 export const VERSION = '0.1.0';
 
@@ -80,14 +90,15 @@ interface Ctx {
   env: NodeJS.ProcessEnv;
 }
 
-const USAGE = `forksui ${VERSION} — mainnet-fork testing for Sui
+const USAGE = `SuiForge ${VERSION} — The Sui Mainnet Testing Framework
+Fork. Execute. Simulate. Verify.
 ${FIDELITY_BANNER}
 
-Usage: forksui [--json] <command> [options]
+Usage: suiforge [--json] <command> [options]
 
 Commands:
   init [--checkpoint N] [--port P] [--network X] [--force]
-                        write forksui.toml + .forksui/ layout
+                        write suiforge.toml + .suiforge/ layout
   start                 start the fork (prints the fidelity banner)
   stop                  stop the fork (idempotent)
   status                fork status (exit 3 when not running)
@@ -105,8 +116,8 @@ Commands:
   engine status         engine binary + pin status
 
 Global: --json (machine-readable stdout), --help, --version
-Config: forksui.toml (network, checkpoint, port, seed_addresses,
-        seed_objects, whale). State under .forksui/ (data/, runs/, bin/).
+Config: suiforge.toml (network, checkpoint, port, seed_addresses,
+        seed_objects, whale). State under .suiforge/ (data/, runs/, bin/).
 Exit codes: 0 ok, 1 test fail, 2 usage, 3 infra, 4 seed/abort.`;
 
 // ---------------------------------------------------------------- parsing
@@ -130,19 +141,19 @@ function parseArgs(
       const eq = a.indexOf('=');
       const name = eq === -1 ? a.slice(2) : a.slice(2, eq);
       const kind = spec[name];
-      if (!kind) throw usage(`forksui ${cmd}: unknown option --${name}\n\n${USAGE}`);
+      if (!kind) throw usage(`suiforge ${cmd}: unknown option --${name}\n\n${USAGE}`);
       if (kind === 'bool') {
-        if (eq !== -1) throw usage(`forksui ${cmd}: --${name} takes no value`);
+        if (eq !== -1) throw usage(`suiforge ${cmd}: --${name} takes no value`);
         flags[name] = true;
       } else if (eq !== -1) {
         flags[name] = a.slice(eq + 1);
       } else {
         const next = args[++i];
-        if (next === undefined) throw usage(`forksui ${cmd}: --${name} needs a value`);
+        if (next === undefined) throw usage(`suiforge ${cmd}: --${name} needs a value`);
         flags[name] = next;
       }
     } else if (a.startsWith('-') && a !== '-') {
-      throw usage(`forksui ${cmd}: unknown option ${a}\n\n${USAGE}`);
+      throw usage(`suiforge ${cmd}: unknown option ${a}\n\n${USAGE}`);
     } else {
       positionals.push(a);
     }
@@ -168,7 +179,7 @@ function emit(ctx: Ctx, human: string[], jsonObj: Record<string, unknown>): void
 function banner(ctx: Ctx): void {
   // Banner always prints on start; in JSON mode it goes to stderr so
   // stdout remains parseable (and is also a field of the JSON object).
-  (ctx.json ? ctx.err : ctx.out)(`ForkSUI: ${FIDELITY_BANNER}`);
+  (ctx.json ? ctx.err : ctx.out)(`SuiForge: ${FIDELITY_BANNER}`);
 }
 
 function classify(err: unknown): { message: string; exitCode: number } {
@@ -181,7 +192,36 @@ fix: ${c.fix}` : c.message, exitCode: c.exitCode };
 
 // ---------------------------------------------------------------- helpers
 
-function engineConfig(loaded: LoadedConfig, binaryPath?: string) {
+/**
+ * GAP 8: semantic config enforcement, per command (never inside
+ * loadConfig — stop/status/warp/advance/report/engine must keep working
+ * with a config edited invalid after start; trapping a running fork
+ * unstoppable is worse than the invalid config). Errors throw
+ * ConfigError (exit 2) listing every problem; warnings go to stderr on
+ * boot paths only, so stdout/--json stays parseable.
+ */
+function assertValidConfig(
+  config: SuiForgeConfig,
+  configPath: string | null,
+  ctx?: Ctx,
+): void {
+  const r = validateConfig(config);
+  if (!r.ok) {
+    throw new ConfigError(
+      `invalid suiforge.toml${configPath ? ` (${configPath})` : ''}:\n` +
+        r.errors.map((e) => `  - ${e}`).join('\n') +
+        '\nfix the config, or run `suiforge doctor` for the full board',
+    );
+  }
+  if (ctx) {
+    for (const w of r.warnings) ctx.err(`suiforge: warning: ${w}`);
+  }
+}
+
+function engineConfig(
+  loaded: LoadedConfig,
+  binary?: ResolvedBinary | null,
+) {
   const c = loaded.config;
   return {
     network: c.network,
@@ -190,25 +230,41 @@ function engineConfig(loaded: LoadedConfig, binaryPath?: string) {
     dataDir: loaded.dataDir,
     seedAddresses: c.seedAddresses,
     seedObjects: c.seedObjects,
-    binaryPath,
+    // Provenance travels WITH the path (GAP 5): an ambient-discovered
+    // binary must never be laundered into user-trusted by passing a
+    // bare binaryPath downstream.
+    binaryPath: binary?.path,
+    binarySource: binary?.source,
   };
 }
 
 async function makeEngine(
+  ctx: Ctx,
   loaded: LoadedConfig,
   opts: { requireBinary?: boolean } = {},
-): Promise<{ engine: EngineInstance; binaryPath: string | null; pinTag: string }> {
+): Promise<{
+  engine: EngineInstance;
+  binary: ResolvedBinary | null;
+  binaryPath: string | null;
+  pinTag: string;
+  readState: (stateDir: string) => Record<string, unknown> | null;
+}> {
   const mod = await loadEngine();
-  const binaryPath = mod.findBinary();
-  if (opts.requireBinary && !binaryPath) {
+  // Resolve+authorise here, in the project cwd: an ambient binary that
+  // fails the digest pin throws EngineTrustError before any probe
+  // executes it (doctor/status/start included).
+  const binary = mod.resolveBinary(undefined, { cwd: ctx.cwd, env: ctx.env });
+  if (opts.requireBinary && !binary) {
     throw infra(
-      'sui-fork engine binary not found. Run `forksui engine pull` or set FORKSUI_ENGINE=/path/to/sui-fork.',
+      'sui-fork engine binary not found. Run `suiforge engine pull` or set SUIFORGE_ENGINE=/path/to/sui-fork.',
     );
   }
   return {
-    engine: new mod.Engine(engineConfig(loaded, binaryPath ?? undefined)),
-    binaryPath,
+    engine: new mod.Engine(engineConfig(loaded, binary)),
+    binary,
+    binaryPath: binary?.path ?? null,
     pinTag: mod.ENGINE_PIN.tag,
+    readState: mod.readState,
   };
 }
 
@@ -221,11 +277,38 @@ async function isRunning(engine: EngineInstance): Promise<boolean> {
 }
 
 function ensureLayout(loaded: LoadedConfig): void {
-  for (const d of [loaded.dataDir, loaded.runsDir, loaded.binDir]) {
-    mkdirSync(d, { recursive: true });
-  }
+  // GAP 6: `.suiforge` and its subdirs are managed paths under the
+  // project cwd. A planted symlink for any of them (cloned repo) must
+  // refuse here, before every later write lands outside the project.
+  const anchor = dirname(loaded.stateDir);
+  ensureSafeDir(loaded.stateDir, { anchor });
   const gi = join(loaded.stateDir, '.gitignore');
-  if (!existsSync(gi)) writeFileSync(gi, '*\n');
+  // lstat-based: a dangling .gitignore link is not "absent" (the old
+  // existsSync check wrote '*\n' through it into its target).
+  let giExists = true;
+  try {
+    // Only a link refuses; a pre-existing real .gitignore (or other
+    // non-link entry) is left alone, as before.
+    if (lstatSync(gi).isSymbolicLink()) assertSafeLeaf(gi, { anchor });
+  } catch (err) {
+    if (err instanceof SafeWriteError) throw err;
+    giExists = false;
+  }
+  for (const d of [loaded.dataDir, loaded.runsDir, loaded.binDir]) {
+    ensureSafeDir(d, { anchor });
+  }
+  if (!giExists) {
+    try {
+      safeWriteFileSync(gi, '*\n', { mode: 'create', anchor });
+    } catch (err) {
+      // Raced creation of a real .gitignore is fine; a link is not.
+      if (err instanceof SafeWriteError && /create-only/.test(err.message)) {
+        assertSafeLeaf(gi, { anchor });
+      } else {
+        throw err;
+      }
+    }
+  }
 }
 
 function statusLines(s: {
@@ -253,18 +336,45 @@ async function cmdInit(ctx: Ctx, args: string[]): Promise<number> {
     { checkpoint: 'value', port: 'value', network: 'value', force: 'bool' },
     'init',
   );
-  if (positionals.length) throw usage(`forksui init: unexpected argument ${positionals[0]}`);
+  if (positionals.length) throw usage(`suiforge init: unexpected argument ${positionals[0]}`);
 
-  const configPath = join(ctx.cwd, 'forksui.toml');
-  if (existsSync(configPath) && !flags.force) {
-    throw infra('forksui.toml already exists (use --force to overwrite)');
+  const configPath = join(ctx.cwd, 'suiforge.toml');
+  // lstat, not existsSync: a dangling suiforge.toml symlink counts as
+  // existing (existsSync is false for it, and the old code then wrote
+  // through the link, creating/overwriting its target).
+  let configExists = true;
+  try {
+    lstatSync(configPath);
+  } catch {
+    configExists = false;
+  }
+  if (configExists && !flags.force) {
+    throw infra('suiforge.toml already exists (use --force to overwrite)');
+  }
+  // Even --force must not write through a planted link.
+  if (configExists) assertSafeLeaf(configPath, { anchor: ctx.cwd });
+  const testsDir = join(ctx.cwd, 'tests');
+  let testsExists = true;
+  try {
+    lstatSync(testsDir);
+  } catch {
+    testsExists = false;
+  }
+  if (testsExists && lstatSync(testsDir).isSymbolicLink()) {
+    // Dangling/live `tests` link: mkdir/write would go through it.
+    // (A real dir, or even a plain file, keeps the old skip-smoke path.)
+    assertSafeDir(testsDir, { anchor: ctx.cwd });
   }
   const checkpoint = intFlag(flags.checkpoint, 'checkpoint');
   const port = intFlag(flags.port, 'port');
-  if (checkpoint !== undefined && checkpoint < 0) throw usage('--checkpoint must be >= 0');
+  if (checkpoint !== undefined && checkpoint <= 0) {
+    throw usage(
+      '--checkpoint must be positive (> 0); omit it to fork the latest checkpoint',
+    );
+  }
   if (port !== undefined && (port < 1 || port > 65535)) throw usage('--port must be 1-65535');
 
-  const cfg: ForksuiConfig = {
+  const cfg: SuiForgeConfig = {
     ...DEFAULT_CONFIG,
     seedAddresses: [],
     seedObjects: [],
@@ -272,36 +382,62 @@ async function cmdInit(ctx: Ctx, args: string[]): Promise<number> {
     checkpoint,
     port: port ?? DEFAULT_CONFIG.port,
   };
-  writeFileSync(configPath, renderConfig(cfg));
+  // GAP 8: validate the candidate before writing anything (layout
+  // included) — init must not write a config every later command
+  // rejects. Errors only; warnings suppressed (empty seeds / unpinned
+  // are the normal init state).
+  assertValidConfig(cfg, configPath);
+  // Layout first: a planted `.suiforge` link refuses before any file
+  // in the project is written. Dirs are fixed under cwd; do not parse
+  // an existing (possibly broken, --force-replaced) suiforge.toml here.
+  const stateDir = join(ctx.cwd, '.suiforge');
+  ensureLayout({
+    config: cfg,
+    configPath: null,
+    stateDir,
+    dataDir: join(stateDir, 'data'),
+    runsDir: join(stateDir, 'runs'),
+    binDir: join(stateDir, 'bin'),
+  });
+  if (configExists) {
+    safeWriteFileSync(configPath, renderConfig(cfg), {
+      mode: 'atomic',
+      anchor: ctx.cwd,
+    });
+  } else {
+    safeWriteFileSync(configPath, renderConfig(cfg), {
+      mode: 'create',
+      anchor: ctx.cwd,
+    });
+  }
 
   const loaded = loadConfig(ctx.cwd);
-  ensureLayout(loaded);
 
   // A runnable smoke test, only when the project has no tests/ yet.
   let example: string | null = null;
-  const testsDir = join(ctx.cwd, 'tests');
-  if (!existsSync(testsDir)) {
-    mkdirSync(testsDir, { recursive: true });
+  if (!testsExists) {
+    ensureSafeDir(testsDir, { anchor: ctx.cwd });
     example = join(testsDir, 'smoke.fork.js');
-    writeFileSync(
+    safeWriteFileSync(
       example,
-      `// ForkSUI smoke test — run with: forksui test\n` +
+      `// SuiForge smoke test — run with: suiforge test\n` +
         `export default async (fork) => {\n` +
         `  const s = await fork.status();\n` +
         `  if (!(s.checkpoint > 0)) throw new Error('fork has no checkpoint');\n` +
         `};\n`,
+      { mode: 'create', anchor: ctx.cwd },
     );
   }
 
   emit(
     ctx,
     [
-      'Initialized ForkSUI project:',
-      '  forksui.toml',
-      '  .forksui/ (data/, runs/, bin/)',
+      'Initialized SuiForge project:',
+      '  suiforge.toml',
+      '  .suiforge/ (data/, runs/, bin/)',
       ...(example ? ['  tests/smoke.fork.js'] : []),
       '',
-      'Next: forksui engine pull && forksui start && forksui test',
+      'Next: suiforge engine pull && suiforge start && suiforge test',
       FIDELITY_BANNER,
     ],
     { configPath, stateDir: loaded.stateDir, example, config: cfg },
@@ -311,10 +447,11 @@ async function cmdInit(ctx: Ctx, args: string[]): Promise<number> {
 
 async function cmdStart(ctx: Ctx, args: string[]): Promise<number> {
   const { positionals } = parseArgs(args, {}, 'start');
-  if (positionals.length) throw usage(`forksui start: unexpected argument ${positionals[0]}`);
+  if (positionals.length) throw usage(`suiforge start: unexpected argument ${positionals[0]}`);
   const loaded = loadConfig(ctx.cwd);
+  assertValidConfig(loaded.config, loaded.configPath, ctx);
   ensureLayout(loaded);
-  const { engine } = await makeEngine(loaded, { requireBinary: true });
+  const { engine } = await makeEngine(ctx, loaded, { requireBinary: true });
 
   banner(ctx);
   if (await isRunning(engine)) {
@@ -328,7 +465,7 @@ async function cmdStart(ctx: Ctx, args: string[]): Promise<number> {
     return EXIT.OK;
   }
   if (!loaded.configPath) {
-    ctx.err('forksui: no forksui.toml — using defaults (run `forksui init` to pin a checkpoint)');
+    ctx.err('suiforge: no suiforge.toml — using defaults (run `suiforge init` to pin a checkpoint)');
   }
   const s = await engine.start(); // seed failures classify to exit 4
   emit(ctx, ['Fork started.', ...statusLines(s)], {
@@ -342,10 +479,63 @@ async function cmdStart(ctx: Ctx, args: string[]): Promise<number> {
 
 async function cmdStop(ctx: Ctx, args: string[]): Promise<number> {
   const { positionals } = parseArgs(args, {}, 'stop');
-  if (positionals.length) throw usage(`forksui stop: unexpected argument ${positionals[0]}`);
-  const loaded = loadConfig(ctx.cwd);
-  const { engine } = await makeEngine(loaded);
+  if (positionals.length) throw usage(`suiforge stop: unexpected argument ${positionals[0]}`);
+  // Stop must never be trapped (GAP 8): even a config edited into an
+  // unparseable state after start (e.g. checkpoint = 0, now a parse
+  // error) must not make a running fork unstoppable. Fall back to
+  // defaults — stop() works from the pid recorded in state.json, whose
+  // dataDir check does not need the config's port/checkpoint.
+  let loaded: LoadedConfig;
+  try {
+    loaded = loadConfig(ctx.cwd);
+  } catch (err) {
+    if (!(err instanceof ConfigError)) throw err;
+    ctx.err(
+      `suiforge: warning: suiforge.toml is invalid (${err.message}); ` +
+        'stopping via recorded state anyway',
+    );
+    const stateDir = join(ctx.cwd, '.suiforge');
+    loaded = {
+      config: { ...DEFAULT_CONFIG, seedAddresses: [], seedObjects: [] },
+      configPath: join(ctx.cwd, 'suiforge.toml'),
+      stateDir,
+      dataDir: join(stateDir, 'data'),
+      runsDir: join(stateDir, 'runs'),
+      binDir: join(stateDir, 'bin'),
+    };
+  }
+  let engine: EngineInstance;
+  try {
+    ({ engine } = await makeEngine(ctx, loaded));
+  } catch (err) {
+    // Stop must not be trapped by a replaced/planted binary: killing the
+    // pid recorded in state.json needs no binary execution. Build an
+    // engine with a deliberately missing explicit binary (discovery
+    // disabled) and let stop() work from state; if it cannot (no pid
+    // recorded), surface the original trust refusal.
+    if ((err as Error).name !== 'EngineTrustError') throw err;
+    const mod = await loadEngine();
+    const stateEngine = new mod.Engine({
+      ...engineConfig(loaded, null),
+      binaryPath: join(loaded.stateDir, '.no-engine-binary'),
+      binarySource: 'explicit',
+    });
+    try {
+      await stateEngine.stop();
+    } catch {
+      throw err;
+    }
+    emit(
+      ctx,
+      ['Fork stopped (via recorded pid; engine binary was refused).', (err as Error).message],
+      { running: false, stopped: true, trustError: (err as Error).message },
+    );
+    return EXIT.OK;
+  }
   if (!(await isRunning(engine))) {
+    // isRunning probes through the binary; with no binary it reads
+    // false even if a state pid exists — stop() itself is authoritative.
+    await engine.stop();
     emit(ctx, ['Fork is not running.'], { running: false, stopped: false });
     return EXIT.OK;
   }
@@ -356,12 +546,12 @@ async function cmdStop(ctx: Ctx, args: string[]): Promise<number> {
 
 async function cmdStatus(ctx: Ctx, args: string[]): Promise<number> {
   const { positionals } = parseArgs(args, {}, 'status');
-  if (positionals.length) throw usage(`forksui status: unexpected argument ${positionals[0]}`);
+  if (positionals.length) throw usage(`suiforge status: unexpected argument ${positionals[0]}`);
   const loaded = loadConfig(ctx.cwd);
-  const { engine } = await makeEngine(loaded);
+  const { engine } = await makeEngine(ctx, loaded);
   if (!(await isRunning(engine))) {
     if (ctx.json) ctx.out(JSON.stringify({ ok: false, running: false }, null, 2));
-    else ctx.out('Fork is not running. Start it with `forksui start`.');
+    else ctx.out('Fork is not running. Start it with `suiforge start`.');
     return EXIT.INFRA;
   }
   const s = await engine.status();
@@ -371,19 +561,19 @@ async function cmdStatus(ctx: Ctx, args: string[]): Promise<number> {
 
 async function runningEngine(ctx: Ctx, cmd: string) {
   const loaded = loadConfig(ctx.cwd);
-  const made = await makeEngine(loaded, { requireBinary: true });
+  const made = await makeEngine(ctx, loaded, { requireBinary: true });
   if (!(await isRunning(made.engine))) {
-    throw infra(`fork is not running — run \`forksui start\` before \`forksui ${cmd}\``);
+    throw infra(`fork is not running — run \`suiforge start\` before \`suiforge ${cmd}\``);
   }
   return { loaded, ...made };
 }
 
 async function cmdWarp(ctx: Ctx, args: string[]): Promise<number> {
   const { positionals } = parseArgs(args, {}, 'warp');
-  if (positionals.length !== 1) throw usage('usage: forksui warp <seconds>');
+  if (positionals.length !== 1) throw usage('usage: suiforge warp <seconds>');
   const seconds = Number(positionals[0]);
   if (!Number.isFinite(seconds) || seconds <= 0) {
-    throw usage(`forksui warp: seconds must be a positive number, got ${positionals[0]}`);
+    throw usage(`suiforge warp: seconds must be a positive number, got ${positionals[0]}`);
   }
   const { engine } = await runningEngine(ctx, 'warp');
   const r = await engine.warp(seconds);
@@ -397,7 +587,7 @@ async function cmdWarp(ctx: Ctx, args: string[]): Promise<number> {
 
 async function cmdAdvance(ctx: Ctx, args: string[]): Promise<number> {
   const { positionals } = parseArgs(args, {}, 'advance');
-  if (positionals.length) throw usage(`forksui advance: unexpected argument ${positionals[0]}`);
+  if (positionals.length) throw usage(`suiforge advance: unexpected argument ${positionals[0]}`);
   const { engine } = await runningEngine(ctx, 'advance');
   const s = await engine.advanceCheckpoint();
   emit(ctx, ['Advanced one checkpoint.', ...statusLines(s)], { status: s });
@@ -410,13 +600,73 @@ interface Acquired {
   fork: ForkHandle;
   attached: boolean;
   engineVersion: string;
+  binary: ResolvedBinary | null;
   loaded: LoadedConfig;
+  /** Pinned checkpoint's own timestamp, captured at acquire (pre-test,
+   *  pre-warp). Null = unknown; stamp fails closed to YELLOW. */
+  pinTimestampMs: number | null;
+  forkedAtCheckpoint: number | null;
+}
+
+/**
+ * Capture pin time at acquire (GAP 4), before any test code can warp
+ * the Clock. An attached fork may already have been warped, so
+ * cross-check state.json's preserved pinTimestampMs (matching
+ * forkedAtCheckpoint only) and take the earlier — staler wins. Status
+ * failure is not fatal: state alone may still prove the pin, else null.
+ */
+async function capturePin(
+  fork: ForkHandle,
+  loaded: LoadedConfig,
+  readState: (stateDir: string) => Record<string, unknown> | null,
+): Promise<{ pinTimestampMs: number | null; forkedAtCheckpoint: number | null }> {
+  let status: { timestampMs: number; forkedAtCheckpoint: number } | null =
+    null;
+  try {
+    status = await fork.status();
+  } catch {
+    status = null;
+  }
+  const candidates: number[] = [];
+  if (status && status.timestampMs > 0) candidates.push(status.timestampMs);
+  let state: Record<string, unknown> | null = null;
+  try {
+    state = readState(loaded.stateDir);
+  } catch {
+    state = null;
+  }
+  const stateForkedAt =
+    typeof state?.forkedAtCheckpoint === 'number'
+      ? state.forkedAtCheckpoint
+      : null;
+  const stateMatches =
+    state !== null &&
+    stateForkedAt !== null &&
+    (status
+      ? stateForkedAt === status.forkedAtCheckpoint
+      : loaded.config.checkpoint === undefined ||
+        stateForkedAt === loaded.config.checkpoint);
+  if (stateMatches && state) {
+    const statePin =
+      typeof state.pinTimestampMs === 'number' && state.pinTimestampMs > 0
+        ? state.pinTimestampMs
+        : typeof state.timestampMs === 'number' && state.timestampMs > 0
+          ? state.timestampMs
+          : null;
+    if (statePin !== null) candidates.push(statePin);
+  }
+  return {
+    pinTimestampMs: candidates.length > 0 ? Math.min(...candidates) : null,
+    forkedAtCheckpoint: status?.forkedAtCheckpoint ?? stateForkedAt,
+  };
 }
 
 async function acquireFork(ctx: Ctx): Promise<Acquired> {
   const loaded = loadConfig(ctx.cwd);
+  assertValidConfig(loaded.config, loaded.configPath, ctx);
   ensureLayout(loaded);
-  const { engine, binaryPath, pinTag } = await makeEngine(loaded);
+  const { engine, binary, binaryPath, pinTag, readState } =
+    await makeEngine(ctx, loaded);
   const sdk = await loadSdk();
   const c = loaded.config;
 
@@ -426,12 +676,21 @@ async function acquireFork(ctx: Ctx): Promise<Acquired> {
       whale: c.whale,
       seedAddresses: c.seedAddresses,
       seedObjects: c.seedObjects,
+      binaryPath: binary?.path,
+      binarySource: binary?.source,
     });
-    return { fork, attached: true, engineVersion: pinTag, loaded };
+    return {
+      fork,
+      attached: true,
+      engineVersion: binary?.pinned ? pinTag : 'unpinned (user-named binary)',
+      binary,
+      loaded,
+      ...(await capturePin(fork, loaded, readState)),
+    };
   }
   if (!binaryPath) {
     throw infra(
-      'sui-fork engine binary not found. Run `forksui engine pull` or set FORKSUI_ENGINE=/path/to/sui-fork.',
+      'sui-fork engine binary not found. Run `suiforge engine pull` or set SUIFORGE_ENGINE=/path/to/sui-fork.',
     );
   }
   banner(ctx);
@@ -442,11 +701,19 @@ async function acquireFork(ctx: Ctx): Promise<Acquired> {
     dataDir: loaded.dataDir,
     seedAddresses: c.seedAddresses,
     seedObjects: c.seedObjects,
-    binaryPath,
+    binaryPath: binaryPath ?? undefined,
+    binarySource: binary?.source,
     whale: c.whale,
     start: true,
   });
-  return { fork, attached: false, engineVersion: pinTag, loaded };
+  return {
+    fork,
+    attached: false,
+    engineVersion: binary?.pinned ? pinTag : 'unpinned (user-named binary)',
+    binary,
+    loaded,
+    ...(await capturePin(fork, loaded, readState)),
+  };
 }
 
 async function writeRecord(
@@ -466,13 +733,23 @@ async function writeRecord(
   const stamp = startedAt.toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
   const rand = Math.random().toString(36).slice(2, 6);
   const stampMod = await loadStamp();
-  const equivalenceStamp = stampMod.computeStamp(acq.fork.taint ?? []);
+  // GAP 4: judge pin age at run start (startedAt − checkpointTimestamp),
+  // never fork-start/config time; unknown pin fails closed to YELLOW.
+  const equivalenceStamp = stampMod.computeStamp(
+    acq.fork.taint ?? [],
+    stampMod.stampOptionsForPin(acq.pinTimestampMs, startedAt.getTime()),
+  );
   const record: RunRecord = {
     id: `run-${stamp}-${rand}`,
     startedAt: startedAt.toISOString(),
     network: acq.loaded.config.network,
     checkpoint,
+    pinTimestampMs: acq.pinTimestampMs,
     engineVersion: acq.engineVersion,
+    engineBinaryPath: acq.binary?.path,
+    engineBinarySource: acq.binary?.source,
+    engineBinarySha256: acq.binary?.sha256,
+    engineBinaryPinned: acq.binary?.pinned,
     seedAddresses: acq.loaded.config.seedAddresses,
     seedObjects: acq.loaded.config.seedObjects,
     journal: acq.fork.journal ?? [],
@@ -481,14 +758,23 @@ async function writeRecord(
     command,
     stamp: equivalenceStamp,
   };
+  // Managed runs dir under the project cwd (GAP 6): refuse a planted
+  // `.suiforge`/`runs` link before the record or its derived .md lands
+  // outside the project; the .md leaf link is refused too.
+  const anchor = dirname(acq.loaded.stateDir);
+  ensureSafeDir(acq.loaded.runsDir, { anchor });
   const recordPath = report.writeRunRecord(acq.loaded.runsDir, record);
   const reportPath = recordPath.replace(/\.json$/, '.md');
-  writeFileSync(reportPath, report.generateReport(record));
+  safeWriteFileSync(reportPath, report.generateReport(record), {
+    mode: 'atomic',
+    anchor,
+    createParents: false,
+  });
   return { recordPath, reportPath, record, stampLine: stampMod.formatStamp(equivalenceStamp) };
 }
 
 async function releaseFork(acq: Acquired): Promise<void> {
-  // Attached forks belong to `forksui start`; only close forks we started.
+  // Attached forks belong to `suiforge start`; only close forks we started.
   if (!acq.attached) {
     try {
       await acq.fork.close();
@@ -500,11 +786,11 @@ async function releaseFork(acq: Acquired): Promise<void> {
 
 async function cmdTest(ctx: Ctx, args: string[]): Promise<number> {
   const { flags, positionals } = parseArgs(args, { 'no-isolation': 'bool' }, 'test');
-  if (positionals.length > 1) throw usage('usage: forksui test [dir]');
+  if (positionals.length > 1) throw usage('usage: suiforge test [dir]');
   const dirArg =
     positionals[0] ?? (existsSync(join(ctx.cwd, 'tests')) ? 'tests' : '.');
   const dir = isAbsolute(dirArg) ? dirArg : join(ctx.cwd, dirArg);
-  if (!existsSync(dir)) throw usage(`forksui test: no such directory: ${dirArg}`);
+  if (!existsSync(dir)) throw usage(`suiforge test: no such directory: ${dirArg}`);
 
   const startedAt = new Date();
   const acq = await acquireFork(ctx);
@@ -518,7 +804,7 @@ async function cmdTest(ctx: Ctx, args: string[]): Promise<number> {
     const { recordPath, reportPath, record, stampLine } = await writeRecord(
       acq,
       startedAt,
-      `forksui test ${dirArg}`,
+      `suiforge test ${dirArg}`,
       tests,
     );
     const passed = tests.filter((t) => t.ok).length;
@@ -550,17 +836,17 @@ async function cmdTest(ctx: Ctx, args: string[]): Promise<number> {
 
 async function cmdRun(ctx: Ctx, args: string[]): Promise<number> {
   const { positionals } = parseArgs(args, {}, 'run');
-  if (positionals.length !== 1) throw usage('usage: forksui run <file>');
+  if (positionals.length !== 1) throw usage('usage: suiforge run <file>');
   const fileArg = positionals[0];
   const file = isAbsolute(fileArg) ? fileArg : join(ctx.cwd, fileArg);
-  if (!existsSync(file)) throw usage(`forksui run: no such file: ${fileArg}`);
+  if (!existsSync(file)) throw usage(`suiforge run: no such file: ${fileArg}`);
 
   const mod = (await import(pathToFileURL(file).href)) as {
     default?: unknown;
   };
   if (typeof mod.default !== 'function') {
     throw usage(
-      `forksui run: ${fileArg} must default-export an async function (fork) => {}`,
+      `suiforge run: ${fileArg} must default-export an async function (fork) => {}`,
     );
   }
   const fn = mod.default as (fork: ForkHandle) => Promise<void>;
@@ -587,7 +873,7 @@ async function cmdRun(ctx: Ctx, args: string[]): Promise<number> {
     const { recordPath, reportPath, record, stampLine } = await writeRecord(
       acq,
       startedAt,
-      `forksui run ${fileArg}`,
+      `suiforge run ${fileArg}`,
       tests,
     );
     if (failure) {
@@ -605,7 +891,7 @@ async function cmdRun(ctx: Ctx, args: string[]): Promise<number> {
           ),
         );
       } else {
-        ctx.err(`forksui run: ${failure.message}`);
+        ctx.err(`suiforge run: ${failure.message}`);
         ctx.out(`run record: ${recordPath}\nreport:     ${reportPath}`);
       }
       return failure.exitCode;
@@ -625,7 +911,7 @@ async function cmdRun(ctx: Ctx, args: string[]): Promise<number> {
 
 async function cmdReport(ctx: Ctx, args: string[]): Promise<number> {
   const { flags, positionals } = parseArgs(args, { out: 'value' }, 'report');
-  if (positionals.length) throw usage(`forksui report: unexpected argument ${positionals[0]}`);
+  if (positionals.length) throw usage(`suiforge report: unexpected argument ${positionals[0]}`);
   const loaded = loadConfig(ctx.cwd);
 
   let records: string[] = [];
@@ -636,7 +922,7 @@ async function cmdReport(ctx: Ctx, args: string[]): Promise<number> {
       .sort((a: string, b: string) => statSync(b).mtimeMs - statSync(a).mtimeMs);
   }
   if (records.length === 0) {
-    throw infra('no run records yet — run `forksui test` or `forksui run <file>` first');
+    throw infra('no run records yet — run `suiforge test` or `suiforge run <file>` first');
   }
   const recordPath = records[0];
   let record: RunRecord;
@@ -662,7 +948,15 @@ async function cmdReport(ctx: Ctx, args: string[]): Promise<number> {
       ? out
       : join(ctx.cwd, out)
     : recordPath.replace(/\.json$/, '.md');
-  writeFileSync(reportPath, markdown);
+  // GAP 6/9: --out must never land on Published.toml; the default
+  // derived .md is a managed path (planted link refused). An explicit
+  // --out leaf link is replaced itself by rename, never followed.
+  assertNotPublishedToml(reportPath, ctx.cwd);
+  safeWriteFileSync(reportPath, markdown, {
+    mode: 'atomic',
+    anchor: out ? undefined : dirname(loaded.stateDir),
+    createParents: false,
+  });
   emit(ctx, [`Report written: ${reportPath}`, `from run record: ${recordPath}`], {
     recordPath,
     reportPath,
@@ -688,7 +982,7 @@ function portFree(port: number): Promise<boolean> {
 
 async function cmdDoctor(ctx: Ctx, args: string[]): Promise<number> {
   const { positionals } = parseArgs(args, {}, 'doctor');
-  if (positionals.length) throw usage(`forksui doctor: unexpected argument ${positionals[0]}`);
+  if (positionals.length) throw usage(`suiforge doctor: unexpected argument ${positionals[0]}`);
   const checks: Check[] = [];
 
   const major = Number(process.versions.node.split('.')[0]);
@@ -698,7 +992,7 @@ async function cmdDoctor(ctx: Ctx, args: string[]): Promise<number> {
     detail:
       major >= 24
         ? `node ${process.version}`
-        : `node ${process.version} (ForkSUI targets Node 24)`,
+        : `node ${process.version} (supported: Node >=20 ESM; Node 24 recommended — .fork.ts type-stripping needs it)`,
   });
 
   let loaded: LoadedConfig | null = null;
@@ -714,31 +1008,73 @@ async function cmdDoctor(ctx: Ctx, args: string[]): Promise<number> {
         : {
             name: 'config',
             status: 'warn',
-            detail: 'no forksui.toml — defaults in use; run `forksui init`',
+            detail: 'no suiforge.toml — defaults in use; run `suiforge init`',
           },
     );
   } catch (err) {
     checks.push({ name: 'config', status: 'fail', detail: (err as Error).message });
   }
+  // GAP 8: semantic validation as its own check (parse check above is
+  // untouched). Errors fail doctor; warnings warn. Skipped when the
+  // config did not parse — that fail already covers it.
+  if (loaded) {
+    const r = validateConfig(loaded.config);
+    checks.push(
+      !r.ok
+        ? {
+            name: 'config semantics',
+            status: 'fail',
+            detail: r.errors.join('; '),
+          }
+        : r.warnings.length > 0
+          ? {
+              name: 'config semantics',
+              status: 'warn',
+              detail: r.warnings.join('; '),
+            }
+          : {
+              name: 'config semantics',
+              status: 'ok',
+              detail: 'semantic validation passed',
+            },
+    );
+  }
   const port = loaded?.config.port ?? DEFAULT_CONFIG.port;
 
-  let binaryPath: string | null = null;
   let running = false;
+  // The health board's port check (fork-ownership aware) supersedes
+  // the legacy standalone port check below; only fall back to the
+  // legacy check when the board did not report a port row.
+  let healthPortReported = false;
   try {
     const mod = await loadEngine();
-    binaryPath = mod.findBinary();
+    // Trust gate before any probe (GAP 5): doctor must report a planted
+    // ambient binary, never execute it to find out.
+    let binary: ResolvedBinary | null = null;
+    let trustDetail: string | null = null;
+    try {
+      binary = mod.resolveBinary(undefined, { cwd: ctx.cwd, env: ctx.env });
+    } catch (err) {
+      if (err instanceof mod.EngineTrustError) trustDetail = err.message;
+      else throw err;
+    }
     checks.push(
-      binaryPath
+      binary
         ? {
             name: 'engine binary',
             status: 'ok',
-            detail: `${binaryPath} (pinned ${mod.ENGINE_PIN.tag})`,
+            detail:
+              `${binary.path} (source=${binary.source}, sha256=${binary.sha256}, ` +
+              (binary.pinned
+                ? `pinned ${mod.ENGINE_PIN.tag})`
+                : 'user-named, not the pinned build)'),
           }
         : {
             name: 'engine binary',
             status: 'fail',
             detail:
-              'sui-fork not found — run `forksui engine pull` or set FORKSUI_ENGINE=/path/to/sui-fork',
+              trustDetail ??
+              'sui-fork not found — run `suiforge engine pull` or set SUIFORGE_ENGINE=/path/to/sui-fork',
           },
     );
     try {
@@ -747,8 +1083,35 @@ async function cmdDoctor(ctx: Ctx, args: string[]): Promise<number> {
     } catch (err) {
       checks.push({ name: 'rpc loopback', status: 'fail', detail: (err as Error).message });
     }
-    if (loaded) {
-      const engine = new mod.Engine(engineConfig(loaded, binaryPath ?? undefined));
+    // Full engine health board (GAP 13/10): binary exists/executable/
+    // digest, --version runs + matches pin, port ownership, platform
+    // (Linux ELF on macOS / wrong arch). checkEngineHealth applies the
+    // Wave-2 trust gate itself — an unverified ambient binary is
+    // reported, never probe-executed.
+    try {
+      const health = await mod.checkEngineHealth({
+        cwd: ctx.cwd,
+        env: ctx.env,
+        port,
+        timeoutMs: 5_000,
+      });
+      for (const h of health) {
+        if (h.name === 'port') healthPortReported = true;
+        checks.push({
+          name: `engine ${h.name}`,
+          status: h.ok ? 'ok' : 'fail',
+          detail: h.detail,
+        });
+      }
+    } catch (err) {
+      checks.push({
+        name: 'engine health',
+        status: 'fail',
+        detail: `engine health board failed: ${(err as Error).message}`,
+      });
+    }
+    if (loaded && binary) {
+      const engine = new mod.Engine(engineConfig(loaded, binary));
       running = await isRunning(engine);
     }
   } catch (err) {
@@ -759,24 +1122,93 @@ async function cmdDoctor(ctx: Ctx, args: string[]): Promise<number> {
     });
   }
 
-  if (running) {
-    checks.push({ name: 'port', status: 'ok', detail: `${port} in use by the running fork` });
-  } else if (await portFree(port)) {
-    checks.push({ name: 'port', status: 'ok', detail: `${port} is free` });
-  } else {
+  // GAP 10: sui compiler check, WARN-ONLY — the compiler is optional
+  // (Move publish/upgrade only), so absence/mismatch/broken must never
+  // fail doctor for non-Move users. Lazy-loaded so doctor's config half
+  // stays instant/offline; a load failure is a warn, not a crash.
+  try {
+    const move = await loadMove();
+    const compiler = await move.probeSuiCompiler(undefined, {
+      env: ctx.env,
+      timeoutMs: 5_000,
+    });
+    if (!compiler) {
+      checks.push({
+        name: 'sui compiler',
+        status: 'warn',
+        detail:
+          'sui CLI not found — only needed for Move publish/upgrade ' +
+          '(suiforge publish, publishPackage); install it or set ' +
+          'SUIFORGE_SUI=/path/to/sui',
+      });
+    } else if (compiler.version === null) {
+      checks.push({
+        name: 'sui compiler',
+        status: 'warn',
+        detail:
+          `${compiler.path} (source=${compiler.source}) could not be ` +
+          `probed: ${compiler.error ?? 'unknown error'} — Move ` +
+          'publish/upgrade will fail until this is fixed; a named ' +
+          'SUIFORGE_SUI is reported broken, not replaced via PATH',
+      });
+    } else {
+      const matchesPin =
+        compiler.version === move.SUI_COMPILER_PIN ||
+        compiler.version.startsWith(`${move.SUI_COMPILER_PIN}-`);
+      const fallbackNote =
+        compiler.source === 'dev-fallback'
+          ? ' (dev-VM fallback path — set SUIFORGE_SUI or install sui on PATH for a portable setup)'
+          : '';
+      checks.push(
+        matchesPin
+          ? {
+              name: 'sui compiler',
+              status: 'ok',
+              detail:
+                `${compiler.path} (sui ${compiler.version}, matches pin ` +
+                `${move.SUI_COMPILER_PIN})${fallbackNote}`,
+            }
+          : {
+              name: 'sui compiler',
+              status: 'warn',
+              detail:
+                `${compiler.path} (sui ${compiler.version}; pinned ` +
+                `compiler is ${move.SUI_COMPILER_PIN} — builds still ` +
+                'work, bytecode reproducibility is claimed against the ' +
+                `pin)${fallbackNote}`,
+            },
+      );
+    }
+  } catch (err) {
     checks.push({
-      name: 'port',
-      status: 'fail',
-      detail: `${port} is in use by another process — change port in forksui.toml`,
+      name: 'sui compiler',
+      status: 'warn',
+      detail: `compiler check unavailable: ${(err as Error).message}`,
     });
   }
 
-  const stateDir = loaded?.stateDir ?? join(ctx.cwd, '.forksui');
+  if (!healthPortReported) {
+    // Fallback only (health board unavailable): the board's
+    // `engine port` row is the canonical port check.
+    if (running) {
+      checks.push({ name: 'port', status: 'ok', detail: `${port} in use by the running fork` });
+    } else if (await portFree(port)) {
+      checks.push({ name: 'port', status: 'ok', detail: `${port} is free` });
+    } else {
+      checks.push({
+        name: 'port',
+        status: 'fail',
+        detail: `${port} is in use by another process — change port in suiforge.toml`,
+      });
+    }
+  }
+
+  const stateDir = loaded?.stateDir ?? join(ctx.cwd, '.suiforge');
   if (!existsSync(stateDir)) {
     checks.push({
       name: 'state dir',
       status: 'warn',
-      detail: '.forksui/ does not exist yet (init/start creates it)',
+      detail: '.suiforge/ does not exist yet (init/start creates it)',
     });
   } else {
     try {
@@ -810,66 +1242,107 @@ async function cmdEngine(ctx: Ctx, args: string[]): Promise<number> {
   const [sub, ...rest] = args;
   if (sub === 'pull') {
     const { positionals } = parseArgs(rest, {}, 'engine pull');
-    if (positionals.length) throw usage('usage: forksui engine pull');
+    if (positionals.length) throw usage('usage: suiforge engine pull');
     const loaded = loadConfig(ctx.cwd);
     ensureLayout(loaded);
     const mod = await loadEngine();
     if (!ctx.json) ctx.err(`Pulling pinned engine ${mod.ENGINE_PIN.tag} …`);
     const r = await mod.pullEngine(loaded.binDir);
-    emit(ctx, [`Engine installed: ${r.path}`, `version: ${r.version}`, `digest:  ${r.digest}`], {
-      path: r.path,
-      version: r.version,
-      digest: r.digest,
-      pin: mod.ENGINE_PIN,
-    });
+    emit(
+      ctx,
+      [
+        `Engine installed: ${r.path}`,
+        `version: ${r.version}`,
+        `tag:     ${r.tag}`,
+        `layer:   ${r.layerDigest}`,
+        `binary:  ${r.binarySha256}`,
+        `record:  ${r.sidecarPath}`,
+      ],
+      {
+        path: r.path,
+        version: r.version,
+        digest: r.digest,
+        tag: r.tag,
+        manifestDigest: r.manifestDigest,
+        layerDigest: r.layerDigest,
+        binarySha256: r.binarySha256,
+        sidecarPath: r.sidecarPath,
+        platform: r.platform,
+        arch: r.arch,
+        pinned: r.pinned,
+        pin: mod.ENGINE_PIN,
+      },
+    );
     return EXIT.OK;
   }
   if (sub === 'status') {
     const { positionals } = parseArgs(rest, {}, 'engine status');
-    if (positionals.length) throw usage('usage: forksui engine status');
+    if (positionals.length) throw usage('usage: suiforge engine status');
     const loaded = loadConfig(ctx.cwd);
     const mod = await loadEngine();
-    const binaryPath = mod.findBinary();
+    // Trust gate before the --version probe (GAP 5).
+    let binary: ResolvedBinary | null = null;
+    let trustError: string | null = null;
+    try {
+      binary = mod.resolveBinary(undefined, { cwd: ctx.cwd, env: ctx.env });
+    } catch (err) {
+      if (err instanceof mod.EngineTrustError) trustError = err.message;
+      else throw err;
+    }
     let version: string | null = null;
-    if (binaryPath) {
+    if (binary) {
       try {
-        const { stdout } = await execFileAsync(binaryPath, ['--version'], {
+        const { stdout } = await execFileAsync(binary.path, ['--version'], {
           timeout: 5000,
+          env: mod.engineEnv(ctx.env),
         });
         version = stdout.trim().split('\n')[0] || null;
       } catch {
         version = null; // binary may not support --version; path+pin still reported
       }
     }
-    const engine = new mod.Engine(engineConfig(loaded, binaryPath ?? undefined));
-    const running = binaryPath ? await isRunning(engine) : false;
+    const engine = new mod.Engine(engineConfig(loaded, binary));
+    const running = binary ? await isRunning(engine) : false;
     if (ctx.json) {
       ctx.out(
         JSON.stringify(
           {
-            ok: binaryPath !== null,
-            installed: binaryPath !== null,
-            path: binaryPath,
+            ok: binary !== null,
+            installed: binary !== null,
+            path: binary?.path ?? null,
+            source: binary?.source ?? null,
+            sha256: binary?.sha256 ?? null,
+            pinned: binary?.pinned ?? false,
+            trustError,
             version,
             pin: mod.ENGINE_PIN,
+            pins: mod.ENGINE_PINS,
             forkRunning: running,
           },
           null,
           2,
         ),
       );
-    } else if (binaryPath) {
-      ctx.out(`engine:  ${binaryPath}`);
+    } else if (binary) {
+      ctx.out(`engine:  ${binary.path}`);
+      ctx.out(`source:  ${binary.source}`);
+      ctx.out(`sha256:  ${binary.sha256}`);
       ctx.out(`version: ${version ?? 'unknown'}`);
-      ctx.out(`pinned:  ${mod.ENGINE_PIN.tag}`);
+      ctx.out(
+        `pinned:  ${mod.ENGINE_PIN.tag}` +
+          (binary.pinned ? ' (binary matches pin)' : ' (binary is NOT the pinned build)'),
+      );
       ctx.out(`fork:    ${running ? 'running' : 'not running'}`);
+    } else if (trustError) {
+      ctx.out(`engine:  REFUSED — ${trustError}`);
+      ctx.out(`pinned:  ${mod.ENGINE_PIN.tag}`);
     } else {
-      ctx.out('engine:  not installed — run `forksui engine pull`');
+      ctx.out('engine:  not installed — run `suiforge engine pull`');
       ctx.out(`pinned:  ${mod.ENGINE_PIN.tag}`);
     }
-    return binaryPath ? EXIT.OK : EXIT.INFRA;
+    return binary ? EXIT.OK : EXIT.INFRA;
   }
-  throw usage('usage: forksui engine pull|status');
+  throw usage('usage: suiforge engine pull|status');
 }
 
 // ---------------------------------------------------------------- main
@@ -896,7 +1369,7 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
       return EXIT.OK;
     }
     if (cmd === '--version' || cmd === '-v' || cmd === 'version') {
-      emit(ctx, [`forksui ${VERSION}`], { version: VERSION });
+      emit(ctx, [`suiforge ${VERSION}`], { version: VERSION });
       return EXIT.OK;
     }
     if (rest.includes('--help') || rest.includes('-h')) {
@@ -930,7 +1403,7 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
       case 'engine':
         return await cmdEngine(ctx, rest);
       default:
-        throw usage(`forksui: unknown command "${cmd}"\n\n${USAGE}`);
+        throw usage(`suiforge: unknown command "${cmd}"\n\n${USAGE}`);
     }
   } catch (err) {
     const { message, exitCode } = classify(err);
@@ -939,27 +1412,27 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
         JSON.stringify({ ok: false, error: { exitCode, message } }, null, 2),
       );
     } else {
-      ctx.err(message.startsWith('forksui') || message.includes('\n') ? message : `forksui: ${message}`);
+      ctx.err(message.startsWith('suiforge') || message.includes('\n') ? message : `suiforge: ${message}`);
     }
     return exitCode;
   }
 }
 
-// Self-execute only when invoked as the CLI (bin/forksui imports this
+// Self-execute only when invoked as the CLI (bin/suiforge imports this
 // module; `node dist/cli/main.js` also works). Importing from tests must
 // not run anything.
 const entry = process.argv[1] ? resolve(process.argv[1]) : '';
 const entryBase = basename(entry);
 const invokedAsCli =
-  entryBase === 'forksui' ||
+  entryBase === 'suiforge' ||
   (entryBase === 'main.js' && entry.includes(`${join('cli', 'main.js')}`));
-if (invokedAsCli && process.env.FORKSUI_NO_AUTORUN !== '1') {
+if (invokedAsCli && process.env.SUIFORGE_NO_AUTORUN !== '1') {
   main(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code;
     },
     (err) => {
-      process.stderr.write(`forksui: ${(err as Error).message}\n`);
+      process.stderr.write(`suiforge: ${(err as Error).message}\n`);
       process.exitCode = EXIT.INFRA;
     },
   );
