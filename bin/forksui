@@ -1,3 +1,0 @@
-#!/usr/bin/env node
-// ForkSUI CLI entry. dist/cli/main.js self-executes when invoked via this bin.
-import '../dist/cli/main.js';
