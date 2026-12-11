@@ -72,28 +72,32 @@ Printed in every report. Read before you file.
   no congestion cancellation, no equivocation. Ordering is serial and
   author-chosen. Absence of a race on the fork proves nothing, and a
   PoC that depends on winning a race has not proven it can.
-- **N2 — Validator set is fictional from block zero** (one local test
-  validator). Validator reads, staking rewards, exchange rates, and
-  total stake are fork artifacts. This hits liquid-staking protocols
-  immediately: anything reading `0x5` (the system state) for committee
-  or reward data is reading fiction.
-- **N3 — No epoch advance** in the stock engine. Warping the Clock past
+- **N2 — Committee of one; system state frozen at pin.** The fork
+  committee has size 1 with local keys, but `0x5` is fetched real at
+  the pin: staking pools, exchange rates, and total stake start as
+  mainnet values, then freeze and diverge; no rewards accrue.
+  Anything depending on the real committee or reward flow is unproven.
+- **N3 — No epoch advance exposed** in the pinned engine (upstream
+  Simulacrum supports it; `sui-fork` does not expose it). Warping the Clock past
   epoch end does **not** move `ctx.epoch()`, rotate validators or JWKs,
   activate the deny-list, change the reference gas price, or distribute
   rewards. Measured in Gate 0: +25 h warp, epoch unchanged. A bug whose
   trigger is an epoch boundary cannot be proven end-to-end on the fork
   today; say so in the report, never fake it.
-- **N4 — Randomness (`0x8`) has no DKG** on the fork: frozen,
-  predictable, or operator-set. A fork "win" against a randomness
-  consumer proves the payout path, not exploitability.
-- **N5 — SUI-denominated costs are indicative only.** Reference gas
-  price and the storage fund are committee economics (see N2/N3). Gas
-  *units* are faithful (G6); what they cost in SUI on mainnet is not a
-  fork fact.
+- **N4 — Randomness (`0x8`) exists, deterministic, no DKG**
+  (measured 2026-12-11 @354854510: `new_generator` +
+  `generate_u64_in_range` execute; identical results across fresh
+  forks at the same pin). A fork "win" proves the payout path, not
+  exploitability under live randomness.
+- **N5 — Gas near-exact at pin; congestion pricing absent.** Real VM
+  metering at the pin's reference gas price; what mainnet congestion
+  would charge is not a fork fact.
 - **N6 — Owned-object locking / fast-path timing is not reproduced.**
   Latency- or lock-contention-dependent behaviour is out of scope.
-- **N7 — Impersonation manufactures consent.** Multisig thresholds,
-  zkLogin proofs, sponsors, and timelocks are bypassed by construction.
+- **N7 — Impersonation manufactures consent.** Signature auth only:
+  multisig thresholds, zkLogin proofs, and sponsor signatures are
+  bypassed; Move input/ownership/capability checks and Move-level
+  Clock timelocks still enforce.
   Reports must list impersonated addresses; the taint journal records
   them, split by setup vs. exploit phase. If the log does not name them,
   the report is incomplete.
@@ -111,9 +115,11 @@ Printed in every report. Read before you file.
 - **N9 — Post-fork versions, digests, and checkpoints are fork-local
   artifacts**, not mainnet identifiers. Never quote them as mainnet
   facts.
-- **N10 — Reproducibility depends on upstream checkpoint retention** and
-  engine/protocol-version match. An aged pin may stop being fetchable
-  without an archive provider. Pin recently, and re-pin before filing.
+- **N10 — Retention window, no archive knob.** Upstream retention is
+  roughly 2-5 epochs; no archive/custom endpoint config exists today,
+  so aged pins become unforkable and unactionable. Pin recently,
+  re-pin before filing. Engine protocol-version ceiling (1.85.3)
+  applies to newer pins.
 - **N11 — External systems are not forked:** bridges, the Walrus
   epoch/committee, oracle keepers, Seal key servers, anything
   off-chain. Oracle prices in particular go stale at the pin — see
@@ -255,16 +261,16 @@ never claimed as support.
 | Events assertion | PARTIAL | type-substring match only |
 | Abort assertion | SUPPORTED | code match; non-abort errors rejected (no false brick proof) |
 | Clock warp forward | SUPPORTED | +3600s exact e2e; forward-only |
-| Randomness 0x8 | IMPOSSIBLE-UPSTREAM | object absent on fork; treat any randomness-dependent exploit as RED/unproven |
-| Epoch advance | IMPOSSIBLE-UPSTREAM | warp +25h leaves epoch unchanged (multi-angle); staking rewards/epoch-gated logic unprovable |
-| Deny list / JWK | IMPOSSIBLE-UPSTREAM | system objects absent-fenced |
+| Randomness 0x8 | PARTIAL | object exists and executes, deterministic across fresh forks @354854510 (measured 2026-12-11); no DKG, values frozen/predictable; exploit-phase use stamps RED |
+| Epoch advance | PARTIAL | not exposed by pinned sui-fork (Simulacrum supports it upstream); warp +25h leaves epoch unchanged; epoch-gated logic unprovable today |
+| Deny list / JWK | PARTIAL | system objects pin-frozen snapshots (0x7 read path empty-map measured); rotation/activation unprovable |
 
 ## Staking / oracle / flash loan
 
 | Test type | Status | Evidence / fence |
 |---|---|---|
 | Liquid staking stake leg (Haedal) | SUPPORTED | 100 WAL → 99.671446914 haWAL on fork |
-| Staking rewards / unstake-after-epoch | IMPOSSIBLE-UPSTREAM | epoch fence |
+| Staking rewards / unstake-after-epoch | PARTIAL | epoch fence (unexposed upstream capability); rates start real at pin, then freeze |
 | Oracle-priced borrow (Navi) | PARTIAL | deposits executed; borrow fenced by stale oracle abort 1502; keeper-refresh helpers exist, no live refresh executed |
 | Flash loan | PARTIAL | template + unit tests; zero real-lender fork runs |
 
@@ -273,7 +279,7 @@ never claimed as support.
 | Test type | Status | Evidence / fence |
 |---|---|---|
 | Multisig / zkLogin impersonation | SUPPORTED | empty-signature execute; RED in exploit phase |
-| Real signing / auth-failure PoCs | IMPOSSIBLE-UPSTREAM | fork skips sigverify by design |
+| Real signing / auth-failure PoCs | PARTIAL | impersonation skips sigverify; normally signed txs verify normally, auth-failure PoCs possible for non-impersonated senders |
 | Sponsored tx | PARTIAL | bytes sender/gas-owner parsed and tainted; no sponsor API |
 | Gas selection / address-balance top-up | SUPPORTED | unit + e2e |
 | Storage rebate attribution | PARTIAL | rebate to gas owner not attributed in reports |
@@ -291,9 +297,10 @@ never claimed as support.
 
 | Integration | Status | Evidence / fence |
 |---|---|---|
-| Navi lending | PARTIAL | deposit proven; borrow oracle-fenced; liquidation scaffold only |
+| Navi lending | PARTIAL | deposit proven 2026-12-11 @354854233 (tests/acceptance/navi); borrow/health/liquidation unproven, oracle-fenced |
 | Haedal haWAL stake | SUPPORTED | fork digest above |
-| DeepBook / AMM-DEX swap+LP | MISSING | untested; no presets claimed |
+| Cetus CLMM swap | PARTIAL | direct-pool flash_swap x2 proven 2026-12-11 @354854510 (tests/acceptance/cetus); aggregator route crashed engine; LP/tick-crossing unproven |
+| DeepBook order book | PARTIAL | BM + limit order place/cancel/withdraw proven 2026-12-11 @354854979 (tests/acceptance/deepbook); fills/swap/DEEP/bid unproven |
 | Bridges / wrapped assets / Seal | MISSING | untested + external-service fenced |
 
 ## Stamp integrity

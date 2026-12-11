@@ -8,175 +8,340 @@ fork.
 > **Exact state, exact execution — not exact network, time,
 > randomness, or economics.**
 
-This page is the honest list. Every limit below is a property of the
-fork model or the upstream `sui-fork` engine, stated so a proof of
-concept never claims more than it proves. The
-[mainnet-equivalence stamp](fidelity.md) exists to enforce this line:
-dependence SuiForge can detect is journaled and stamped
-GREEN / YELLOW / RED, and the report footer repeats what the run does
-not prove.
+This page is the honest list, audited against the engine, the SDK, and
+real protocol runs (Navi, Cetus, DeepBook acceptance proofs under
+`tests/acceptance/`). The [mainnet-equivalence stamp](fidelity.md)
+enforces this line for dependence SuiForge can detect; this page names
+the dependence it cannot.
 
 ## Summary
 
 | # | Limit | What it means for your PoC |
 |---|---|---|
-| 1 | No consensus, no races | Ordering is yours; contention is unproven |
-| 2 | Fictional validator set | Committee-dependent behavior is a fork artifact |
-| 3 | No epoch advance | Epoch-gated bugs cannot be proven end-to-end |
-| 4 | Randomness has no DKG | Payout path proven, live exploitability not |
-| 5 | Impersonation manufactures consent | Signature checks are bypassed and journaled |
-| 6 | Seeding bounds enumeration and balances | Unseeded reads can look silently empty |
-| 7 | Dynamic-field enumeration is local-writes-only | By-name reads work; complete listing does not |
-| 8 | `deal` is a transfer, not a mint | Funding needs a seeded whale or verified cap |
-| 9 | Oracles and off-chain systems are not forked | Stale-price aborts on frozen pins are expected |
-| 10 | Pulled engine is Linux-only | macOS needs a VM/CI or a native build |
-| 11 | Economic fidelity is indicative | Gas, digests, and checkpoint numbers are local |
-| 12 | Snapshot and upgrade limits | Stop-copy-restart; custom upgrade policies unproven |
+| 1 | No consensus, no races, no MEV | Ordering is yours; contention is unproven |
+| 2 | Committee of one; system state frozen at pin | Staking/validator behavior diverges from pin |
+| 3 | No epoch advance exposed | Epoch-gated bugs cannot be proven end-to-end |
+| 4 | Randomness exists, deterministic, no DKG | Payout path proven, live exploitability not |
+| 5 | Impersonation skips signature auth only | Move checks still enforce; consent manufactured |
+| 6 | Journal/stamp blind spots | Raw client and transitive reads escape detection |
+| 7 | Seeding is eager, one-shot, immutable | Changing seeds means a fresh fork |
+| 8 | Enumeration, balances, return values are bounded | Empty/zero can mean "not seeded", values unreadable |
+| 9 | Dynamic-field helpers are bounded | By-name works; enumeration local-writes-only |
+| 10 | `deal` is a transfer with hard caps | Funding needs a seeded whale; bounds named |
+| 11 | Oracles measured, off-chain systems untested | Stale-price aborts expected; refresh never live-run |
+| 12 | Protocol depth is partial | Fills, liquidation, flash loans, composability unproven |
+| 13 | Package linkage traps | Original vs latest ID; superseded packages abort |
+| 14 | Chain identity is mainnet's | Fork-built transactions are replay-shaped |
+| 15 | Platform and binary trust | Linux engine; ambient binaries fail closed |
+| 16 | Gas near-exact, economics indicative | Congestion pricing absent |
+| 17 | Retention window, no archive knob | Aged pins become unforkable |
+| 18 | Protocol-version ceiling | Engine 1.85.3 vs newer pins |
+| 19 | Time only moves when driven | Warp forward-only; Clock/checkpoint diverge |
+| 20 | Determinism is bounded | Same pin+seeds replay; artifacts differ |
+| 21 | Snapshot, upgrade, compiler limits | Stop-copy-restart; pin recorded, not enforced |
+| 22 | Test harness is unsandboxed | Stamp judges the journal, not the chain |
 
-## 1. No consensus, no races
+## 1. No consensus, no races, no MEV
 
-There is no consensus on the fork. Transaction ordering is serial and
-chosen by the test author. "No race on the fork" proves nothing about
-mainnet contention, congestion, ordering games, or MEV. If a bug needs
-two transactions to land in a specific order against live competition,
-the fork can show the state transition — it cannot show that you win
-the race on mainnet.
+There is no consensus on the fork. Ordering is serial and chosen by
+the test author; shared-object contention, congestion cancellation,
+and equivocation do not occur. Unproven by construction:
 
-## 2. Validator set is fictional
+- **Sandwich / backrun feasibility** — the state transition can be
+  shown; winning the ordering against live searchers cannot.
+- **Liquidation races** — being first to a liquidation on mainnet is
+  a contention claim, not an execution claim.
+- **Shared-object contention** — hot pools/registries behave as if
+  you have them to yourself.
 
-The fork runs one local validator. The validator set, staking rewards,
-exchange rates, and total stake are fork artifacts. Reads of
-`SuiSystemState` (`0x5`) and validator/staking calls are detected and
+"No race on the fork" proves nothing about mainnet.
+
+## 2. Committee of one; system state frozen at pin
+
+The fork committee has size 1 with local keys. That is the fictional
+part. `SuiSystemState` (`0x5`) itself is fetched real at the pin:
+staking pools, exchange rates, and total stake **start** as mainnet
+values, then freeze and diverge as local execution proceeds — they do
+not track mainnet, and no rewards accrue. Validator/staking reads are
 taint-journaled (`validator-read`), but detection is not fidelity:
-anything that depends on the real committee is unproven.
+anything depending on the real committee, rotation, or reward flow is
+unproven. System objects generally (`0x5`, `0x7` authenticator/JWK
+state, deny-list) are pin-frozen snapshots, not live system state.
 
-## 3. No epoch advance
+## 3. No epoch advance exposed
 
-`warp` moves the Clock object (`0x6`) only. It does not advance the
-epoch. `ctx.epoch()`, validator rotation, JWKs, deny-list state,
-reference gas price, and reward distribution do not move with it.
+`warp` moves the Clock object (`0x6`) only. `ctx.epoch()`, validator
+rotation, JWKs, deny-list activation, reference gas price, and reward
+distribution do not move. Epoch-gated bugs cannot be proven
+end-to-end today. This is an exposure gap, not a law of physics:
+upstream Simulacrum supports epoch advancement, but the pinned
+`sui-fork` engine does not expose it to SuiForge.
 
-Epoch-gated bugs — reward distribution, epoch-boundary state changes,
-Walrus epoch behavior — cannot be proven end-to-end on the fork today.
-Detected epoch dependence is taint-journaled; transitive epoch reads
-inside a called package may not be detectable from the PTB alone, and
-the stamp wording says so.
+## 4. Randomness (`0x8`) exists, deterministic, no DKG
 
-## 4. Randomness (`0x8`) has no DKG
+Measured 2026-12-11 at checkpoint 354854510: the Random object
+**exists and executes** on the fork — `0x2::random::new_generator` +
+`generate_u64_in_range` succeeded, and two fresh forks at the same pin
+produced identical results (identical balances to the MIST). There is
+no distributed key generation behind it: values are frozen and
+predictable. A "win" against fork randomness proves the payout path
+executes, not exploitability under live randomness. Detected Random
+use is taint-journaled (`randomness`); exploit phase stamps RED. Note
+the read path cannot see it: object reads of `0x5`–`0x8` returned an
+empty objects map in the same probe while execution against `0x8`
+succeeded (§8).
 
-The Random object exists, but there is no distributed key generation
-behind it. Randomness on the fork is frozen and predictable. A "win"
-against fork randomness proves the payout path executes — it does not
-prove exploitability under live randomness. Detected Random use is
-taint-journaled (`randomness`); in the exploit phase it stamps RED.
+## 5. Impersonation skips signature auth only
 
-## 5. Impersonation manufactures consent
+`fork.as(address)` executes with an empty signature. Precisely what
+is and is not bypassed:
 
-`fork.as(address)` executes with an empty signature. Multisig,
-zkLogin, sponsored-transaction, and timelock signature checks are
-bypassed by design — that is what makes mainnet-state testing
-possible — and every impersonated execution is journaled. Impersonation
-in the exploit phase stamps RED; in setup it stamps YELLOW and the
-report requires you to explain how the setup state is obtainable
-permissionlessly. A fork result that silently depends on someone
-else's consent proves nothing until that explanation exists.
+- **Bypassed:** signature verification — multisig thresholds, zkLogin
+  proofs, sponsor signatures. Consent is manufactured and journaled;
+  exploit phase stamps RED, setup stamps YELLOW with a required
+  permissionless-reachability explanation.
+- **Still enforced:** Move input checks, object ownership, capability
+  possession, shared-object versioning — the real VM runs. A Move-level
+  Clock timelock still enforces; only a signature-level timelock is
+  bypassed.
+- **Bounds:** sponsored transactions are supported only as pre-built
+  bytes (sender/gas-owner parsed and tainted); there is no sponsor
+  API. Gas coin objects are still required. Conversely, normally
+  signed transactions verify normally, so auth-failure PoCs are
+  possible for non-impersonated senders.
 
-## 6. Seeding bounds enumeration and balances
+## 6. Journal and stamp blind spots
 
-The fork serves the state you seed (plus lazy fetch where the engine
-supports it). Two failure modes follow:
+The stamp judges the taint journal. Know its edges:
 
-- **Unseeded addresses enumerate silently empty.** At the engine level
-  an unseeded address looks like it holds nothing. Prefer
-  `seed_objects` over `seed_addresses`, seed what you read, and treat
-  an empty enumeration as "not seeded" until proven otherwise.
-- **Stock balance APIs do not work against the fork.**
-  `getBalance` / `getCoins` throw or mislead; use the SDK helpers and
-  the balance proxy (`suiforge/proxy`), which fail loudly with
-  `UnseededAddressError` instead of returning silent empties.
+- Impersonation taint is **deduplicated per address + phase** and
+  recorded after execution; fidelity-signal taint (randomness /
+  validator / epoch) is journaled before sending.
+- **`fork.client` raw access bypasses journal and stamp entirely.**
+  Anything executed or read through the raw client is invisible to
+  the stamp. The taint/journal arrays are public and mutable — the
+  stamp is a reporting discipline, not a tamper-proof ledger.
+- Detection runs only in `Actor.execute` and only sees the PTB:
+  transitive randomness/validator/epoch reads inside a called package
+  are invisible, and a pure-address `0x8` input that is never called
+  is not flagged.
+- **Ephemeral-execute wording gap (known, visible):** plain executes
+  are journal-only, so stamp text can say "no exploit-phase steps
+  recorded" after real exploit-phase executions. The color is
+  computed from taint; the sentence is wrong. All three protocol
+  proofs reproduced it.
+- Phases are author-declared and can flip back; taint is cumulative
+  and never un-recorded. Tagging attack steps as setup produces a
+  better stamp and a worse report.
+- Report regeneration is deterministic from the journal, but the
+  journal is only as complete as the paths above.
 
-Read-path limits are real even when execution works: a pool object can
-execute deposits correctly while a field-level read of the same ID
-returns an empty objects map. Execution success and read completeness
-are separate claims; the acceptance proofs under `tests/acceptance/`
-record both.
+## 7. Seeding is eager, one-shot, immutable
 
-## 7. Dynamic fields
+The seed manifest is written once at fork creation. Changing seeds
+means a fresh data directory and losing local state — there is no
+incremental re-seed. Within that bound, lazy fetch by object ID is
+broader than the manifest suggests: execution against unseeded IDs
+often works (Cetus tick dynamic fields were served unseeded), so
+"not seeded" does not mean "not executable". It does mean
+enumeration and balance reads are bounded (§8). Cold start needs the
+upstream network; there is no offline mode. One fork instance per
+data directory (single-instance locking); local state grows without
+pruning.
 
-- **Read by name works** and is the mainnet path: given a parent and a
-  field name, the exact value BCS is returned.
-- **Enumeration is local-writes-only.** Listing dynamic fields returns
-  fields written on the fork; fields that existed only on mainnet
-  enumerate empty, even when the parent and children were seeded. This
-  was measured, not assumed (see [fidelity](fidelity.md)).
+Seed the right thing: **objects for protocol state**
+(`seed_objects`), **addresses for coin/balance/gas state**
+(`seed_addresses`). Blanket "prefer objects" advice is wrong —
+address seeding is how whale balances become spendable.
 
-Do not build a proof on "these are all the fields" unless the fields
-were written locally or each one was resolved by name.
+## 8. Enumeration, balances, return values are bounded
 
-## 8. `deal` is a transfer, not magic mint
+- **Unseeded addresses enumerate silently empty** at the engine level.
+  Empty means "not seeded", not "holds nothing". Object-version
+  history reads can likewise return silent nulls.
+- **The engine speaks gRPC only** — no GraphQL, no JSON-RPC. Stock
+  `getBalance` / `getCoins` are absent upstream, not merely broken.
+- **SDK balance helpers can silently return 0** for unseeded
+  addresses (`fetchBalance` / `expectBalance`). The balance proxy
+  (`suiforge/proxy`) fails loudly only against the caller-declared
+  seed set — and `addSeedAddress` can declare a lie. SIP-58 address
+  balance fallback under-reports; `getCoinInfo` may omit decimals for
+  non-SUI coins.
+- **Return values are blind.** View functions execute (DeepBook
+  `mid_price`, `vault_balances` all succeeded) but their return
+  values are not exposed by fork execute/dry-run; values must be
+  cross-checked off-fork (indexer/GraphQL) or inferred from state
+  deltas and events. Execution success and read completeness are
+  separate claims — a pool can take deposits while field-level reads
+  of the same ID return an empty map (measured on Navi and on
+  `0x5`–`0x8`).
 
-`fork.deal()` and `fork.dealCoin()` fund an address by transferring
-real coin objects from a seeded whale. The funds are real fork state;
-the consent is manufactured, and the journal says so. Consequences:
+## 9. Dynamic-field helpers are bounded
 
-- A seeded whale with sufficient coin-object balance is required
-  (or a verified `TreasuryCap` for the mint fallback in `dealCoin`).
-- Address balance cannot be split arbitrarily; funding is bounded by
-  coin-object totals.
-- Setup-phase funding stamps YELLOW. It is never GREEN, and the
-  report wording must not call the balances "manufactured" — the
-  transfer is real, the permission is not.
+- **Read by name is the mainnet path** and returns exact value BCS —
+  with exact name type + BCS required, `Wrapper<Name>` handling, and
+  value-slicing limits on large values.
+- **Enumeration is local-writes-only** (measured): mainnet-only fields
+  enumerate empty even when parent and children are seeded.
+- Closure walking is capped (depth 8, 5,000 nodes); listing is capped
+  at 100 pages. Nested Table/Bag/ObjectTable UID extraction from value
+  BCS is not implemented. "These are all the fields" is unprovable
+  unless fields were written locally or resolved by name.
 
-## 9. Oracles and off-chain systems are not forked
+## 10. `deal` is a transfer with hard caps
 
-Price keepers, bridges, Walrus committees, Seal key servers, and every
-other off-chain actor stay outside the fork. On a frozen pin, oracle
-prices go stale against validity windows, and stale-oracle aborts
-(for example `invalid_price`) are expected behavior, not a fork bug.
+`deal` / `dealCoin` transfer real coin objects from a seeded whale;
+consent is manufactured, funds are real. Bounds: coin enumeration cap
+1,000, merge cap 64, whale balance must be **strictly greater** than
+the amount, exact coin type required, address balance cannot be split
+arbitrarily. The `TreasuryCap` mint fallback requires an address-owned
+cap, verified — and minting diverges total supply from mainnet, which
+the journal records. A failed deal records no taint. Setup funding
+stamps YELLOW, never GREEN. Disclosure: current stamp/report wording
+still calls setup balances "manufactured" in places, contradicting
+the transfer-is-real semantics above — wording bug, known.
 
-The oracle helpers (`suiforge/oracle`) detect staleness and plan a
-refresh in the setup phase, stamp-aware. They do not invent prices,
-and a refreshed price is setup state that must be explained like any
-other setup.
+## 11. Oracles measured; off-chain systems untested
 
-## 10. Platform
+Measured oracle behavior (Navi): price-reading legs abort on stale
+prices (`1502 invalid_price`; 15-second validity window vs fork boot
+time), while non-price legs (deposit) execute. Helpers detect
+staleness and **build** a refresh PTB; **no live refresh has ever been
+executed** on the fork. If refresh is permissionless keeper work,
+replicating it can stamp GREEN; impersonating a feeder stamps YELLOW.
+Signed price payloads expire — a payload valid at the pin may be
+unusable by execution time.
 
-The pulled engine binary is a Linux ELF (x86-64 and arm64, both
-digest-pinned and sha256-verified before execution). On macOS, run
-the fork in a Linux VM or CI, or supply a native `sui-fork` build via
-`SUIFORGE_ENGINE`. `suiforge doctor` flags platform and digest
-problems before you waste a run. Windows behavior is not verified.
+Bridges, Walrus committees, and Seal key servers are a different
+category: not measured at all, external-service fenced, no presets
+claimed. Do not generalize the oracle results to them.
 
-Move publish/upgrade additionally needs a `sui` CLI as a compiler
-only — never `sui client publish` against a fork, which believes the
-fork is mainnet and can overwrite your real `Published.toml`.
+## 12. Protocol depth is partial
 
-## 11. External and economic fidelity
+Proven Dec 11, 2026 (acceptance folders): Navi deposit ×2, Cetus
+direct-pool `flash_swap` ×2, DeepBook balance-manager + limit order
+place/cancel/withdraw — all YELLOW, exact deltas. Not proven:
 
-Post-fork transaction digests and local checkpoint numbers are fork
-artifacts; they do not exist on mainnet. SUI-denominated gas costs are
-indicative, not a mainnet quote. Reproducibility depends on upstream
-checkpoint retention: an aged pin may need an archive provider, and a
-stale pin (> 24 h) stamps YELLOW at both the CLI and report sites.
+- Price impact, depth, and fees **at size**; tick-crossing swaps;
+  add/remove liquidity. The Cetus aggregator `swap_b2a` partner route
+  **crashed the fork engine silently twice** (exit, no log); the
+  direct pool route works.
+- Order-book fills/matching, market orders, DEEP fees, bid side.
+- Lending borrow, health factor, liquidation, interest accrual under
+  warp (interest is time-coupled; warp moves Clock, not accrual
+  reality).
+- Flash loans against a real lender: template + unit tests, zero
+  real-lender fork runs; cross-protocol flash-loan composability
+  likewise zero-run. Composability seed closure grows with every
+  protocol added; PTB command caps bound single-transaction shapes.
+- Discovery depends on indexers/registries off-fork; IDs must be
+  verified on-chain, never guessed.
 
-## 12. Snapshot and upgrade limits
+## 13. Package linkage traps
 
-Snapshot/revert is stop-copy-restart and works in SDK-owned-engine
-mode only; attach mode throws. Upgrade-on-fork helpers are
-unit-tested, with no live upgrade end-to-end proof yet, and custom
-upgrade policies are not supported.
+Execution inherits engine linkage; there is no original/latest ID
+resolver. Calling a superseded package ID aborts (measured: older
+Cetus CLMM package aborts `checked_package_version` code 10; the
+current v16 package works). Verify the live package version for every
+protocol integration; a correct-looking ID can be a dead version.
+
+## 14. Chain identity is mainnet's — replay footgun
+
+The fork keeps mainnet chain identity, and Sui transaction data
+carries no chain-id: a transaction built for the fork is
+replay-shaped for mainnet. This is why SuiForge refuses non-loopback
+endpoints and never loads real keys. Never point real keys at a fork,
+never `sui client publish` against one (it believes the fork is
+mainnet and can overwrite your real `Published.toml`), and treat any
+fork-built signed bytes as mainnet-dangerous. See
+[security](security.md).
+
+## 15. Platform and binary trust
+
+The pulled engine is a Linux ELF (x86-64/arm64, digest-pinned,
+sha256-verified before execution). On macOS/Windows, ambient
+discovered binaries (project/home/PATH) **fail closed** against the
+pin; the only route is a native build via explicit `SUIFORGE_ENGINE`,
+which is recorded by source + sha256 but **unverified by pin** — you
+are trusting that binary. Windows behavior is otherwise unverified.
+Move publish/upgrade needs a `sui` CLI as compiler only; the compiler
+pin (1.85.3) is **recorded, not enforced**, unless strictness is opted
+into.
+
+## 16. Gas near-exact; economics indicative
+
+Gas metering is the real VM at the pin's reference gas price, so
+units and SUI cost at the pin are near-exact. Mainnet congestion
+pricing does not exist on the fork, so cost under contention is
+unproven. An identical transaction produces an identical digest;
+checkpoint and object-version artifacts after the pin are fork-local
+and must never be quoted as mainnet identifiers.
+
+## 17. Retention window; no archive knob
+
+Reproducibility depends on upstream checkpoint retention — roughly
+2–5 epochs on standard infrastructure. There is **no archive or
+custom upstream endpoint configuration knob** today: once a pin ages
+out of retention it is unforkable, and that is currently unactionable
+from SuiForge. Pin recently, re-pin before filing; a stale pin
+(> 24 h) stamps YELLOW at both CLI and report sites. Address seeding
+at old pins can silently return empty for the same reason (measured).
+
+## 18. Protocol-version ceiling
+
+The engine is pinned to `sui-fork` 1.85.3. A checkpoint from a newer
+protocol version than the engine understands may fail to fork or
+execute differently. Engine, compiler, and SDK pins move together;
+upgrading them is a deliberate, re-verified act, not a config tweak.
+
+## 19. Time only moves when driven
+
+Fork time advances only when transactions or warps drive it; warp is
+forward-only. Clock time and local checkpoint height diverge from any
+mainnet relationship — a warped Clock with a barely-advanced
+checkpoint is a state mainnet never had. Time-gated logic can be
+exercised; time's passage as mainnet experiences it cannot.
+
+## 20. Determinism is bounded
+
+Same pin + same seed manifest + same engine digest replays the same
+execution (measured: identical randomness results across fresh
+forks). But validator keys are OsRng-generated per instance and
+checkpoint artifacts differ between runs, so byte-identical artifacts
+are not promised — state and balances are the replay contract, not
+digests of local checkpoints.
+
+## 21. Snapshot, upgrade, and harness bounds
+
+Snapshot/revert is stop-copy-restart, SDK-owned-engine mode only
+(attach mode throws); it is stamp-neutral in both phases and does
+**not** revert taint/journal — reverting state does not revert the
+record. Runner isolation falls back with a warning in attach mode.
+Upgrade-on-fork supports only the three built-in policy byte sets,
+unit-tested, no live upgrade e2e, no CLI. There is no `vm.etch`
+equivalent (no arbitrary code injection at an address); publish a
+package instead. `tx.object(id)` auto-resolution, gas-coin handling
+(50M budget, price 100, 256-coin cap), coin selection, and PTB size
+all have bounds documented in the [SDK reference](sdk-reference.md).
+
+## 22. Test harness is unsandboxed
+
+Fork tests run as ordinary Node code with your filesystem and network
+access; SuiForge does not sandbox them. The stamp judges the journal
+the harness recorded, not the chain state independently. Treat
+third-party fork tests like any other code you run.
 
 ## What this means for a submission
 
-A strong SuiForge report states the pin, the seeds, the setup taint,
-and the stamp — then claims exactly what the exploit phase executed
-against that state. If your result depends on consensus ordering, the
-real committee, epoch movement, live randomness, someone else's
-signature, unseeded enumeration, complete dynamic-field listing, or an
-off-chain actor, the fork has not proven that part. Say so in the
-report; triagers trust the PoC that names its own limits.
+State the pin, the seeds, the setup taint, and the stamp — then claim
+exactly what the exploit phase executed against that state. If the
+result depends on ordering, the real committee, epoch movement, live
+randomness, someone else's signature, unseeded enumeration, complete
+dynamic-field listing, return values you could not read, an aged pin,
+or an off-chain actor, the fork has not proven that part. Say so;
+triagers trust the PoC that names its own limits.
 
-See also: [fidelity](fidelity.md) for the coverage matrix and stamp
-rules, [security](security.md) for safety rails, and
+See also: [fidelity](fidelity.md) for guarantees, stamp rules, and the
+coverage matrix; [security](security.md) for safety rails;
 [troubleshooting](troubleshooting.md) for the failure modes these
 limits produce in practice.
