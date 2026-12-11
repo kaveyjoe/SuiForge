@@ -1,0 +1,12 @@
+fork status {"epoch":1338,"checkpoint":354854510,"timestampMs":1797009109969,"forkedAtCheckpoint":354854510,"rpcUrl":"http://127.0.0.1:19161","pid":48505}
+trader 0xa2f13c5c6c8a73e4ae2e5bae0459ea21bd50f35b31a07216507cc5abdc9cf366
+before SUI 2000000000 USDC 0
+swap1 1 SUI digest 45gPciVYXarMLJjgRfh56S7tuXfW3dZrqBcZRaAWybws
+after swap1 SUI 997588702 USDC 574956
+swap2 0.5 SUI digest 3E5tSWL7R5YR4DxPcXH3Mvr82eJi7asyp9o6ME9uLv63
+after swap2 SUI 495177404 USDC 862434
+taint [{"kind":"deal","phase":"setup","detail":"deal 2000000000 MIST 0xc69be1643c03894535d653664282da5ef18ecce0c996c634d2cf012f0c66eb6f -> 0xa2f13c5c6c8a73e4ae2e5bae0459ea21bd50f35b31a07216507cc5abdc9cf366 digest=8X56NcrqjevhHzqKdquGjvVxipLk71NiMKXVSQvwmBx2","at":"2026-12-11T17:15:20.055Z"}]
+STAMP 🟡 YELLOW — real path, but setup cheatcodes/stale pin — amounts/timing may differ; re-pin + rerun
+  - setup-phase deal — balances were manufactured in setup — amounts may differ from what an attacker can obtain (deal 2000000000 MIST 0xc69be1643c03894535d653664282da5ef18ecce0c996c634d2cf012f0c66eb6f -> 0xa2f13c5c6c8a73e4ae2e5bae...)
+  - no exploit-phase steps recorded — nothing is proven yet
+stamp detail {"color":"YELLOW","reasons":["setup-phase deal — balances were manufactured in setup — amounts may differ from what an attacker can obtain (deal 2000000000 MIST 0xc69be1643c03894535d653664282da5ef18ecce0c996c634d2cf012f0c66eb6f -> 0xa2f13c5c6c8a73e4ae2e5bae...)","no exploit-phase steps recorded — nothing is proven yet"],"summary":"real path, but setup cheatcodes/stale pin — amounts/timing may differ; re-pin + rerun"}

@@ -1,0 +1,23 @@
+(node:45662) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///home/hatch/workspace/suiforge-proof-navi/tests/navi-deposit.fork.js?suiforgeRun=1797009225787-1 is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /home/hatch/workspace/suiforge-proof-navi/package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+fork status: {"epoch":1338,"checkpoint":354854233,"timestampMs":1797009045370,"forkedAtCheckpoint":354854233,"rpcUrl":"http://127.0.0.1:19151"}
+pool fetch: {"objects":{},"missing":[]}
+user 0xda657229e1e5587e3cc6df6d45da0428755aec80e4f476bbdf4226b4c8519f3c
+deposit 1000000000 digest 6E2JeZ3n2CFfg8PrYJnbkKGRmMJMfTyaimK64rZE21xF {"success":true}
+events {"events":[{"packageId":"0xb3e30ea20b048e468ec403bce5ae63769d7b3b3ff81dbed8e4a813167bbc0089","module":"incentive_v3","sender":"0xda657229e1e5587e3cc6df6d45da0428755aec80e4f476bbdf4226b4c8519f3c","eventType":"0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::PoolDeposit","contents":{"name":"0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::PoolDeposit","value":{"0":218,"1":101,"2":114,"3":41,"4":225,"5":229,"6":88,"7":126,"8":60,"9":198,"10":223,"11":109,"12":69,"13":218,"14":4,"15":40,"16":117,"17":90,"18":236,"19":128,"20":228,"21":244,"22":118,"23":187,"24":223,"25":66,"26":38,"27":180,"28":200,"29":81,"30":159,"31":60,"32":0,"33":202,"34":154,"35":59,"36":0,"37":0,"38":0,"39":0,"40":74,"41":48,"42":48,"43":48,"44":48,"45":48,"46":48,"47"
+balanceChanges [{"address":"0xda657229e1e5587e3cc6df6d45da0428755aec80e4f476bbdf4226b4c8519f3c","coinType":"0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI","amount":"-1011395760"}]
+pool fetch: {"objects":{},"missing":[]}
+deposit 500000000 digest GDWy8sRFeiP2wxQBgdKD2pwfftrmqCjJTaCGFQ7L2rD {"success":true}
+events {"events":[{"packageId":"0xb3e30ea20b048e468ec403bce5ae63769d7b3b3ff81dbed8e4a813167bbc0089","module":"incentive_v3","sender":"0xda657229e1e5587e3cc6df6d45da0428755aec80e4f476bbdf4226b4c8519f3c","eventType":"0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::PoolDeposit","contents":{"name":"0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::PoolDeposit","value":{"0":218,"1":101,"2":114,"3":41,"4":225,"5":229,"6":88,"7":126,"8":60,"9":198,"10":223,"11":109,"12":69,"13":218,"14":4,"15":40,"16":117,"17":90,"18":236,"19":128,"20":228,"21":244,"22":118,"23":187,"24":223,"25":66,"26":38,"27":180,"28":200,"29":81,"30":159,"31":60,"32":0,"33":101,"34":205,"35":29,"36":0,"37":0,"38":0,"39":0,"40":74,"41":48,"42":48,"43":48,"44":48,"45":48,"46":48,"47"
+balanceChanges [{"address":"0xda657229e1e5587e3cc6df6d45da0428755aec80e4f476bbdf4226b4c8519f3c","coinType":"0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI","amount":"-500205233"}]
+pool fetch: {"objects":{},"missing":[]}
+balance note (gas makes exact SUI balance lower): Error: SuiForge expectBalance: 0xda657229e1e5587e3cc6df6d45da0428755aec80e4f476bbdf4226b4c8519f3c 0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI expected 1510000000, got 1498399007 (balance reads are seed-bounded on the fork: an unseeded address reads empty, not zero)
+[PASS] navi-deposit (gas: 13777191, 20071ms)
+1 passed, 0 failed
+🟡 YELLOW — real path, but setup cheatcodes/stale pin — amounts/timing may differ; re-pin + rerun
+  - setup-phase deal — balances were manufactured in setup — amounts may differ from what an attacker can obtain (deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0xda657229e1e5587e3cc6df6d45...) (×2)
+  - no exploit-phase steps recorded — nothing is proven yet
+run record: /home/hatch/workspace/suiforge-proof-navi/.suiforge/runs/run-20261211T171344-k6dh.json
+report:     /home/hatch/workspace/suiforge-proof-navi/.suiforge/runs/run-20261211T171344-k6dh.md
