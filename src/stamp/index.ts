@@ -9,10 +9,16 @@
 //           inside a called package are undetectable from the PTB (GAP
 //           11), so GREEN is evidence at the pin, not a mainnet guarantee.
 //   YELLOW  cheatcodes confined to setup, and/or a stale pin, and/or no
-//           exploit steps recorded. Real path, but the starting state,
-//           amounts, or timing may differ from mainnet today.
+//           exploit steps recorded, and/or a validator/system-state
+//           (0x5) read inside the exploit. Canonical permissionless
+//           protocols pass 0x5 as an ordinary argument (Navi
+//           withdraw_v2, Haedal stake, Suilend rebalance — measured in
+//           3 acceptance proofs), so that read is not manufactured
+//           consent; but the fork validator set is fictional, so
+//           staking rates/rewards/amounts may differ. Real path, but
+//           the starting state, amounts, or timing may differ.
 //   RED     a privileged step inside the exploit itself (impersonation,
-//           deal, warp, advance, epoch, randomness, validator reads).
+//           deal, warp, advance, epoch, randomness).
 //           Proves the payout path only, not permissionless exploitability.
 //
 // The stamp is deliberately fail-closed: an entry whose phase is not
@@ -44,6 +50,21 @@ export interface Stamp {
   /** One human-readable reason per trigger, deduped. Empty for GREEN. */
   reasons: string[];
   summary: string;
+  /** Structured provenance counts (Wave 7): must match the journal. */
+  counts?: {
+    setupCheatcodes: number;
+    exploitSteps: number;
+    exploitDigests: string[];
+  };
+}
+
+/** Structured journal entry as consumed by the stamp (Wave 7 provenance). */
+export interface StampJournalEntry {
+  kind?: unknown;
+  phase?: unknown;
+  digest?: unknown;
+  impersonated?: unknown;
+  detail?: unknown;
 }
 
 /**
@@ -68,6 +89,8 @@ export interface TaintEntry {
   phase: 'setup' | 'exploit' | (string & {});
   detail: string;
   at: string;
+  /** Deal funding strategy: real whale transfer vs manufactured supply. */
+  strategy?: 'whale-transfer' | 'treasurycap-mint';
 }
 
 export interface StampOptions {
@@ -88,6 +111,20 @@ export interface StampOptions {
    * the checkpoint timestamp). Takes precedence over `pinnedAt`.
    */
   checkpointAgeMs?: number;
+  /**
+   * Structured execution journal (Wave 7). Exploit-phase executions with
+   * digests count as exploit steps even when they are (correctly) absent
+   * from the taint journal — an ephemeral actor's permissionless PTB is
+   * not a cheatcode, but it IS a proven step. Without this, the stamp
+   * falsely reported "nothing is proven yet" over executed digests.
+   * Omitting it is the legacy taint-only call: exploit-step counting
+   * then sees taint entries only, and the no-steps reason says so
+   * explicitly instead of claiming nothing was proven. New callers
+   * should always pass the journal.
+   */
+  journal?: readonly StampJournalEntry[] | null;
+  /** Actual forked-at checkpoint, when known. Absent/0 = pin unverified. */
+  forkedAtCheckpoint?: number | null;
 }
 
 export const DEFAULT_STALE_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -115,7 +152,7 @@ export const STAMP_SUMMARIES: Record<StampColor, string> = {
   GREEN:
     'permissionless exploit at pinned checkpoint, no cheatcodes and no detected randomness/system/epoch dependence (transitive reads inside called packages are undetectable — see fidelity footer)',
   YELLOW:
-    'real path, but setup cheatcodes/stale pin — amounts/timing may differ; re-pin + rerun',
+    'real path, but setup cheatcodes/stale pin/validator-system read — amounts/timing may differ; re-pin + rerun',
   RED: 'payout path only — privileged exploit steps, not proven permissionless',
 };
 
@@ -127,8 +164,19 @@ const EXPLOIT_RED_KINDS = new Set([
   'advance',
   'epoch',
   'randomness',
-  'validator-read',
 ]);
+
+/**
+ * Kinds that downgrade to YELLOW even inside the exploit.
+ * `validator-read` (0x5 SuiSystemState): canonical protocols require
+ * it as a permissionless argument, so RED ("not proven
+ * permissionless") was a misclassification measured on Navi/Haedal/
+ * Suilend benign runs. It is not GREEN either: the fork validator
+ * set is fictional, so rates/rewards/amounts may differ (N2).
+ * Randomness and epoch stay RED — no canonical permissionless
+ * argument excuses frozen randomness or a fictional epoch transition.
+ */
+const EXPLOIT_YELLOW_KINDS = new Set(['validator-read']);
 
 /**
  * Cheatcodes tolerated in setup at YELLOW. The contract names
@@ -210,10 +258,12 @@ const DETAIL_MARKERS: { pattern: RegExp; marker: string; kind: string }[] = [
 ];
 
 /**
- * Privileged kinds carried by a taint detail string (the marker set
+ * Taint kinds carried by a taint detail string (the marker set
  * above), deduped. Exported so the report watermark uses exactly the
  * stamp's marker vocabulary — stamp RED and watermark must never
- * disagree (GAP 11).
+ * disagree (GAP 11). Note `validator-read` is in the vocabulary but
+ * grades YELLOW in the exploit phase, so watermark callers must
+ * exclude it (see src/report). Name kept for API compatibility.
  */
 export function privilegedMarkerKinds(detail: unknown): string[] {
   if (typeof detail !== 'string') return [];
@@ -230,7 +280,7 @@ const FUTURE_PIN_SKEW_MS = 5 * 60_000;
 const RED_WHY: Record<string, string> = {
   impersonate:
     'sender consent was manufactured (signature check skipped) — not proven permissionless',
-  deal: 'funds were manufactured mid-exploit — the attacker balance is not proven obtainable',
+  deal: 'funds were arranged mid-exploit — the attacker balance is not proven obtainable',
   warp: 'the clock was moved mid-exploit — timing is not proven reachable on mainnet',
   advance:
     'the checkpoint was advanced mid-exploit — ordering/timing is not proven reachable on mainnet',
@@ -238,14 +288,21 @@ const RED_WHY: Record<string, string> = {
     'epoch transition inside the exploit — the fork does not advance epochs honestly and rewards/validator rotation are fictional (DECISION §3 N2/N3)',
   randomness:
     'randomness was read/set inside the exploit — 0x8 on the fork has no DKG and is frozen/predictable (DECISION §3 N4)',
+};
+
+const EXPLOIT_YELLOW_WHY: Record<string, string> = {
   'validator-read':
-    'validator state was read inside the exploit — the fork validator set is fictional (DECISION §3 N2)',
+    'validator/system state read inside exploit — canonical protocols pass 0x5 permissionlessly, but fork validator set is fictional so staking rates/rewards/amounts may differ; re-pin + rerun',
 };
 
 const SETUP_WHY: Record<string, string> = {
   impersonate:
     'another account was impersonated in setup — starting positions may not be obtainable permissionlessly',
-  deal: 'balances were manufactured in setup — amounts may differ from what an attacker can obtain',
+  deal: 'funds were arranged in setup — amounts may differ from what an attacker can obtain',
+  'deal:whale-transfer':
+    'setup deal was a real whale-funded transfer (funds real, sender consent manufactured by impersonation) — amounts may differ from what an attacker can obtain',
+  'deal:treasurycap-mint':
+    'setup deal minted new supply via TreasuryCap (supply manufactured) — amounts may differ from what an attacker can obtain',
   warp: 'the clock was moved in setup — timing may differ from mainnet',
   advance: 'the checkpoint was advanced in setup — state/timing may differ from the pin',
   epoch:
@@ -316,9 +373,10 @@ interface NormalizedEntry {
   malformed: boolean;
   /** Counts as an exploit step (exploit-phase, not snapshot/revert). */
   isExploitStep: boolean;
+  strategy?: string;
 }
 
-const ENTRY_KEYS = new Set(['kind', 'phase', 'detail', 'at']);
+const ENTRY_KEYS = new Set(['kind', 'phase', 'detail', 'at', 'strategy']);
 
 function normalizeEntry(raw: unknown): NormalizedEntry {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -339,6 +397,7 @@ function normalizeEntry(raw: unknown): NormalizedEntry {
   const phaseRaw = entry.phase;
   const detailRaw = entry.detail;
   const atRaw = entry.at;
+  const strategyRaw = entry.strategy;
   const kind = normalizeKind(kindRaw);
   // Fail closed: only an explicit "setup" phase is setup. "Setup",
   // " setup", null, ['setup'], … are all exploit-phase.
@@ -354,7 +413,10 @@ function normalizeEntry(raw: unknown): NormalizedEntry {
     typeof detailRaw !== 'string' ||
     typeof atRaw !== 'string' ||
     Number.isNaN(Date.parse(atRaw)) ||
-    Object.keys(entry).some((key) => !ENTRY_KEYS.has(key));
+    Object.keys(entry).some((key) => !ENTRY_KEYS.has(key)) ||
+    (strategyRaw !== undefined &&
+      strategyRaw !== 'whale-transfer' &&
+      strategyRaw !== 'treasurycap-mint');
   const markers = new Map<string, string>();
   if (typeof detailRaw === 'string') {
     for (const { pattern, marker, kind: markerKind } of DETAIL_MARKERS) {
@@ -370,6 +432,7 @@ function normalizeEntry(raw: unknown): NormalizedEntry {
     markers,
     malformed,
     isExploitStep: phase === 'exploit' && !NEUTRAL_KINDS.has(kind),
+    strategy: typeof strategyRaw === 'string' ? strategyRaw : undefined,
   };
 }
 
@@ -384,6 +447,9 @@ export function computeStamp(
     if (existing) existing.count += 1;
     else triggers.set(key, { severity, text, count: 1 });
   };
+  let setupCheatcodes = 0;
+  let exploitStepsTotal = 0;
+  const exploitDigests = new Set<string>();
   const finish = (): Stamp => {
     const ordered = [...triggers.values()].sort((a, b) =>
       a.severity === b.severity ? 0 : a.severity === 'RED' ? -1 : 1,
@@ -396,7 +462,16 @@ export function computeStamp(
       : ordered.length > 0
         ? 'YELLOW'
         : 'GREEN';
-    return { color, reasons, summary: STAMP_SUMMARIES[color] };
+    return {
+      color,
+      reasons,
+      summary: STAMP_SUMMARIES[color],
+      counts: {
+        setupCheatcodes,
+        exploitSteps: exploitStepsTotal,
+        exploitDigests: [...exploitDigests],
+      },
+    };
   };
 
   if (taint !== null && taint !== undefined && !Array.isArray(taint)) {
@@ -441,19 +516,39 @@ export function computeStamp(
     // Privileged kinds for this entry: its own kind (if a cheatcode)
     // plus any detail markers, each counted once per entry.
     const cheatKinds = new Map<string, string | null>();
-    if (EXPLOIT_RED_KINDS.has(kind) || SETUP_YELLOW_KINDS.has(kind)) {
+    if (
+      EXPLOIT_RED_KINDS.has(kind) ||
+      EXPLOIT_YELLOW_KINDS.has(kind) ||
+      SETUP_YELLOW_KINDS.has(kind)
+    ) {
       cheatKinds.set(kind, null);
     }
     for (const [markerKind, marker] of entry.markers) {
       if (!cheatKinds.has(markerKind)) cheatKinds.set(markerKind, marker);
     }
+    if (phase === 'setup' && !interleaved) setupCheatcodes += cheatKinds.size;
     for (const [cheatKind, marker] of cheatKinds) {
       const via = marker ? ` (detail marker "${marker}")` : '';
-      if (phase === 'exploit') {
+      if (phase === 'exploit' && EXPLOIT_YELLOW_KINDS.has(cheatKind)) {
+        add(
+          `yellow:exploit:${cheatKind}`,
+          'YELLOW',
+          `exploit-phase ${cheatKind}${via} — ${EXPLOIT_YELLOW_WHY[cheatKind]}${detailSuffix}`,
+        );
+      } else if (phase === 'exploit') {
         add(
           `red:${cheatKind}`,
           'RED',
           `exploit-phase ${cheatKind}${via} — ${RED_WHY[cheatKind]}${detailSuffix}`,
+        );
+      } else if (interleaved && EXPLOIT_YELLOW_KINDS.has(cheatKind)) {
+        // A setup-labelled 0x5 read interleaved in the exploit grades
+        // exactly like an exploit-phase one: YELLOW, never laundered
+        // to GREEN and never inflated to RED.
+        add(
+          `yellow:exploit:${cheatKind}`,
+          'YELLOW',
+          `setup-labelled ${cheatKind}${via} after exploit steps began — ${EXPLOIT_YELLOW_WHY[cheatKind]}${detailSuffix}`,
         );
       } else if (interleaved) {
         add(
@@ -462,16 +557,23 @@ export function computeStamp(
           `setup-labelled ${cheatKind}${via} after exploit steps began — phase flip cannot launder a mid-exploit cheatcode; ${RED_WHY[cheatKind]}${detailSuffix}`,
         );
       } else {
+        const whyKey =
+          cheatKind === 'deal' && entry.strategy
+            ? `deal:${entry.strategy}`
+            : cheatKind;
         add(
-          `yellow:setup:${cheatKind}`,
+          `yellow:setup:${whyKey}`,
           'YELLOW',
-          `setup-phase ${cheatKind}${via} — ${SETUP_WHY[cheatKind]}${detailSuffix}`,
+          `setup-phase ${cheatKind}${via} — ${SETUP_WHY[whyKey] ?? SETUP_WHY[cheatKind]}${detailSuffix}`,
         );
       }
     }
 
     const known =
-      NEUTRAL_KINDS.has(kind) || kind === 'execute' || EXPLOIT_RED_KINDS.has(kind);
+      NEUTRAL_KINDS.has(kind) ||
+      kind === 'execute' ||
+      EXPLOIT_RED_KINDS.has(kind) ||
+      EXPLOIT_YELLOW_KINDS.has(kind);
     if (!known) {
       // GREEN means exploit `execute` only; anything we cannot classify
       // cannot be verified permissionless. The kind string is flattened
@@ -501,11 +603,37 @@ export function computeStamp(
     if (entry.isExploitStep) exploitStarted = true;
   });
 
+  // Wave 7 provenance: structured journal executions are proven steps.
+  const journalRaw = (opts as Record<string, unknown> | undefined)?.journal;
+  if (Array.isArray(journalRaw)) {
+    for (const raw of journalRaw) {
+      if (raw === null || typeof raw !== 'object') continue;
+      const j = raw as Record<string, unknown>;
+      const jKind = normalizeKind(j.kind);
+      const jPhase = j.phase === 'setup' ? 'setup' : j.phase === 'exploit' ? 'exploit' : null;
+      const jDigest = typeof j.digest === 'string' && j.digest !== '' ? j.digest : null;
+      if (jPhase === 'exploit' && jDigest && (jKind === 'execute' || jKind === 'execute-error')) {
+        exploitSteps += 1;
+        exploitDigests.add(jDigest);
+        if (j.impersonated === true) {
+          add('red:journal-impersonated', 'RED',
+            `exploit-phase impersonated execute (digest ${displayString(jDigest)}) — ${RED_WHY.impersonate}`);
+        }
+      }
+    }
+  }
+  exploitStepsTotal = exploitSteps;
   if (exploitSteps === 0) {
+    // Journal-aware counting is proven (Wave 7); the legacy taint-only
+    // call cannot see ephemeral executes (journal-only), so its
+    // wording must not claim nothing was proven — it must name the
+    // blind spot and the fix.
     add(
       'yellow:no-exploit',
       'YELLOW',
-      'no exploit-phase steps recorded — nothing is proven yet',
+      Array.isArray(journalRaw)
+        ? 'no exploit-phase steps recorded — nothing is proven yet'
+        : 'no exploit-phase steps recorded in the taint journal — nothing is proven yet from taint alone (pass opts.journal for journal-aware exploit-step counting; ephemeral executes are journal-only)',
     );
   }
 
@@ -585,6 +713,18 @@ export function computeStamp(
     } else {
       pinAges.push(Math.max(0, now - pinnedMs));
     }
+  }
+  const forkedAtRaw = optsObj.forkedAtCheckpoint;
+  if (
+    forkedAtRaw !== undefined &&
+    !(typeof forkedAtRaw === 'number' && Number.isSafeInteger(forkedAtRaw) && forkedAtRaw > 0)
+  ) {
+    add('yellow:pin-unknown', 'YELLOW',
+      'actual forked-at checkpoint was not recorded — pin provenance is unverified; re-pin + rerun');
+  }
+  if (checkpointAgeRaw === undefined && pinnedAtRaw === undefined) {
+    add('yellow:pin-unverified', 'YELLOW',
+      'pin freshness was not supplied — cannot verify the pin is fresh; re-pin + rerun');
   }
   const pinAgeMs = pinAges.length > 0 ? Math.max(...pinAges) : null;
   if (pinAgeMs !== null && pinAgeMs > staleAfterMs) {

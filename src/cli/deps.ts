@@ -100,7 +100,7 @@ export interface EngineModule {
     env?: Record<string, string | undefined>;
     port?: number;
     timeoutMs?: number;
-  }): Promise<{ name: string; ok: boolean; detail: string }[]>;
+  }): Promise<{ name: string; ok: boolean; warn?: boolean; detail: string }[]>;
 }
 
 export interface TaintEntry {
@@ -118,6 +118,7 @@ export interface TaintEntry {
   phase: 'setup' | 'exploit';
   detail: string;
   at: string;
+  strategy?: 'whale-transfer' | 'treasurycap-mint';
 }
 
 export interface JournalEntry {
@@ -125,6 +126,18 @@ export interface JournalEntry {
   digest?: string;
   detail: string;
   at: string;
+  gasUsed?: string;
+  phase?: 'setup' | 'exploit';
+  sender?: string;
+  impersonated?: boolean;
+  status?: string;
+  targets?: string[];
+  objectInputs?: unknown[];
+  objectChanges?: unknown[];
+  balanceChanges?: unknown[];
+  checkpointBefore?: number;
+  checkpointAfter?: number;
+  strategy?: 'whale-transfer' | 'treasurycap-mint';
 }
 
 /** The slice of the SDK Fork the CLI itself touches; user code gets the whole object. */
@@ -155,6 +168,11 @@ export interface SdkModule {
 }
 
 export interface RunRecord {
+  schemaVersion?: number;
+  suiforgeVersion?: string;
+  forkedAtCheckpoint?: number;
+  requestedCheckpoint?: number | null;
+  configSnapshot?: { whale?: string; port?: number; network?: string };
   id: string;
   startedAt: string;
   network: string;
@@ -192,7 +210,7 @@ export interface RunnerModule {
   formatResults?(results: { name: string; ok: boolean; detail?: string }[]): string;
 }
 
-export interface Stamp { color: 'GREEN'|'YELLOW'|'RED'; reasons: string[]; summary: string }
+export interface Stamp { color: 'GREEN'|'YELLOW'|'RED'; reasons: string[]; summary: string; counts?: { setupCheatcodes: number; exploitSteps: number; exploitDigests: string[] } }
 export interface StampModule {
   computeStamp(taint: unknown, opts?: Record<string, unknown>): Stamp;
   formatStamp(stamp: Stamp): string;

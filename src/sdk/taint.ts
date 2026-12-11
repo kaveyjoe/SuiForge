@@ -26,10 +26,12 @@ export type Phase = 'setup' | 'exploit';
 
 /**
  * Recordable kinds. The first seven are the SDK cheatcodes/execution;
- * 'epoch', 'randomness' and 'validator-read' are the extra privileged
- * steps the stamp treats as RED in exploit — they are
- * recordable here so those steps have somewhere honest to go instead of
- * being shoehorned into 'execute'.
+ * 'epoch' and 'randomness' are extra privileged steps the stamp treats
+ * as RED in exploit, and 'validator-read' (0x5) grades YELLOW in
+ * exploit (canonical protocols pass SuiSystemState permissionlessly;
+ * the fictional validator set may skew rates/rewards/amounts) — they
+ * are recordable here so those steps have somewhere honest to go
+ * instead of being shoehorned into 'execute'.
  */
 export type TaintKind =
   | 'impersonate'
@@ -49,6 +51,8 @@ export interface TaintEntry {
   detail: string;
   /** ISO-8601 timestamp of when the step was recorded. */
   at: string;
+  /** Deal funding strategy (Wave 7): real transfer vs manufactured supply. */
+  strategy?: 'whale-transfer' | 'treasurycap-mint';
 }
 
 /** Wire format of serialize() / toJSON(). Versioned for forward compat. */
@@ -82,11 +86,12 @@ export const TAINT_KINDS: readonly TaintKind[] = [
 ];
 
 /**
- * Cheatcodes: steps mainnet would not let an unprivileged attacker do.
- * In setup they taint the starting state (stamp YELLOW); in exploit they
- * make the exploit privileged (stamp RED). 'execute' is the permissionless
- * path itself and 'snapshot'/'revert' are fork housekeeping — neither is
- * a cheatcode in either phase. Mirrors src/stamp exactly; if the two ever
+ * Cheatcode/taint kinds: in setup they taint the starting state (stamp
+ * YELLOW); in exploit all but 'validator-read' make the exploit
+ * privileged (stamp RED) — 'validator-read' stays YELLOW there (see
+ * TaintKind). 'execute' is the permissionless path itself and
+ * 'snapshot'/'revert' are fork housekeeping — neither is a cheatcode
+ * in either phase. Mirrors src/stamp exactly; if the two ever
  * disagree, the stamp is the one shown to reviewers, so keep them in sync.
  */
 export const CHEATCODE_KINDS: readonly TaintKind[] = [
@@ -138,18 +143,33 @@ function hasDetailMarker(detail: string): boolean {
   return DETAIL_MARKERS.some((marker) => lower.includes(marker));
 }
 
+/** RED-in-exploit kinds (all cheatcodes except YELLOW validator-read). */
+const RED_CHEATCODE_SET = new Set<string>(
+  CHEATCODE_KINDS.filter((k) => k !== 'validator-read'),
+);
+
+/** Is this entry stamp-RED privilege if it sits in the exploit phase? */
+function isRedCheatcode(entry: TaintEntry): boolean {
+  return (
+    RED_CHEATCODE_SET.has(entry.kind) ||
+    entry.detail.toLowerCase().includes('randomness:')
+  );
+}
+
 /** Is this entry a cheatcode (by kind, or by detail marker on execute)? */
 function isCheatcode(entry: TaintEntry): boolean {
   return CHEATCODE_SET.has(entry.kind) || hasDetailMarker(entry.detail);
 }
 
 function copy(entry: TaintEntry): TaintEntry {
-  return {
+  const out: TaintEntry = {
     kind: entry.kind,
     phase: entry.phase,
     detail: entry.detail,
     at: entry.at,
   };
+  if (entry.strategy) out.strategy = entry.strategy;
+  return out;
 }
 
 /** Validate one deserialized entry strictly; returns a clean copy. */
@@ -160,7 +180,7 @@ function parseEntry(raw: unknown, index: number): TaintEntry {
   }
   const e = raw as Record<string, unknown>;
   for (const key of Object.keys(e)) {
-    if (key !== 'kind' && key !== 'phase' && key !== 'detail' && key !== 'at') {
+    if (key !== 'kind' && key !== 'phase' && key !== 'detail' && key !== 'at' && key !== 'strategy') {
       throw new TypeError(`SuiForge: ${where} has unknown field ${JSON.stringify(key)}`);
     }
   }
@@ -178,7 +198,16 @@ function parseEntry(raw: unknown, index: number): TaintEntry {
   if (typeof e.at !== 'string' || Number.isNaN(Date.parse(e.at))) {
     throw new TypeError(`SuiForge: ${where}.at must be an ISO-8601 timestamp string`);
   }
-  return { kind, phase, detail: e.detail, at: e.at };
+  if (
+    e.strategy !== undefined &&
+    e.strategy !== 'whale-transfer' &&
+    e.strategy !== 'treasurycap-mint'
+  ) {
+    throw new TypeError(`SuiForge: ${where}.strategy is invalid`);
+  }
+  const out: TaintEntry = { kind, phase, detail: e.detail, at: e.at };
+  if (e.strategy) out.strategy = e.strategy as TaintEntry['strategy'];
+  return out;
 }
 
 export class TaintJournal {
@@ -210,7 +239,7 @@ export class TaintJournal {
    * Throws on an unknown kind or non-string detail — a step that cannot
    * be classified must stop the run, not vanish from the journal.
    */
-  record(kind: TaintKind, detail = ''): TaintEntry {
+  record(kind: TaintKind, detail = '', opts?: { strategy?: TaintEntry['strategy'] }): TaintEntry {
     const normalizedKind = normalizeKind(kind);
     if (typeof detail !== 'string') {
       throw new TypeError(
@@ -229,12 +258,20 @@ export class TaintJournal {
         `SuiForge: TaintJournal clock returned an invalid time: ${JSON.stringify(rawAt)}`,
       );
     }
+    if (
+      opts?.strategy !== undefined &&
+      opts.strategy !== 'whale-transfer' &&
+      opts.strategy !== 'treasurycap-mint'
+    ) {
+      throw new TypeError('SuiForge: taint strategy is invalid');
+    }
     const entry: TaintEntry = {
       kind: normalizedKind,
       phase: this.currentPhase,
       detail,
       at,
     };
+    if (opts?.strategy) entry.strategy = opts.strategy;
     this.log.push(entry);
     return copy(entry);
   }
@@ -245,13 +282,15 @@ export class TaintJournal {
   }
 
   /**
-   * True iff any cheatcode (impersonate/deal/warp/advance/epoch/
-   * randomness/validator-read, incl. detail markers) was recorded in the
-   * exploit phase — the stamp-RED condition. Plain exploit 'execute' and
-   * snapshot/revert housekeeping do not make an exploit privileged.
+   * True iff any RED cheatcode (impersonate/deal/warp/advance/epoch/
+   * randomness, incl. the randomness: detail marker) was recorded in
+   * the exploit phase — the stamp-RED condition. A validator-read
+   * (0x5) in exploit is YELLOW, not privileged: canonical protocols
+   * pass SuiSystemState permissionlessly. Plain exploit 'execute'
+   * and snapshot/revert housekeeping are likewise not privileged.
    */
   privilegedExploit(): boolean {
-    return this.log.some((e) => e.phase === 'exploit' && isCheatcode(e));
+    return this.log.some((e) => e.phase === 'exploit' && isRedCheatcode(e));
   }
 
   /**

@@ -412,6 +412,15 @@ test('hardening: classifyUpgradeError codes, original preserved', () => {
 
 test('hardening: parseUpgradeCapObject BCS + JSON shapes, inspect, sync', async () => {
   const bcs = await parseUpgradeCapObject(goodCap(), CAP);
+  // Wave 7 live shape: gRPC content = type/owner metadata prefix + fields.
+  const prefix = Buffer.from('0x2::package::UpgradeCap\x00\x01metadata', 'latin1');
+  const prefixed = await parseUpgradeCapObject(
+    goodCap({ content: Promise.resolve(Buffer.concat([prefix, capBcs(ORIG, 1, 0)])) }),
+    CAP,
+  );
+  assert.equal(prefixed.packageId, ORIG, 'anchored on UID, not offset 0');
+  assert.equal(prefixed.version, 1);
+  assert.equal(prefixed.policy, 0);
   assert.deepEqual(
     { pkg: bcs.packageId, v: bcs.version, pol: bcs.policy, owner: bcs.owner },
     { pkg: ORIG, v: 1, pol: 0, owner: ACTOR },

@@ -134,8 +134,8 @@ or owns the engine (constructs `Engine`, starts it unless
   `expectAbort` distinguishes Move aborts from execution errors.
 - **Cheatcodes.** `deal` (SUI whale-transfer from coin objects only;
   `deal-strategies.ts` is the pure planning layer describing the
-  whale-transfer → TreasuryCap-mint → explicit-failure chain — in 0.1.0
-  only the SUI whale path is wired into `deal()`), `warp` (Clock only;
+  whale-transfer → TreasuryCap-mint → explicit-failure chain; `deal()`
+  wires the SUI whale path, `dealCoin()` the full chain), `warp` (Clock only;
   epoch does not move), `advanceCheckpoint` (seals a local checkpoint),
   `snapshot`/`revert` (owned-engine only: stop → copy data dir →
   restart; attach mode throws). Impact assertions (`impact.ts`:
@@ -202,8 +202,12 @@ Pure function from taint journal (+ pin age) to GREEN/YELLOW/RED with
 deduped reasons. Fail-closed throughout: non-`setup` phase counts as
 exploit, unrecognised exploit kind is RED, malformed entry is RED,
 unparseable pin time is YELLOW, stale pin (> 24 h default) is YELLOW,
-no exploit steps recorded is YELLOW. `snapshot`/`revert` are neutral.
+no exploit steps recorded is YELLOW. Exploit-phase `validator-read`
+(0x5) is YELLOW, not RED (canonical permissionless argument;
+fictional validator set). `snapshot`/`revert` are neutral.
 Detail markers (`randomness:`, `validator-read:`) taint their phase.
+Exploit-step counting is journal-aware (`opts.journal`); the legacy
+taint-only call names its blind spot in the no-steps reason.
 Surfaces: CLI test/run output, run-record JSON, report header. Grading
 semantics: [fidelity.md](fidelity.md#the-mainnet-equivalence-stamp).
 
@@ -321,7 +325,8 @@ Package layout: `src/{engine,sdk,move,cli,report,runner,stamp,proxy,oracle}`,
 `tests/acceptance/` (guarded acceptance scaffolds — they never
 fake-pass), `docs/`, `scripts/bench.mjs`. npm exports: `.` (SDK),
 `./test` (runner), `./move`, `./stamp`, `./proxy`, `./oracle`,
-`./engine`. Version 0.1.0 is **not published to npm**; see
+`./engine`, `./report`. SuiForge is published to npm as `suiforge`
+(0.1.1 current); see
 [troubleshooting.md](troubleshooting.md#is-suiforge-on-npm-how-do-i-install-it).
 
 ## Boundaries and non-goals
@@ -340,5 +345,5 @@ fake-pass), `docs/`, `scripts/bench.mjs`. npm exports: `.` (SDK),
   architectural invariants, not options. See [security.md](security.md).
 - **Platform honesty.** The engine binary is a Linux ELF (amd64 pinned;
   arm64 Linux; both arches digest-pinned). macOS native execution is not
-  supported in 0.1.0; run on Linux/VM/CI or supply a native build via
+  supported; run on Linux/VM/CI or supply a native build via
   `SUIFORGE_ENGINE`.

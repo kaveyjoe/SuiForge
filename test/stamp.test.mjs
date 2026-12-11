@@ -3,7 +3,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { computeStamp, formatStamp } from '../dist/stamp/index.js';
+import { computeStamp as computeStampRaw, formatStamp } from '../dist/stamp/index.js';
+// Wave 7: GREEN requires a recorded, fresh pin. Default tests to one;
+// pin-specific tests override via opts.
+const computeStamp = (taint, opts = {}) =>
+  opts === null || typeof opts !== 'object'
+    ? computeStampRaw(taint, opts)
+    : computeStampRaw(taint, {
+    pinnedAt: Date.parse('2026-12-11T11:00:00.000Z'),
+    now: Date.parse('2026-12-11T12:00:00.000Z'),
+        forkedAtCheckpoint: 354846261,
+        ...opts,
+      });
 
 const entry = (kind, phase, detail = '') => ({
   kind,
@@ -68,7 +79,7 @@ test('YELLOW: setup-phase impersonate is yellow, not red', () => {
   assert.match(stamp.reasons[0], /setup-phase impersonate/);
   assert.equal(
     stamp.summary,
-    'real path, but setup cheatcodes/stale pin — amounts/timing may differ; re-pin + rerun',
+    'real path, but setup cheatcodes/stale pin/validator-system read — amounts/timing may differ; re-pin + rerun',
   );
 });
 
@@ -155,7 +166,6 @@ test('RED: every privileged exploit kind', () => {
     'advance',
     'epoch',
     'randomness',
-    'validator-read',
   ]) {
     const stamp = computeStamp([entry(kind, 'exploit'), exploitTx()]);
     assert.equal(stamp.color, 'RED', kind);
@@ -163,14 +173,49 @@ test('RED: every privileged exploit kind', () => {
   }
 });
 
-test('RED: randomness:/validator-read: detail markers on exploit execute', () => {
+test('RED: randomness: detail marker on exploit execute', () => {
   const rand = computeStamp([exploitTx('randomness: forced 0x8 output')]);
   assert.equal(rand.color, 'RED');
   assert.match(rand.reasons[0], /exploit-phase randomness/);
+});
 
-  const val = computeStamp([exploitTx('validator-read: total stake from 0x5')]);
-  assert.equal(val.color, 'RED');
-  assert.match(val.reasons[0], /exploit-phase validator-read/);
+test('YELLOW regression: exploit execute touching 0x5 only is YELLOW, not RED', () => {
+  // Canonical permissionless protocols pass SuiSystemState (0x5) as an
+  // ordinary argument (Navi withdraw_v2, Haedal stake, Suilend
+  // rebalance — measured benign runs stamped RED). That is not
+  // manufactured consent; the fictional validator set only skews
+  // rates/rewards/amounts, so YELLOW with the re-pin instruction.
+  for (const taint of [
+    [exploitTx('validator-read: total stake from 0x5')],
+    [entry('validator-read', 'exploit', 'validator-read: execute touches 0x5'), exploitTx()],
+    [entry('Validator_Read', 'exploit'), exploitTx()],
+  ]) {
+    const stamp = computeStamp(taint);
+    assert.equal(stamp.color, 'YELLOW');
+    assert.match(stamp.reasons[0], /exploit-phase validator-read/);
+    assert.match(
+      stamp.reasons[0],
+      /canonical protocols pass 0x5 permissionlessly, but fork validator set is fictional so staking rates\/rewards\/amounts may differ; re-pin \+ rerun/,
+    );
+  }
+  // Randomness and epoch in exploit stay RED — no such excuse.
+  for (const kind of ['randomness', 'epoch']) {
+    assert.equal(computeStamp([entry(kind, 'exploit'), exploitTx()]).color, 'RED', kind);
+  }
+  // 0x5 read does not mask a real RED trigger riding along.
+  assert.equal(
+    computeStamp([exploitTx('validator-read: 0x5'), entry('warp', 'exploit')]).color,
+    'RED',
+  );
+  // Setup-labelled 0x5 read interleaved in exploit: YELLOW, not
+  // laundered GREEN and not inflated RED.
+  const interleaved = computeStamp([
+    exploitTx(),
+    entry('validator-read', 'setup', 'validator-read: 0x5'),
+    exploitTx('again'),
+  ]);
+  assert.equal(interleaved.color, 'YELLOW');
+  assert.match(interleaved.reasons[0], /validator-read/);
 });
 
 test('setup detail marker is YELLOW, not RED', () => {
@@ -220,8 +265,9 @@ test('fail-closed: missing phase, unknown exploit kind, malformed entry are RED'
 
 test('kind normalisation: case and underscores', () => {
   const stamp = computeStamp([entry('Validator_Read', 'exploit'), exploitTx()]);
-  assert.equal(stamp.color, 'RED');
+  assert.equal(stamp.color, 'YELLOW');
   assert.match(stamp.reasons[0], /validator-read/);
+  assert.equal(computeStamp([entry(' Randomness ', 'exploit'), exploitTx()]).color, 'RED');
 });
 
 // ------------------------------------------------------------- formatStamp
@@ -235,7 +281,7 @@ test('formatStamp: emoji + summary + bulleted reasons', () => {
   const yellow = formatStamp(
     computeStamp([entry('deal', 'setup'), exploitTx()]),
   );
-  assert.match(yellow, /^🟡 YELLOW — real path, but setup cheatcodes\/stale pin/);
+  assert.match(yellow, /^🟡 YELLOW — real path, but setup cheatcodes\/stale pin\/validator-system read/);
   assert.match(yellow, /\n {2}- setup-phase deal/);
 
   const red = formatStamp(
@@ -296,10 +342,15 @@ test('RED: every cheatcode kind riding on an exploit execute detail', () => {
     'epoch transition forced',
     'randomness : forced 0x8 output',
     'randomness：forced 0x8 output',
+  ]) {
+    assert.equal(computeStamp([exploitTx(detail)]).color, 'RED', detail);
+  }
+  // validator-read marker spellings grade YELLOW in exploit (0x5).
+  for (const detail of [
     'validator read: total stake from 0x5',
     'validator_read: total stake from 0x5',
   ]) {
-    assert.equal(computeStamp([exploitTx(detail)]).color, 'RED', detail);
+    assert.equal(computeStamp([exploitTx(detail)]).color, 'YELLOW', detail);
   }
   // Same markers in setup are YELLOW, not RED and not GREEN.
   const setup = computeStamp([
@@ -311,7 +362,7 @@ test('RED: every cheatcode kind riding on an exploit execute detail', () => {
 });
 
 test('RED: phase flip — setup-labelled cheatcode interleaved in exploit', () => {
-  for (const kind of ['impersonate', 'deal', 'warp', 'advance', 'epoch', 'randomness', 'validator-read', 'etch']) {
+  for (const kind of ['impersonate', 'deal', 'warp', 'advance', 'epoch', 'randomness', 'etch']) {
     const stamp = computeStamp([exploitTx(), entry(kind, 'setup'), exploitTx('again')]);
     assert.equal(stamp.color, 'RED', kind);
     assert.ok(stamp.reasons.some((r) => /after exploit steps began/.test(r)), kind);
@@ -361,9 +412,11 @@ test('fail-closed: phase and kind spelling variants cannot launder', () => {
       String(phase),
     );
   }
-  for (const kind of [' Impersonate ', 'IMPERSONATE', 'validator_read', 'execute\u200b', '', null, 42, ['execute']]) {
+  for (const kind of [' Impersonate ', 'IMPERSONATE', 'execute\u200b', '', null, 42, ['execute']]) {
     assert.equal(computeStamp([entry(kind, 'exploit'), exploitTx()]).color, 'RED', String(kind));
   }
+  // validator_read spelling normalises to the YELLOW kind, never GREEN.
+  assert.equal(computeStamp([entry('validator_read', 'exploit'), exploitTx()]).color, 'YELLOW');
   // Unknown setup kind is YELLOW even before any exploit step.
   assert.equal(computeStamp([entry('etch', 'setup'), exploitTx()]).color, 'YELLOW');
 });

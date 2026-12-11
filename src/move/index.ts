@@ -36,8 +36,8 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { accessSync, constants as fsConstants, existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { Transaction } from '@mysten/sui/transactions';
 import {
@@ -143,6 +143,9 @@ export interface PublishResult {
   built: BuiltPackage;
   /** Path of the .suiforge/Pub.fork.toml record, if written. */
   recordPath?: string;
+  /** Non-fatal post-execute problems (e.g. record append failed after
+   *  the publish executed — the publish DID happen; do not retry it). */
+  warnings: string[];
 }
 
 export interface MoveCallSpec {
@@ -305,7 +308,7 @@ export async function probeSuiCompiler(
     output: string;
     error?: string;
   }>((resolvePromise) => {
-    execFile(
+    const child = execFile(
       found.path,
       ['--version'],
       { timeout: timeoutMs, maxBuffer: 1024 * 1024 },
@@ -329,6 +332,7 @@ export async function probeSuiCompiler(
         }
       },
     );
+    child.stdin?.end(); // EOF: never block on an interactive prompt
   });
   const first = run.output.split('\n')[0]?.trim() ?? '';
   const raw = first ? (first.length > 200 ? `${first.slice(0, 200)}…` : first) : null;
@@ -371,10 +375,10 @@ function runCompiler(
   timeoutMs: number,
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolvePromise, reject) => {
-    execFile(
+    const child = execFile(
       suiBin,
       args,
-      { timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
+{ timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
       (err: any, stdout: string, stderr: string) => {
         if (err) {
           err.stdout = stdout;
@@ -385,6 +389,9 @@ function runCompiler(
         }
       },
     );
+    // Stdin EOF: the CLI must never block on an interactive prompt
+    // (first run asks to create a sui config/keypair).
+    child.stdin?.end();
   });
 }
 
@@ -401,7 +408,7 @@ export async function hashFileIfExists(path: string): Promise<string | null> {
 
 function looksLikeUnsupportedBuildEnv(err: any): boolean {
   const text = `${err?.stderr ?? ''}\n${err?.stdout ?? ''}\n${err?.message ?? ''}`;
-  return /build-env|build_env|unexpected argument|unrecognized|unknown argument/i.test(
+  return /build-env|build_env|client\.config|unexpected argument|unrecognized|unknown argument/i.test(
     text,
   );
 }
@@ -458,6 +465,29 @@ function parseBuildOutput(stdout: string, dir: string): {
     : typeof digest === 'string'
       ? Array.from(Buffer.from(digest.replace(/^0x/, ''), 'hex'))
       : [];
+  // Wave 7: a malformed build output must fail HERE with the compiler
+  // named, not as an opaque fork publish/upgrade abort. The real
+  // compiler always emits a 32-byte digest and padded dependency IDs.
+  if (
+    digestBytes.length !== 32 ||
+    !digestBytes.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)
+  ) {
+    throw new Error(
+      `SuiForge buildPackage: sui move build for ${dir} emitted a ` +
+        `malformed digest (expected 32 bytes, got ${digestBytes.length}); ` +
+        'refusing to publish/upgrade with it — check the sui CLI version ' +
+        `(pinned ${SUI_COMPILER_PIN}) and the package sources.`,
+    );
+  }
+  for (const dep of dependencies) {
+    if (!/^0x[0-9a-fA-F]{1,64}$/.test(dep) || /^0x0+$/.test(dep)) {
+      throw new Error(
+        `SuiForge buildPackage: sui move build for ${dir} emitted a ` +
+          `malformed dependency id ${JSON.stringify(dep)}; refusing to ` +
+          'publish/upgrade with it.',
+      );
+    }
+  }
   return { modules, dependencies, digest: digestBytes };
 }
 
@@ -484,7 +514,9 @@ export async function buildPackage(
   const suiBin = findSuiBinary(opts.suiBin);
   if (!suiBin) {
     throw new Error(
-      'SuiForge buildPackage: no sui CLI found. Install the Sui CLI ' +
+      'SuiForge buildPackage: no sui CLI found (needed only to compile ' +
+        'Move for publish/upgrade). Install the pinned Sui CLI ' +
+        `${SUI_COMPILER_PIN} ` +
         '(https://docs.sui.io/guides/developer/getting-started/sui-install), ' +
         'put `sui` on PATH, or set SUIFORGE_SUI=/path/to/sui. ' +
         'SuiForge uses it as a compiler only (`sui move build`), never ' +
@@ -515,7 +547,14 @@ export async function buildPackage(
   const publishedToml = join(absDir, 'Published.toml');
   const hashBefore = await hashFileIfExists(publishedToml);
 
-  const baseArgs = [
+  // Wave 7: isolate the compiler from the user's sui config. A first
+  // `sui move build` on a fresh machine otherwise prompts to create
+  // ~/.sui/sui_config and generates a real keypair — SuiForge must
+  // neither hang on that prompt nor create/load real keys for a
+  // compile. Point --client.config at a disposable temp file instead
+  // (older CLIs rejecting the flag fall back, below).
+  const configDir = await mkdtemp(join(tmpdir(), 'suiforge-sui-config-'));
+  const bareArgs = [
     'move',
     'build',
     '--dump-bytecode-as-base64',
@@ -523,28 +562,55 @@ export async function buildPackage(
     '--path',
     absDir,
   ];
+  const isolatedArgs = [
+    'move',
+    '--client.config',
+    join(configDir, 'client.yaml'),
+    ...bareArgs.slice(1),
+  ];
+  const variants: { args: string[]; usedBuildEnv: boolean }[] = [];
+  if (buildEnv !== null) {
+    variants.push({
+      args: [...isolatedArgs, '--build-env', buildEnv],
+      usedBuildEnv: true,
+    });
+  }
+  variants.push({ args: isolatedArgs, usedBuildEnv: false });
+  if (buildEnv !== null) {
+    variants.push({
+      args: [...bareArgs, '--build-env', buildEnv],
+      usedBuildEnv: true,
+    });
+  }
+  variants.push({ args: bareArgs, usedBuildEnv: false });
   let stdout = '';
   let stderr = '';
   let usedBuildEnv = false;
   let compileFailure: Error | null = null;
   try {
-    const args =
-      buildEnv === null ? baseArgs : [...baseArgs, '--build-env', buildEnv];
-    ({ stdout, stderr } = await runCompiler(suiBin, args, timeoutMs));
-    usedBuildEnv = buildEnv !== null;
-  } catch (err: any) {
-    if (buildEnv !== null && looksLikeUnsupportedBuildEnv(err)) {
-      // Older CLI without --build-env: retry without it. Any other
-      // failure (real compile error) must surface, not be retried away.
+    for (let i = 0; i < variants.length; i++) {
       try {
-        ({ stdout, stderr } = await runCompiler(suiBin, baseArgs, timeoutMs));
-        usedBuildEnv = false;
-      } catch (retryErr: any) {
-        compileFailure = compilerError(suiBin, absDir, retryErr);
+        ({ stdout, stderr } = await runCompiler(
+          suiBin,
+          variants[i].args,
+          timeoutMs,
+        ));
+        usedBuildEnv = variants[i].usedBuildEnv;
+        compileFailure = null;
+        break;
+      } catch (err: any) {
+        // Older CLI without --build-env / --client.config: try the
+        // next, plainer variant. Any other failure (real compile
+        // error) must surface, not be retried away.
+        if (i + 1 < variants.length && looksLikeUnsupportedBuildEnv(err)) {
+          continue;
+        }
+        compileFailure = compilerError(suiBin, absDir, err);
+        break;
       }
-    } else {
-      compileFailure = compilerError(suiBin, absDir, err);
     }
+  } finally {
+    await rm(configDir, { recursive: true, force: true }).catch(() => {});
   }
 
   // GAP 9: the after-hash runs on EVERY path, compiler failure
@@ -974,6 +1040,7 @@ export async function publishPackage(
     digest,
   );
 
+  const warnings: string[] = [];
   let recordPath: string | undefined;
   if (recordTarget) {
     recordPath = recordTarget.recordPath;
@@ -986,29 +1053,52 @@ export async function publishPackage(
     } catch {
       // Record without checkpoint rather than failing the publish.
     }
-    await appendPublishRecord(recordTarget, built.dir, {
-      package: basename(built.dir),
-      package_dir: built.dir,
-      package_id: packageId,
-      upgrade_cap_id: upgradeCapId,
-      publisher: actor.address,
-      digest,
-      build_digest: built.digestHex,
-      compiler_version: built.suiVersion ?? 'unknown',
-      compiler_build_env:
-        built.usedBuildEnv === undefined
+    try {
+      await appendPublishRecord(recordTarget, built.dir, {
+        package: basename(built.dir),
+        package_dir: built.dir,
+        package_id: packageId,
+        upgrade_cap_id: upgradeCapId,
+        publisher: actor.address,
+        digest,
+        build_digest: built.digestHex,
+        compiler_version: built.suiVersion ?? 'unknown',
+        compiler_build_env:
+          built.usedBuildEnv === undefined
           ? 'unknown'
           : built.usedBuildEnv
             ? 'mainnet'
             : 'none',
-      fork_rpc: fork?.rpcUrl,
-      forked_at_checkpoint: checkpoint,
-      published_at: new Date().toISOString(),
-      note: 'fork-local publish; not a mainnet deployment',
-    });
+        fork_rpc: fork?.rpcUrl,
+        forked_at_checkpoint: checkpoint,
+        published_at: new Date().toISOString(),
+        note: 'fork-local publish; not a mainnet deployment',
+      });
+    } catch (err) {
+      // Wave 7 (mirrors upgradePackage): the publish EXECUTED. Throwing
+      // here would look like publish failure, lose the packageId, and
+      // invite a blind double-publish retry — warn instead.
+      const warning =
+        `SuiForge publishPackage: published ${packageId} but writing ` +
+        `the record to ${recordTarget.recordPath} failed: ` +
+        `${err instanceof Error ? err.message : String(err)}. ` +
+        'The publish DID execute on the fork; do not retry it.';
+      warnings.push(warning);
+      journal(fork, 'move-publish', warning, digest);
+      recordPath = undefined;
+    }
   }
 
-  return { packageId, upgradeCapId, digest, effects, result, built, recordPath };
+  return {
+    packageId,
+    upgradeCapId,
+    digest,
+    effects,
+    result,
+    built,
+    recordPath,
+    warnings,
+  };
 }
 
 // ---------------------------------------------------------------------------

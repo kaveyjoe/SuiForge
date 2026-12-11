@@ -337,3 +337,63 @@ test('GAP 4: adopt + warp preserve pinTimestampMs/startedAt in state.json', asyn
   assert.equal(state.pinTimestampMs, pinMs, 'warp preserves pin time');
   assert.equal(state.startedAt, '2026-01-01T00:00:00.000Z');
 });
+
+test('stop() never drains the event loop silently (silent-0 regression)', async (t) => {
+  // The engine child is unref'd (detached fork outlives `suiforge
+  // start`); stop()'s grace timer was also unref'd, so awaiting stop
+  // with nothing else pending drained the loop and the process exited
+  // 0 mid-stop — `suiforge test` vanishing during snapshot isolation
+  // with no results and no run record (measured, real engine).
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const { dirname } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-stop-drain-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'data'), { recursive: true });
+  const marker = join(dir, 'running');
+  const fake = join(dir, 'sui-fork');
+  writeFileSync(
+    fake,
+    [
+      '#!/bin/sh',
+      'if [ "$1" = "--json" ]; then',
+      `  if [ -f ${marker} ]; then`,
+      `    echo '{"epoch":1338,"checkpoint":354863812,"timestamp_ms":1797011323493,"forked_at_checkpoint":354863812}'`,
+      '    exit 0',
+      '  fi',
+      '  exit 1',
+      'fi',
+      `touch ${marker}`,
+      `trap 'sleep 0.3; rm -f ${marker}; exit 0' TERM`,
+      'while true; do sleep 0.05; done',
+      '',
+    ].join('\n'),
+  );
+  chmodSync(fake, 0o755);
+  const distEngine = join(
+    dirname(fileURLToPath(import.meta.url)),
+    '..',
+    'dist',
+    'engine',
+    'index.js',
+  );
+  const driver = join(dir, 'driver.mjs');
+  writeFileSync(
+    driver,
+    [
+      `import { Engine } from ${JSON.stringify(distEngine)};`,
+      `const e = new Engine({ dataDir: ${JSON.stringify(join(dir, 'data'))}, port: 19197, binaryPath: ${JSON.stringify(fake)}, binarySource: 'env' });`,
+      'await e.start();',
+      "console.log('STARTED');",
+      'await e.stop();',
+      "console.log('STOPPED');",
+      '',
+    ].join('\n'),
+  );
+  const { stdout } = await promisify(execFile)(process.execPath, [driver], {
+    timeout: 30_000,
+  });
+  assert.match(stdout, /STARTED/);
+  assert.match(stdout, /STOPPED/, 'stop() settled instead of draining silently');
+});

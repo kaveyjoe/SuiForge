@@ -67,7 +67,7 @@ fork copy. Loopback is the boundary; keep it that way.
   and need none.
 - If a tool asks you to connect a wallet to the fork, stop. Wallets
   hardcode networks; SuiForge makes no wallet-connectivity claim in
-  0.1.0.
+  this release.
 
 ## Rail 3: `Published.toml` protection
 

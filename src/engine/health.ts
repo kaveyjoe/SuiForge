@@ -27,6 +27,8 @@ import {
 export interface EngineHealthCheck {
   name: string;
   ok: boolean;
+  /** True when ok but not fully verified (doctor prints !, never ✓). */
+  warn?: boolean;
   detail: string;
 }
 
@@ -210,6 +212,7 @@ function platformCheck(binaryPath: string | null): EngineHealthCheck {
     return {
       name: 'platform',
       ok: true,
+      warn: true,
       detail: `host ${host}, engine binary is a ${format} (not the pinned Linux ELF; --version check decides runnability)`,
     };
   }
@@ -479,6 +482,7 @@ export async function checkEngineHealth(
   checks.push({
     name: 'binary-digest',
     ok: resolved !== null,
+    warn: resolved !== null && !resolved.pinned,
     detail: resolved
       ? `${resolved.path} source=${resolved.source} sha256=${resolved.sha256} ` +
         (resolved.pinned
@@ -533,6 +537,7 @@ export async function checkEngineHealth(
       checks.push({
         name: 'version-matches-pin',
         ok: actual === expected,
+        warn: actual === expected && Boolean(match[2]) && !resolved?.pinned,
         detail:
           actual === expected
             ? `engine version ${actual}${match[2] ? `-${match[2]}` : ''} matches pin ${ENGINE_PIN.tag}`

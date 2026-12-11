@@ -1222,14 +1222,24 @@ export class Engine {
         const deadline = Date.now() + graceMs;
         if (ownChild && this.childExitPromise) {
           // Exact: await the child's exit event, not kill(pid,0) polling
-          // (a zombie reports alive until reaped).
-          await Promise.race([
-            this.childExitPromise,
-            new Promise((r) => {
-              const timer = setTimeout(r, graceMs);
-              timer.unref?.();
-            }),
-          ]);
+          // (a zombie reports alive until reaped). The grace timer must
+          // stay REF'D: the child is unref'd (detached fork outlives
+          // `suiforge start`), so an unref'd timer lets the event loop
+          // drain mid-stop and the process exits 0 silently before the
+          // exit event — measured: `suiforge test` vanishing during
+          // snapshot isolation, no results, no run record. Clear the
+          // timer after the race so a fast exit is not delayed.
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              this.childExitPromise,
+              new Promise((r) => {
+                timer = setTimeout(r, graceMs);
+              }),
+            ]);
+          } finally {
+            if (timer !== undefined) clearTimeout(timer);
+          }
           if (this.childExit) return true;
         }
         while (pidAlive(pid) && Date.now() < deadline) await sleep(100);

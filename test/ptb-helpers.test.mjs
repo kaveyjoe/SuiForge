@@ -106,7 +106,10 @@ test('moveCallTx builds one MoveCall with encoded args + type arguments', () => 
   // Object inputs stay unresolved (fork resolves version at build).
   assert.equal(inputs[0].$kind, 'UnresolvedObject');
   assert.equal(inputs[0].UnresolvedObject.objectId, COUNTER);
-  assert.equal(inputs[5].UnresolvedObject.objectId, pad('0x6'));
+  // Wave 7: clock() encodes a resolved shared ref (ISV 1, immutable) so
+  // explicit mutability is never silently dropped.
+  assert.equal(inputs[5].Object.SharedObject.objectId, pad('0x6'));
+  assert.equal(inputs[5].Object.SharedObject.mutable, false);
   // Pure BCS: u64 LE, address raw bytes, bool byte, string len+utf8.
   assert.equal(pureBytes(tx, 1).readBigUInt64LE(), 41n);
   assert.equal(`0x${pureBytes(tx, 2).toString('hex')}`, SENDER);

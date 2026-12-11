@@ -1,6 +1,6 @@
 # SuiForge SDK reference
 
-Every public export of the `suiforge` package (0.1.0), grounded in `src/` and
+Every public export of the `suiforge` package (0.1.1), grounded in `src/` and
 the `exports` map in `package.json`. Node ≥20 (Node 24 targeted; `.fork.ts`
 tests need its type stripping). The only runtime dependency is
 `@mysten/sui` 1.45.2.
@@ -28,7 +28,7 @@ reference. CLI: [cli-reference.md](cli-reference.md). Config file:
 There are no other public entry points. In particular the report generator
 (`src/report/`), the CLI internals (`src/cli/` — including `validateConfig`
 and `CONFIG_SCHEMA`), and the trace formatter (`src/cli/trace.ts`) are **not**
-package exports in 0.1.0; importing them requires a path into the installed
+package exports; importing them requires a path into the installed
 package's `dist/` and is not a supported API.
 
 Conventions used below: amounts are MIST (smallest unit) unless stated;
@@ -327,7 +327,9 @@ unrecognised kinds.
 class Actor {
   constructor(fork: Fork, address: string, impersonated: boolean)
   readonly address: string       // normalized
-  readonly impersonated: boolean // true when created via fork.as()
+  readonly impersonated: boolean // false only for fork.ephemeral() actors;
+                                 // the constructor flag is not trusted —
+                                 // direct construction is always impersonated
 }
 ```
 
@@ -342,6 +344,9 @@ interface ExecuteOptions {
   minGasCoinTotal?: bigint | number  // min total of selected gas coin objects
   _gasCoins?: GasCoin[]              // internal: pre-selected gas coins
   _taintExecute?: boolean            // internal: suppress execute taint
+                                     // (honored only for SDK-internal
+                                     // deal paths; user code cannot use
+                                     // it to silence impersonation taint)
 }
 ```
 
@@ -531,7 +536,7 @@ Drain / freeze / brick claims, measured exactly in bigint. All failures
 throw `ImpactAssertionError` (or `TypeError` for malformed inputs). Only the
 functions below are re-exported from `suiforge`; newer helpers in
 `src/sdk/impact.ts` (balance-delta/gain/loss and works assertions) are not
-package exports in 0.1.0.
+package exports.
 
 ```ts
 type BalanceLike = bigint | number | string
@@ -691,9 +696,12 @@ class TaintJournal {
 'advance' | 'snapshot' | 'revert' | 'execute' | 'epoch' | 'randomness' |
 'validator-read'`. Kinds are canonicalised (`' Validator_Read '` →
 `'validator-read'`); unknown kinds/phases and non-string details throw
-`TypeError` at record time. `privilegedExploit()` is true iff any cheatcode
-(including `randomness:` / `validator-read:` detail markers) was recorded in
-the exploit phase — the stamp-RED condition. `serialize()` round-trips
+`TypeError` at record time. `privilegedExploit()` is true iff any RED
+cheatcode (including the `randomness:` detail marker) was recorded in
+the exploit phase — the stamp-RED condition. A `validator-read` (0x5)
+in exploit is YELLOW, not privileged: canonical protocols pass
+SuiSystemState permissionlessly, but the fictional validator set may
+skew staking rates/rewards/amounts. `serialize()` round-trips
 through `deserialize()`, which also accepts the parsed object, a bare
 `TaintEntry[]` (a run record's `taint` field), or `{entries, phase?,
 version?}`; when no phase is stored it is inferred from the last entry
@@ -1182,6 +1190,8 @@ interface Stamp {
   color: StampColor
   reasons: string[]   // one per trigger, deduped with (×N); empty for GREEN
   summary: string
+  counts?: { setupCheatcodes: number; exploitSteps: number;
+             exploitDigests: string[] }
 }
 interface TaintEntry {           // stamp's wider view
   kind: 'impersonate' | 'warp' | 'deal' | 'advance' | 'snapshot' | 'revert'
@@ -1191,30 +1201,38 @@ interface TaintEntry {           // stamp's wider view
   at: string
 }
 interface StampOptions {
-  pinnedAt?: string | number   // ISO string, epoch-ms, or numeric string
+  pinnedAt?: string | number | null // ISO/epoch-ms; null = unknown (YELLOW)
   now?: number                 // epoch-ms; default Date.now()
   staleAfterMs?: number        // default DEFAULT_STALE_AFTER_MS (24h)
   checkpointAgeMs?: number     // checkpoint's own age; staler source wins
+  journal?: readonly StampJournalEntry[] | null // structured executions
+  forkedAtCheckpoint?: number | null // actual pin; absent/0 = unverified
 }
 const DEFAULT_STALE_AFTER_MS: number  // 86_400_000
 const STAMP_SUMMARIES: Record<StampColor, string>
 ```
 
-- `computeStamp(taint, opts?): Stamp` — answer, from the taint journal
-  alone, whether a passing fork PoC proves the same thing on mainnet. Rules
-  are fail-closed and detailed in
-  [cheatcodes.md](cheatcodes.md#stamp-rules-exactly-as-computed): GREEN only
-  for exploit-phase plain `execute` with at least one exploit step and a
-  fresh pin; setup cheatcodes / stale pin / no exploit steps are YELLOW;
-  privileged or unrecognised exploit-phase steps, setup-labelled cheatcodes
-  interleaved between exploit steps, impersonated-execute detail markers in
-  the exploit phase, and malformed journals/entries are RED. `taint` may be
-  `null`/`undefined` (treated as empty → YELLOW, nothing proven); a
-  non-array journal returns RED rather than throwing, so a caller that
-  catches and defaults can never end up GREEN. Note the CLI's `test`/`run` call
-  `computeStamp(fork.taint)` with **no pin options**, so CLI stamps never
-  downgrade for staleness — pass `pinnedAt`/`checkpointAgeMs` yourself when
-  computing a stamp for a report.
+- `computeStamp(taint, opts?): Stamp` — answer whether a passing fork
+  PoC proves the same thing on mainnet. Rules are fail-closed and
+  detailed in
+  [cheatcodes.md](cheatcodes.md#stamp-rules-exactly-as-computed): GREEN
+  only for exploit-phase plain `execute` with at least one exploit
+  step and a recorded fresh pin; setup cheatcodes / stale pin / no
+  exploit steps / exploit-phase `validator-read` (0x5, canonical
+  permissionless argument, fictional validator set) are YELLOW;
+  privileged (impersonate/deal/warp/advance/epoch/randomness) or
+  unrecognised exploit-phase steps, setup-labelled RED cheatcodes
+  interleaved between exploit steps, impersonated-execute detail
+  markers in the exploit phase, and malformed journals/entries are
+  RED. Pass `opts.journal`: exploit-phase executions with digests
+  count as proven steps (`counts.exploitSteps`/`exploitDigests`).
+  Omitting it is the legacy taint-only call — ephemeral executes are
+  journal-only, so its no-steps reason explicitly says "from taint
+  alone (pass opts.journal…)" rather than claiming nothing was
+  proven. `taint` may be `null`/`undefined` (empty → YELLOW); a
+  non-array journal returns RED rather than throwing, so a caller
+  that catches and defaults can never end up GREEN. The CLI and
+  report regeneration pass journal + pin options; do the same.
 - `formatStamp(stamp): string` — `🟢 GREEN — <summary>` plus indented
   reason lines. Fail-closed: an unknown colour renders RED, never green,
   and a GREEN stamp carrying downgrade reasons renders YELLOW.
