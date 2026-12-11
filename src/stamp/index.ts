@@ -18,6 +18,22 @@
 // exploit-phase kind is RED (GREEN means exploit `execute` only), and a
 // malformed entry is RED. A stamp must never claim more than the journal
 // proves — that is the lie DECISION §3 says we never tell.
+//
+// Adversarial rules (audit/29-stamp.md):
+//  - Privilege riding on an `execute` detail counts in its phase. In
+//    particular the SDK logs an impersonated actor's execution as
+//    kind `execute`, detail "impersonated execute as 0x…" — creating the
+//    actor in setup and spending it in exploit is RED, not YELLOW.
+//  - Phase flipping cannot launder a cheatcode: a setup-labelled
+//    cheatcode/unknown/marker interleaved between exploit steps is RED.
+//    (Setup after the last exploit step stays YELLOW — it cannot have
+//    affected the proven sequence; it may belong to a later test.)
+//  - Pin freshness must be positively verifiable: future/negative/
+//    infinite/unparseable pin ages are YELLOW, and when both pin-age
+//    sources are supplied the staler one wins.
+//  - Entry/option fields are read exactly once (getter-flip safe), and
+//    attacker-controlled strings are flattened before they reach reasons
+//    so a crafted kind/detail cannot forge a 🟢 line in the output.
 
 export type StampColor = 'GREEN' | 'YELLOW' | 'RED';
 
@@ -108,14 +124,66 @@ const NEUTRAL_KINDS = new Set(['snapshot', 'revert']);
 
 /**
  * Detail markers for taint that rides on an `execute` entry instead of
- * having its own kind. The trailing colon is required so that an ordinary
- * detail merely mentioning randomness/validators does not false-positive.
+ * having its own kind. A colon/`=` (or the SDK's own detail phrasing) is
+ * required so that an ordinary detail merely mentioning
+ * randomness/validators/impersonation in prose does not false-positive —
+ * but every privileged kind has a marker, not just randomness/validator:
+ * the SDK records an impersonated actor's execution as kind `execute`
+ * with detail "impersonated execute as 0x…", and that must not stamp
+ * GREEN/YELLOW just because `as()` happened to be called in setup.
  */
-const DETAIL_MARKERS: { marker: string; kind: string }[] = [
-  { marker: 'randomness:', kind: 'randomness' },
-  { marker: 'validator-read:', kind: 'validator-read' },
-  { marker: 'validator_read:', kind: 'validator-read' },
+const DETAIL_MARKERS: { pattern: RegExp; marker: string; kind: string }[] = [
+  {
+    pattern: /\bimpersonated\s+execute\b/i,
+    marker: 'impersonated execute',
+    kind: 'impersonate',
+  },
+  {
+    pattern: /\bimpersonat(?:e|ed|ion)\s*[:=：](?!\s*false\b)/i,
+    marker: 'impersonate:',
+    kind: 'impersonate',
+  },
+  { pattern: /\bdeal\s*[:=：]/i, marker: 'deal:', kind: 'deal' },
+  { pattern: /^\s*deal\s+\d/i, marker: 'deal <amount>', kind: 'deal' },
+  { pattern: /\bwarp\s*[:=：]/i, marker: 'warp:', kind: 'warp' },
+  { pattern: /\bwarp(?:ed)?\s*[+]\s*\d/i, marker: 'warp +<n>', kind: 'warp' },
+  { pattern: /\bwarped\s+\d/i, marker: 'warped <n>', kind: 'warp' },
+  { pattern: /\badvance\s*[:=：]/i, marker: 'advance:', kind: 'advance' },
+  {
+    pattern: /\badvancecheckpoint\b/i,
+    marker: 'advanceCheckpoint',
+    kind: 'advance',
+  },
+  {
+    pattern: /\badvanced\s+(?:the\s+)?checkpoint\b/i,
+    marker: 'advanced checkpoint',
+    kind: 'advance',
+  },
+  { pattern: /\bepoch\s*[:=：]/i, marker: 'epoch:', kind: 'epoch' },
+  {
+    pattern: /\bepoch\s+(?:advance|advanced|transition)\b/i,
+    marker: 'epoch transition',
+    kind: 'epoch',
+  },
+  {
+    pattern: /\badvance[ds]?\s+(?:the\s+)?epoch\b/i,
+    marker: 'advance epoch',
+    kind: 'epoch',
+  },
+  {
+    pattern: /\brandomness\s*[:=：]/i,
+    marker: 'randomness:',
+    kind: 'randomness',
+  },
+  {
+    pattern: /\bvalidator[-_ ]read\s*[:=：]/i,
+    marker: 'validator-read:',
+    kind: 'validator-read',
+  },
 ];
+
+/** Pin timestamps this far in the future are clock skew, not a lie. */
+const FUTURE_PIN_SKEW_MS = 5 * 60_000;
 
 const RED_WHY: Record<string, string> = {
   impersonate:
@@ -164,6 +232,18 @@ function cleanDetail(detail: unknown): string {
   return oneLine.length > 120 ? `${oneLine.slice(0, 117)}...` : oneLine;
 }
 
+/** Flatten an attacker-controlled string for display in a reason line. */
+function displayString(value: string): string {
+  const oneLine = value.replace(/\s+/g, ' ').trim();
+  return oneLine.length > 60 ? `${oneLine.slice(0, 57)}...` : oneLine;
+}
+
+/** Describe an unparseable pin value without ever throwing on it. */
+function describeValue(value: unknown): string {
+  if (typeof value === 'string') return JSON.stringify(displayString(value));
+  return `<${typeof value}>`;
+}
+
 function formatAge(ms: number): string {
   if (ms < 60_000) return `${Math.round(ms / 1000)}s`;
   if (ms < 3_600_000) return `${(ms / 60_000).toFixed(1)}m`;
@@ -172,11 +252,12 @@ function formatAge(ms: number): string {
 }
 
 /** Epoch-ms for a pinnedAt value, or null if absent/unparseable. */
-function parsePinnedAt(pinnedAt: string | number | undefined): number | null {
+function parsePinnedAt(pinnedAt: unknown): number | null {
   if (pinnedAt === undefined || pinnedAt === null) return null;
   if (typeof pinnedAt === 'number') {
     return Number.isFinite(pinnedAt) ? pinnedAt : null;
   }
+  if (typeof pinnedAt !== 'string') return null;
   const trimmed = pinnedAt.trim();
   if (trimmed === '') return null;
   if (/^-?\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
@@ -184,15 +265,76 @@ function parsePinnedAt(pinnedAt: string | number | undefined): number | null {
   return Number.isNaN(parsed) ? null : parsed;
 }
 
+interface NormalizedEntry {
+  kind: string;
+  phase: 'setup' | 'exploit';
+  detailSuffix: string;
+  /** Privileged kinds carried by the detail text: kind -> marker label. */
+  markers: Map<string, string>;
+  malformed: boolean;
+  /** Counts as an exploit step (exploit-phase, not snapshot/revert). */
+  isExploitStep: boolean;
+}
+
+const ENTRY_KEYS = new Set(['kind', 'phase', 'detail', 'at']);
+
+function normalizeEntry(raw: unknown): NormalizedEntry {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      kind: '',
+      phase: 'exploit',
+      detailSuffix: '',
+      markers: new Map(),
+      malformed: true,
+      isExploitStep: true,
+    };
+  }
+  const entry = raw as Record<string, unknown>;
+  // Read each field exactly once: a getter that flips between reads must
+  // not be able to show the marker check a clean detail and the reason
+  // builder a dirty one (or vice versa).
+  const kindRaw = entry.kind;
+  const phaseRaw = entry.phase;
+  const detailRaw = entry.detail;
+  const atRaw = entry.at;
+  const kind = normalizeKind(kindRaw);
+  // Fail closed: only an explicit "setup" phase is setup. "Setup",
+  // " setup", null, ['setup'], … are all exploit-phase.
+  const phase = phaseRaw === 'setup' ? 'setup' : 'exploit';
+  const detail = cleanDetail(detailRaw);
+  // Malformed = cannot positively verify what this entry was: a
+  // non-string detail could hide a marker, a missing/unparseable `at`
+  // breaks journal ordering, and unknown extra fields (e.g.
+  // `impersonated: true` on an execute) are privilege the kind/phase
+  // pair does not disclose. The SDK/journal producers emit exactly
+  // {kind, phase, detail, at} with an ISO timestamp.
+  const malformed =
+    typeof detailRaw !== 'string' ||
+    typeof atRaw !== 'string' ||
+    Number.isNaN(Date.parse(atRaw)) ||
+    Object.keys(entry).some((key) => !ENTRY_KEYS.has(key));
+  const markers = new Map<string, string>();
+  if (typeof detailRaw === 'string') {
+    for (const { pattern, marker, kind: markerKind } of DETAIL_MARKERS) {
+      if (pattern.test(detailRaw) && !markers.has(markerKind)) {
+        markers.set(markerKind, marker);
+      }
+    }
+  }
+  return {
+    kind,
+    phase,
+    detailSuffix: detail ? ` (${detail})` : '',
+    markers,
+    malformed,
+    isExploitStep: phase === 'exploit' && !NEUTRAL_KINDS.has(kind),
+  };
+}
+
 export function computeStamp(
   taint: readonly TaintEntry[] | null | undefined,
   opts: StampOptions = {},
 ): Stamp {
-  if (taint !== null && taint !== undefined && !Array.isArray(taint)) {
-    throw new TypeError('computeStamp: taint must be an array of TaintEntry');
-  }
-  const entries: readonly unknown[] = taint ?? [];
-
   // Keyed by trigger identity so repeated entries dedupe to one reason.
   const triggers = new Map<string, Trigger>();
   const add = (key: string, severity: 'RED' | 'YELLOW', text: string) => {
@@ -200,89 +342,122 @@ export function computeStamp(
     if (existing) existing.count += 1;
     else triggers.set(key, { severity, text, count: 1 });
   };
+  const finish = (): Stamp => {
+    const ordered = [...triggers.values()].sort((a, b) =>
+      a.severity === b.severity ? 0 : a.severity === 'RED' ? -1 : 1,
+    );
+    const reasons = ordered.map((t) =>
+      t.count > 1 ? `${t.text} (×${t.count})` : t.text,
+    );
+    const color: StampColor = ordered.some((t) => t.severity === 'RED')
+      ? 'RED'
+      : ordered.length > 0
+        ? 'YELLOW'
+        : 'GREEN';
+    return { color, reasons, summary: STAMP_SUMMARIES[color] };
+  };
+
+  if (taint !== null && taint !== undefined && !Array.isArray(taint)) {
+    // A non-array journal proves nothing. Return RED rather than throw:
+    // a caller that catches and defaults must never end up GREEN, and a
+    // report must still render with an honest stamp.
+    add(
+      'red:malformed-journal',
+      'RED',
+      'malformed taint journal (not an array of entries) — cannot verify the exploit was permissionless',
+    );
+    return finish();
+  }
+  // Array.from, not .map: holes in a sparse journal must surface as
+  // malformed entries, not be skipped.
+  const entries = Array.from(taint ?? [], normalizeEntry);
+
+  // Phase-flip guard: a setup-labelled cheatcode interleaved between
+  // exploit steps was part of the exploit whatever its label says.
+  let lastExploitIdx = -1;
+  entries.forEach((entry, i) => {
+    if (entry.isExploitStep) lastExploitIdx = i;
+  });
 
   let exploitSteps = 0;
+  let exploitStarted = false;
 
-  for (const raw of entries) {
-    if (raw === null || typeof raw !== 'object') {
+  entries.forEach((entry, i) => {
+    const { kind, phase, detailSuffix } = entry;
+    const interleaved =
+      phase === 'setup' && exploitStarted && i < lastExploitIdx;
+    if (entry.isExploitStep) exploitSteps += 1;
+
+    if (entry.malformed) {
       add(
         'red:malformed',
         'RED',
         'malformed taint entry in the journal — cannot verify the exploit was permissionless',
       );
-      exploitSteps += 1;
-      continue;
-    }
-    const entry = raw as Partial<TaintEntry>;
-    const kind = normalizeKind(entry.kind);
-    // Fail closed: only an explicit "setup" phase is setup.
-    const phase = entry.phase === 'setup' ? 'setup' : 'exploit';
-    const detail = cleanDetail(entry.detail);
-    const detailSuffix = detail ? ` (${detail})` : '';
-
-    if (phase === 'exploit' && !NEUTRAL_KINDS.has(kind)) {
-      exploitSteps += 1;
     }
 
-    // Detail markers (randomness:/validator-read:) taint the phase they
-    // appear in, whatever kind carries them. Deduped against the explicit
-    // kind trigger of the same name.
-    const detailLower = typeof entry.detail === 'string'
-      ? entry.detail.toLowerCase()
-      : '';
-    for (const { marker, kind: markerKind } of DETAIL_MARKERS) {
-      if (!detailLower.includes(marker)) continue;
+    // Privileged kinds for this entry: its own kind (if a cheatcode)
+    // plus any detail markers, each counted once per entry.
+    const cheatKinds = new Map<string, string | null>();
+    if (EXPLOIT_RED_KINDS.has(kind) || SETUP_YELLOW_KINDS.has(kind)) {
+      cheatKinds.set(kind, null);
+    }
+    for (const [markerKind, marker] of entry.markers) {
+      if (!cheatKinds.has(markerKind)) cheatKinds.set(markerKind, marker);
+    }
+    for (const [cheatKind, marker] of cheatKinds) {
+      const via = marker ? ` (detail marker "${marker}")` : '';
       if (phase === 'exploit') {
         add(
-          `red:${markerKind}`,
+          `red:${cheatKind}`,
           'RED',
-          `exploit-phase ${markerKind} (detail marker "${marker}") — ${RED_WHY[markerKind]}${detailSuffix}`,
+          `exploit-phase ${cheatKind}${via} — ${RED_WHY[cheatKind]}${detailSuffix}`,
+        );
+      } else if (interleaved) {
+        add(
+          `red:interleaved:${cheatKind}`,
+          'RED',
+          `setup-labelled ${cheatKind}${via} after exploit steps began — phase flip cannot launder a mid-exploit cheatcode; ${RED_WHY[cheatKind]}${detailSuffix}`,
         );
       } else {
         add(
-          `yellow:setup:${markerKind}`,
+          `yellow:setup:${cheatKind}`,
           'YELLOW',
-          `setup-phase ${markerKind} (detail marker "${marker}") — ${SETUP_WHY[markerKind]}${detailSuffix}`,
+          `setup-phase ${cheatKind}${via} — ${SETUP_WHY[cheatKind]}${detailSuffix}`,
         );
       }
     }
 
-    if (NEUTRAL_KINDS.has(kind) || kind === 'execute') {
-      // Plain execution is the permissionless path; snapshot/revert is
-      // housekeeping. Neither downgrades in either phase.
-      continue;
-    }
-
-    if (phase === 'exploit') {
-      if (EXPLOIT_RED_KINDS.has(kind)) {
+    const known =
+      NEUTRAL_KINDS.has(kind) || kind === 'execute' || EXPLOIT_RED_KINDS.has(kind);
+    if (!known) {
+      // GREEN means exploit `execute` only; anything we cannot classify
+      // cannot be verified permissionless. The kind string is flattened
+      // so it cannot forge a stamp line in the rendered reasons.
+      const shown = displayString(kind) || '(missing)';
+      if (phase === 'exploit') {
         add(
-          `red:${kind}`,
+          `red:unknown:${shown}`,
           'RED',
-          `exploit-phase ${kind} — ${RED_WHY[kind]}${detailSuffix}`,
+          `unrecognised exploit-phase kind "${shown}" — cannot verify it is permissionless${detailSuffix}`,
+        );
+      } else if (interleaved) {
+        add(
+          `red:interleaved:unknown:${shown}`,
+          'RED',
+          `setup-labelled unrecognised kind "${shown}" after exploit steps began — cannot verify it is permissionless${detailSuffix}`,
         );
       } else {
-        // GREEN means exploit `execute` only; anything we cannot classify
-        // cannot be verified permissionless.
         add(
-          `red:unknown:${kind || '(missing kind)'}`,
-          'RED',
-          `unrecognised exploit-phase kind "${kind || '(missing)'}" — cannot verify it is permissionless${detailSuffix}`,
+          `yellow:setup:unknown:${shown}`,
+          'YELLOW',
+          `unrecognised setup-phase kind "${shown}" — starting state may differ from mainnet${detailSuffix}`,
         );
       }
-    } else if (SETUP_YELLOW_KINDS.has(kind)) {
-      add(
-        `yellow:setup:${kind}`,
-        'YELLOW',
-        `setup-phase ${kind} — ${SETUP_WHY[kind]}${detailSuffix}`,
-      );
-    } else {
-      add(
-        `yellow:setup:unknown:${kind || '(missing kind)'}`,
-        'YELLOW',
-        `unrecognised setup-phase kind "${kind || '(missing)'}" — starting state may differ from mainnet${detailSuffix}`,
-      );
     }
-  }
+
+    if (entry.isExploitStep) exploitStarted = true;
+  });
 
   if (exploitSteps === 0) {
     add(
@@ -292,57 +467,95 @@ export function computeStamp(
     );
   }
 
-  // Stale pin. checkpointAgeMs (checkpoint's own age) wins over pinnedAt
-  // (when we pinned it); either is compared against staleAfterMs.
-  const staleAfterMs =
-    opts.staleAfterMs !== undefined &&
-    Number.isFinite(opts.staleAfterMs) &&
-    opts.staleAfterMs >= 0
-      ? opts.staleAfterMs
-      : DEFAULT_STALE_AFTER_MS;
-  const now =
-    opts.now !== undefined && Number.isFinite(opts.now) ? opts.now : Date.now();
+  // Stale pin. Snapshot each option exactly once (getter-flip safe).
+  // checkpointAgeMs (the checkpoint's own age) and pinnedAt (when we
+  // pinned it) are both checked when both are supplied: the staler
+  // source wins, so a fresh-looking value cannot mask a stale one.
+  // Freshness must be positively verifiable — unparseable, negative,
+  // infinite, or far-future pin ages are YELLOW, never silently GREEN.
+  const optsObj: Record<string, unknown> =
+    opts !== null && typeof opts === 'object'
+      ? (opts as Record<string, unknown>)
+      : {};
+  if (opts !== undefined && (opts === null || typeof opts !== 'object')) {
+    add(
+      'yellow:pin-options',
+      'YELLOW',
+      'stamp options are malformed — cannot verify the pin is fresh; re-pin + rerun',
+    );
+  }
+  const staleAfterRaw = optsObj.staleAfterMs;
+  const nowRaw = optsObj.now;
+  const checkpointAgeRaw = optsObj.checkpointAgeMs;
+  const pinnedAtRaw = optsObj.pinnedAt;
 
-  let pinAgeMs: number | null = null;
-  if (
-    opts.checkpointAgeMs !== undefined &&
-    Number.isFinite(opts.checkpointAgeMs)
-  ) {
-    pinAgeMs = opts.checkpointAgeMs;
-  } else if (opts.pinnedAt !== undefined) {
-    const pinnedMs = parsePinnedAt(opts.pinnedAt);
+  const staleAfterMs =
+    typeof staleAfterRaw === 'number' &&
+    Number.isFinite(staleAfterRaw) &&
+    staleAfterRaw >= 0
+      ? staleAfterRaw
+      : DEFAULT_STALE_AFTER_MS;
+  let now = Date.now();
+  if (nowRaw !== undefined) {
+    if (typeof nowRaw === 'number' && Number.isFinite(nowRaw) && nowRaw > 0) {
+      now = nowRaw;
+    } else {
+      add(
+        'yellow:pin-now',
+        'YELLOW',
+        'stamp "now" is malformed — cannot verify the pin is fresh; re-pin + rerun',
+      );
+    }
+  }
+
+  const pinAges: number[] = [];
+  if (checkpointAgeRaw !== undefined) {
+    if (
+      typeof checkpointAgeRaw === 'number' &&
+      Number.isFinite(checkpointAgeRaw) &&
+      checkpointAgeRaw >= 0
+    ) {
+      pinAges.push(checkpointAgeRaw);
+    } else if (checkpointAgeRaw === Number.POSITIVE_INFINITY) {
+      pinAges.push(Number.POSITIVE_INFINITY);
+    } else {
+      add(
+        'yellow:pin-age-invalid',
+        'YELLOW',
+        `checkpoint age ${describeValue(checkpointAgeRaw)} is invalid — cannot verify the pin is fresh; re-pin + rerun`,
+      );
+    }
+  }
+  if (pinnedAtRaw !== undefined) {
+    const pinnedMs = parsePinnedAt(pinnedAtRaw);
     if (pinnedMs === null) {
       add(
         'yellow:pin-unparseable',
         'YELLOW',
-        `pin time ${JSON.stringify(opts.pinnedAt)} is unparseable — cannot verify the pin is fresh; re-pin + rerun`,
+        `pin time ${describeValue(pinnedAtRaw)} is unparseable — cannot verify the pin is fresh; re-pin + rerun`,
+      );
+    } else if (pinnedMs - now > FUTURE_PIN_SKEW_MS) {
+      add(
+        'yellow:pin-future',
+        'YELLOW',
+        `pin time is ${formatAge(pinnedMs - now)} in the future — cannot verify the pin is fresh; re-pin + rerun`,
       );
     } else {
-      pinAgeMs = now - pinnedMs;
+      pinAges.push(Math.max(0, now - pinnedMs));
     }
   }
-  // A future pin (clock skew) is not stale; only age beyond the budget is.
+  const pinAgeMs = pinAges.length > 0 ? Math.max(...pinAges) : null;
   if (pinAgeMs !== null && pinAgeMs > staleAfterMs) {
     add(
       'yellow:stale-pin',
       'YELLOW',
-      `stale pin: pinned checkpoint is ${formatAge(pinAgeMs)} old (> ${formatAge(staleAfterMs)}) — mainnet state has moved; re-pin + rerun`,
+      `stale pin: pinned checkpoint is ${
+        Number.isFinite(pinAgeMs) ? formatAge(pinAgeMs) : 'infinitely'
+      } old (> ${formatAge(staleAfterMs)}) — mainnet state has moved; re-pin + rerun`,
     );
   }
 
-  const ordered = [...triggers.values()].sort((a, b) =>
-    a.severity === b.severity ? 0 : a.severity === 'RED' ? -1 : 1,
-  );
-  const reasons = ordered.map((t) =>
-    t.count > 1 ? `${t.text} (×${t.count})` : t.text,
-  );
-  const color: StampColor = ordered.some((t) => t.severity === 'RED')
-    ? 'RED'
-    : ordered.length > 0
-      ? 'YELLOW'
-      : 'GREEN';
-
-  return { color, reasons, summary: STAMP_SUMMARIES[color] };
+  return finish();
 }
 
 const STAMP_EMOJI: Record<StampColor, string> = {
@@ -352,18 +565,27 @@ const STAMP_EMOJI: Record<StampColor, string> = {
 };
 
 export function formatStamp(stamp: Stamp): string {
-  // Fail closed on a malformed stamp: never render an unknown colour green.
-  const color: StampColor =
-    stamp && (stamp.color === 'GREEN' || stamp.color === 'YELLOW')
-      ? stamp.color
-      : 'RED';
-  const summary =
-    stamp && typeof stamp.summary === 'string' && stamp.summary !== ''
-      ? stamp.summary
-      : STAMP_SUMMARIES[color];
-  const reasons = Array.isArray(stamp?.reasons)
-    ? stamp.reasons.filter((r) => typeof r === 'string' && r !== '')
+  // Snapshot fields exactly once; fail closed on a malformed stamp:
+  // never render an unknown colour green, and a GREEN stamp carrying
+  // downgrade reasons is contradictory — render it YELLOW.
+  const rawColor =
+    stamp !== null && typeof stamp === 'object' ? stamp.color : undefined;
+  const rawSummary =
+    stamp !== null && typeof stamp === 'object' ? stamp.summary : undefined;
+  const rawReasons =
+    stamp !== null && typeof stamp === 'object' ? stamp.reasons : undefined;
+  const reasons = Array.isArray(rawReasons)
+    ? rawReasons
+        .filter((r): r is string => typeof r === 'string' && r.trim() !== '')
+        .map((r) => r.replace(/\s+/g, ' ').trim())
     : [];
+  let color: StampColor =
+    rawColor === 'GREEN' || rawColor === 'YELLOW' ? rawColor : 'RED';
+  if (color === 'GREEN' && reasons.length > 0) color = 'YELLOW';
+  const summary =
+    typeof rawSummary === 'string' && rawSummary.trim() !== '' && color === rawColor
+      ? rawSummary.replace(/\s+/g, ' ').trim()
+      : STAMP_SUMMARIES[color];
   const head = `${STAMP_EMOJI[color]} ${color} — ${summary}`;
   return reasons.length === 0
     ? head

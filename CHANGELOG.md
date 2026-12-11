@@ -6,60 +6,134 @@ All notable changes to ForkSUI are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Professional README/docs/license/walkthrough, test matrix, gap audit.
+- Oracle/autoseed/trace/impact/upgrade hardening with tests.
+
+### Fixed
+- Stamp fail-closed, loopback redirect, expectAbort false positives,
+  tx-bytes sender/gas-owner taint, report stamp recomputation,
+  address-seeding retention fence (explicit seedObjects in e2e).
+
+
+### Added
+
+- Repository and packaging polish: `NOTICE.md` (Mysten `sui-fork` /
+  Simulacrum and `@mysten/sui` Apache-2.0 attribution; ForkSUI is not
+  affiliated with Mysten Labs), `SECURITY.md`, `CONTRIBUTING.md`,
+  `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1), GitHub issue/PR
+  templates, and `package.json` homepage/repository/bugs metadata.
+
 ## [0.1.0] - 2026-12-11
 
-First release. ForkSUI by SuiZero: an exact mainnet fork for Sui, wrapping
-Mysten's `sui-fork` engine (pinned `mysten/sui-tools:mainnet-v1.85.3`,
-`sui-fork 1.85.3`) behind a security-researcher CLI, SDK, test runner, and
-report exporter.
+First release. ForkSUI by SuiZero: a mainnet-fork test system for Sui,
+wrapping Mysten's `sui-fork` engine (pinned
+`mysten/sui-tools:mainnet-v1.85.3`, `sui-fork 1.85.3`; SDK
+`@mysten/sui 1.45.2`) behind a security-researcher CLI, SDK, test runner,
+and report exporter. Verified at release: strict `tsc` clean, 300 unit
+tests passing (4 e2e-guarded skips), 39/39 real-fork e2e tests at pinned
+checkpoint 354795672, and a clean-directory `npm pack` install +
+quickstart run.
 
 > Exact state, exact execution — not exact network, time, randomness, or economics.
 
 ### Added
 
-- **Engine adapter** — digest-pinned engine acquisition (`forksui engine
-  pull`, extracted from the pinned `mysten/sui-tools` image layer, sha256
-  verified, no Docker required), checkpoint-pinned fork start/stop/status,
-  clock warp, and checkpoint advance. Loopback-only RPC guard:
-  `MainnetRefusalError` for any non-loopback endpoint.
+- **Engine adapter** (`forksui/engine`) — digest-pinned engine acquisition
+  (`forksui engine pull`, extracted from the pinned `mysten/sui-tools`
+  image layer over the registry API, sha256 verified, no Docker required),
+  checkpoint-pinned fork start/stop/status, clock warp, and checkpoint
+  advance. Loopback-only RPC guard: `MainnetRefusalError` for any
+  non-loopback endpoint, covered by a permanent test. Seed-manifest
+  helpers: auto-seed suggestions, seed validation/cost guard, and
+  missing-seed error classification.
 - **CLI** (`forksui`) — `init`, `start`, `stop`, `status`, `warp`,
-  `advance`, `test`, `run`, `report`, `doctor`, `engine pull|status`;
-  `--json` output; `forksui.toml` config (network, checkpoint, port,
-  seed addresses/objects, whale); state under `.forksui/`.
-- **SDK** (`forksui`) — `createFork`, impersonation via `fork.as(address)`
-  (empty-signature execution, input checks preserved), `fork.ephemeral()`,
-  `fork.deal()`, `fork.warp()`, `fork.advanceCheckpoint()`,
-  `fork.snapshot()` / `fork.revert()`, and `expectAbort` / `expectEvent` /
-  `expectBalance` assertions. Every privileged operation is recorded in a
+  `advance`, `test`, `run`, `publish`, `report`, `doctor`,
+  `engine pull|status`; `--json` output on every command; exit codes
+  `0` ok / `1` test failure / `2` usage / `3` infrastructure /
+  `4` seed-or-abort; `forksui.toml` config (network, checkpoint, port,
+  seed addresses/objects, whale) with schema validation; state under
+  `.forksui/` (`data/`, `state.json`, `runs/`, `bin/`).
+- **SDK** (`forksui`) — `createFork` (attach to a running loopback fork or
+  own the engine), impersonation via `fork.as(address)` (empty-signature
+  execution, input/ownership/capability checks preserved),
+  `fork.ephemeral()`, `fork.deal()` (whale-funded transfer, not minting),
+  `fork.warp()`, `fork.advanceCheckpoint()`, `fork.snapshot()` /
+  `fork.revert()` (owned-engine mode), `fork.phase('setup'|'exploit')`,
+  and `expectAbort` / `expectEvent` / `expectBalance` assertions plus
+  impact assertions (`expectDrain`, `expectFrozen`, `expectBricked`,
+  balance-delta measurement). Every privileged operation is recorded in a
   taint journal tagged by setup vs. exploit phase.
+- **Mainnet-equivalence stamp** (`forksui/stamp`) — GREEN / YELLOW / RED
+  computed from the taint journal on every `test`/`run`, stored in the run
+  record and printed at the top of the report. Fail-closed: unknown
+  exploit steps stamp RED.
+- **Move publish-on-fork** (`forksui/move`, `forksui publish <dir> --as
+  <seeded-addr>`) — compiler-only build (`sui move build`, never
+  `sui client publish`), Publish PTB submitted by ForkSUI, fork-local
+  record in `.forksui/Pub.fork.toml`, `Published.toml` hash-guarded,
+  UpgradeCap handling, PTB helpers (`resolveObjectArg`, `clockArg`,
+  `moveCall`). Executed end-to-end in `examples/move-counter`. Upgrade
+  helpers are unit-tested; no live upgrade e2e yet, and custom upgrade
+  policies are not supported.
 - **Test runner** (`forksui/test`) — discovers `*.fork.js` / `*.fork.mjs`
-  modules exporting `async (fork, t) => {}` and runs them against the fork.
+  modules exporting `async (fork, t) => {}` and runs them against the
+  fork, with the stamp printed per run.
 - **Report export** — run records under `.forksui/runs/` and
-  `forksui report` Markdown with pinned checkpoint, exact rerun command,
-  transaction journal, setup-vs-exploit taint split, balance table,
-  proves / does-not-prove section, and the mandatory fidelity footer.
+  `forksui report` Markdown with stamp header, pinned checkpoint, exact
+  rerun command, transaction journal, setup-vs-exploit taint split,
+  balance table, proves / does-not-prove section, and the mandatory
+  fidelity footer. A draft for human verification before filing — not a
+  submission by itself.
+- **Balance proxy** (`forksui/proxy`) — synthesized balance reads over the
+  surface that works on the fork (stock `getBalance`/`getCoins` throw
+  against `sui-fork`), with loud `UnseededAddressError` instead of silent
+  empty results. `getCoinInfo` decimals are unknown for non-SUI coins.
+- **Oracle helpers** (`forksui/oracle`) — price-staleness checks against
+  fork time, stale-oracle abort detection, refresh planning, and a
+  seed-closure checklist for oracle-dependent protocols.
 - **Examples** — `examples/basic.fork.js`,
-  `examples/impersonate-warp.fork.js`.
-- **Templates** — `templates/attacker-package/` placeholder Move package.
+  `examples/impersonate-warp.fork.js`, and `examples/move-counter/`
+  (publish → create/increment → abort assertions → Clock warp → real-SUI
+  vault deposit, asserted from object state).
+- **Templates** — `templates/attacker-package/`,
+  `templates/flash-loan/` (hot-potato receiver skeleton), and
+  `templates/fake-coin/` (mintable hostile-token coin), all publishable
+  onto a fork via `forksui publish`.
+- **Docs** — `docs/quickstart.md`, `docs/config.md`,
+  `docs/examples-guide.md`, `docs/fidelity-audit.md`; benchmark script
+  `scripts/bench.mjs` (measured at release on the build VM: cold boot
+  2.60 s, ~55 MiB RSS — measured numbers, not guarantees).
 
 ### Known gaps (honest list, see README)
 
 - No epoch advance in the stock engine: warp moves the Clock (`0x6`) only —
   `ctx.epoch()`, validator rotation, JWKs, deny-list, reference gas price,
-  and reward distribution do not move.
+  and reward distribution do not move. Epoch-gated bugs (e.g. reward
+  distribution, Walrus epoch) cannot be proven end-to-end today.
 - Validator set is fictional on the fork (one local validator): staking
   rewards, exchange rates, and total stake are fork artifacts.
-- Randomness (`0x8`) has no DKG on the fork: frozen/predictable.
+- Randomness (`0x8`) has no DKG on the fork: frozen/predictable. A fork
+  "win" proves the payout path, not exploitability.
 - Enumeration and balances are seed-bounded: unseeded addresses enumerate
-  silently empty, and the stock balance APIs (`getBalance`/`getCoins`) are
-  broken against the fork — seed what you read, and use the SDK's
-  balance helpers.
+  silently empty at the engine level, and the stock balance APIs
+  (`getBalance`/`getCoins`) are broken against the fork — seed what you
+  read, and use the SDK helpers / balance proxy.
+- No consensus: ordering is serial and author-chosen; absence of a race
+  on the fork proves nothing. SUI-denominated costs are indicative only.
+- `deal` is limited to coin-object totals (address balance is
+  unsplittable) and needs a seeded whale; snapshot/revert is
+  stop-copy-restart, owned-engine mode only (attach mode throws).
 - External systems are not forked: bridges, Walrus epoch/committee, oracle
   keepers, Seal key servers, anything off-chain.
-- Attacker-package publish/upgrade is a template placeholder in 0.1.0, not
-  yet a first-class SDK subsystem. Never use `sui client publish` against a
-  fork — it believes the fork is mainnet and can overwrite your real
-  `Published.toml` `[mainnet]` entry.
+- macOS native engine binary: the pinned upstream image is Linux (arm64
+  pull unpinned) — on a Mac use a Linux VM/CI or `FORKSUI_ENGINE` with a
+  native build; `forksui doctor` flags this.
+- Reproducibility depends on upstream checkpoint retention; an aged pin
+  may need an archive provider.
+- Never use `sui client publish` against a fork — it believes the fork is
+  mainnet and can overwrite your real `Published.toml` `[mainnet]` entry.
+  Use `forksui publish`. Never point real keys at a fork.
 
-[Unreleased]: https://keepachangelog.com/en/1.1.0/
-[0.1.0]: https://keepachangelog.com/en/1.1.0/
+[Unreleased]: https://github.com/kaveyjoe/ForkSUI/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/kaveyjoe/ForkSUI/releases/tag/v0.1.0

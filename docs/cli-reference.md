@@ -1,0 +1,432 @@
+# ForkSUI CLI reference
+
+`forksui` 0.1.0 — mainnet-fork testing for Sui.
+
+> Exact state, exact execution — not exact network, time, randomness, or
+> economics.
+
+This reference is grounded in `src/cli/main.ts` and `src/cli/publish-cmd.ts`
+(and verified against `node bin/forksui --help`). Configuration keys are in
+[configuration.md](configuration.md); the programmatic API is in
+[sdk-reference.md](sdk-reference.md); cheatcode semantics and the stamp are in
+[cheatcodes.md](cheatcodes.md).
+
+## Synopsis
+
+```text
+forksui [--json] <command> [options]
+
+Commands:
+  init [--checkpoint N] [--port P] [--network X] [--force]
+                        write forksui.toml + .forksui/ layout
+  start                 start the fork (prints the fidelity banner)
+  stop                  stop the fork (idempotent)
+  status                fork status (exit 3 when not running)
+  warp <seconds>        advance fork clock
+  advance               advance one checkpoint
+  test [dir] [--no-isolation]
+                        run *.fork.js tests (default: tests/ or .)
+  publish <dir> --as <addr>
+                        publish a Move package onto the fork (never mainnet)
+  run <file>            run a module: export default async (fork) => {}
+  report [--out <file>] regenerate Markdown report from latest run
+                        (--out - prints to stdout)
+  doctor                check node, engine binary, config, port
+  engine pull           download the pinned sui-fork engine
+  engine status         engine binary + pin status
+
+Global: --json (machine-readable stdout), --help, --version
+```
+
+There is no `impersonate`, `deal`, or `trace` CLI command — those are SDK
+operations (`fork.as`, `fork.deal`; see [cheatcodes.md](cheatcodes.md)).
+
+## Global behaviour
+
+### Working directory and config
+
+Every command operates on the **current working directory**: it reads
+`<cwd>/forksui.toml` if present (otherwise built-in defaults:
+`network = "mainnet"`, `port = 9000`, no checkpoint pin, no seeds, no whale)
+and keeps state under `<cwd>/.forksui/`. There is no `--config`, `--cwd`, or
+`--port` override on commands other than `init`; change `forksui.toml` (see
+[configuration.md](configuration.md)).
+
+A malformed `forksui.toml` is a usage error (exit 2) on every command that
+loads it, with a `forksui.toml:<line>:` message.
+
+### `--json`
+
+`--json` may appear **anywhere** in argv (`forksui --json status`,
+`forksui status --json` are equivalent); all occurrences are stripped before
+command parsing. In JSON mode:
+
+- stdout carries exactly one JSON object. Success objects have `"ok": true`
+  plus the command-specific fields documented below.
+- Errors are `{"ok": false, "error": {"exitCode": N, "message": "..."}}` on
+  stdout (the message includes any `fix:` guidance the classifier attached),
+  and the process exit code is still `N`. Two commands have bespoke failure
+  shapes instead: `status` when not running prints
+  `{"ok": false, "running": false}` (exit 3), `doctor` prints
+  `{"ok": false, "checks": [...]}` (exit 3), `engine status` with no binary
+  prints `{"ok": false, "installed": false, ...}` (exit 3), and a failing
+  `run` prints `{"ok": false, "error": {...}, "recordPath": ..., "reportPath": ...}`.
+- The fidelity banner (on `start`, and on `test`/`run` when they boot a fork
+  themselves) moves to **stderr** so stdout stays parseable; it is also a
+  `fidelity` field in the `start` JSON object.
+
+### `--help` / `-h` / `help`, `--version` / `-v` / `version`
+
+- `forksui --help`, `forksui -h`, and `forksui help` print the synopsis above
+  to stdout, exit 0. With `--json` they print
+  `{"ok": true, "version": "0.1.0", "usage": "<synopsis>"}`.
+- **There is no per-command help.** `--help`/`-h` anywhere after a command
+  (`forksui init --help`, `forksui publish --help`) prints the same global
+  synopsis and exits 0 without running the command. This document is the
+  per-command reference.
+- `forksui --version`, `-v`, and `version` print `forksui 0.1.0`
+  (`{"ok": true, "version": "0.1.0"}` with `--json`), exit 0.
+- No command at all prints the synopsis to stderr, exit 2. An unknown command
+  prints `forksui: unknown command "<cmd>"` plus the synopsis to stderr,
+  exit 2.
+
+### Option parsing rules
+
+Commands that take options accept both `--flag value` and `--flag=value`.
+Boolean flags reject a value (`--force=x` is a usage error). Unknown long
+options and any unknown short option (`-x`) are usage errors (exit 2) that
+print the synopsis. `--` ends option parsing; everything after it is a
+positional argument. `publish` has its own parser with the same rules for
+`--as` / `--as=<addr>` (see below).
+
+### Exit codes
+
+| Code | Meaning | Typical causes |
+| --- | --- | --- |
+| 0 | ok | Command succeeded. Includes `stop` when nothing was running, `start` when the fork was already running, `doctor` with warnings but no failures. |
+| 1 | test/script failure | `test` with ≥1 failing test; `run` whose module threw (unless the throw classifies as seed/abort, which is 4). |
+| 2 | usage | Unknown command/option, missing/invalid argument, malformed `forksui.toml`, missing test directory / run file / Move package directory. |
+| 3 | infra | Engine binary not found, fork not running (`status`, `warp`, `advance`), port held by another process (`doctor`), no run records yet (`report`), `init` when `forksui.toml` already exists without `--force`, non-loopback refusal, engine failed to start/answer. |
+| 4 | seed/abort | Seed-scope failures (unseeded address/object, seed-manifest mismatch, whale cannot fund `deal()`), and Move aborts escaping `run`/`publish`/fork start. |
+
+Errors thrown inside commands are classified (`src/cli/errors.ts`) by name,
+errno, and message patterns; recognised failures append a paste-ready
+`fix:` block (exact command or `forksui.toml` snippet) to the message. In
+human mode the error goes to stderr; stdout is left for results.
+
+## Commands
+
+### `forksui init [--checkpoint N] [--port P] [--network X] [--force]`
+
+Writes `forksui.toml` in the current directory, creates the `.forksui/`
+layout (`data/`, `runs/`, `bin/`, plus a `.forksui/.gitignore` containing
+`*`), and — only if no `tests/` directory exists yet — writes a runnable
+smoke test at `tests/smoke.fork.js`.
+
+| Flag | Value | Default | Notes |
+| --- | --- | --- | --- |
+| `--checkpoint N` | safe integer, `>= 0` | *(omitted)* | Pin for reproducible reports. Omitted = a commented-out example line is written and the engine forks the latest checkpoint at boot. |
+| `--port P` | integer 1–65535 | `9000` | Loopback RPC port written to the config. |
+| `--network X` | string | `"mainnet"` | Written verbatim. `init` does not validate it against the `mainnet`/`testnet`/`devnet` enum — a typo boots wrong later, so check it (see [configuration.md](configuration.md#network)). |
+| `--force` | boolean | off | Overwrite an existing `forksui.toml`. Without it, an existing file is an **infra error (exit 3)**: `forksui.toml already exists (use --force to overwrite)`. |
+
+Seeds and whale are always written empty/commented — edit the file to add
+`seed_addresses`, `seed_objects`, and `whale` before starting (seeding is a
+correctness surface; see [configuration.md](configuration.md#seeding--the-correctness-surface)).
+`--force` rewrites the whole file from the flags, discarding existing seeds.
+
+Human output lists what was created and the next steps. `--json`:
+`{"ok": true, "configPath", "stateDir", "example" (path or null), "config":
+{"network", "port", "seedAddresses", "seedObjects", ...}}` — `checkpoint` and
+`whale` keys appear only when set.
+
+Exit: 0; 2 on bad flags/values or a positional argument; 3 if the config
+already exists without `--force`.
+
+### `forksui start`
+
+Starts the fork from `forksui.toml` (or defaults, with a stderr note when no
+config file exists) and prints the fidelity banner first — always, in both
+output modes (stderr in JSON mode).
+
+- Requires the engine binary; if none is found it fails with exit 3 and the
+  `forksui engine pull` / `FORKSUI_ENGINE` guidance.
+- **Idempotent**: if a fork is already answering on the configured port, it
+  prints `Fork already running.` plus status and exits 0. (If that fork is
+  pinned at a different checkpoint than the config, the engine refuses to
+  adopt it silently — stop it or change port.)
+- The engine is spawned detached and outlives the CLI; `stop` finds it via
+  `.forksui/state.json`. Engine output goes to `.forksui/engine.log`.
+- Seed failures during boot classify to exit 4; other boot failures to 3,
+  with the engine log tail in the message.
+
+Human output: `Fork started.` (or `Fork already running.`) then
+`rpc` / `epoch` / `checkpoint (forked at …)` / `time` / `pid` lines.
+`--json`: `{"ok": true, "running": true, "alreadyRunning": bool, "fidelity":
+"...", "status": {epoch, checkpoint, timestampMs, forkedAtCheckpoint, rpcUrl,
+pid?}}`.
+
+### `forksui stop`
+
+Stops the fork recorded in `.forksui/state.json` (SIGTERM, then SIGKILL after
+a grace period; state file removed on success). **Idempotent**: when nothing
+is running it prints `Fork is not running.` and exits 0. It refuses to kill a
+pid that no longer looks like `sui-fork` (pid-reuse guard) and refuses to
+guess a pid when a fork answers but none is recorded (exit 3).
+
+`--json`: `{"ok": true, "running": false, "stopped": bool}` — `stopped` is
+false when nothing was running.
+
+### `forksui status`
+
+Prints the running fork's `rpc` / `epoch` / `checkpoint (forked at …)` /
+`time` / `pid`. When no fork is running it prints
+`Fork is not running. Start it with \`forksui start\`.` and exits **3**
+(JSON: `{"ok": false, "running": false}`). This makes `forksui status` safe
+to use as a shell probe. `--json` on success:
+`{"ok": true, "running": true, "status": {...}}`.
+
+Note: `checkpoint` is the fork's current local checkpoint (it advances as
+transactions seal); `forkedAtCheckpoint` is the mainnet pin. `epoch` is the
+epoch at the pin — warp does not advance it (see [cheatcodes.md](cheatcodes.md)).
+
+### `forksui warp <seconds>`
+
+Advances the fork Clock (`0x6`) by `<seconds>` — a positive number, fractions
+allowed (rounded to whole milliseconds, minimum 1 ms). Clock only: epoch,
+validators, rewards, and reference gas price do **not** move, and oracle
+prices get *more* stale, not less.
+
+Requires a running fork (exit 3 otherwise, with start guidance) and the
+engine binary. Exactly one positional argument; a missing/extra argument or a
+non-positive/non-numeric value is exit 2. (A negative value like `-5` is
+parsed as an unknown option and also exits 2.)
+
+Human output: `Warped <seconds>s (digest …).` plus status lines.
+`--json`: `{"ok": true, "warpedSeconds", "digest" (or null), "status"}`.
+
+CLI warp is outside any test's phase tagging — it moves the clock for
+whatever runs next on that fork. Inside a test, prefer `fork.warp()` so the
+step is taint-logged under the right phase.
+
+### `forksui advance`
+
+Seals one new local checkpoint without advancing the Clock. Requires a
+running fork (exit 3 otherwise). No arguments. Human output:
+`Advanced one checkpoint.` plus status lines. `--json`:
+`{"ok": true, "status"}`. Post-fork checkpoint numbers are fork-local
+artifacts, not mainnet checkpoints.
+
+### `forksui test [dir] [--no-isolation]`
+
+Discovers and runs fork tests sequentially against one fork.
+
+- `[dir]` defaults to `tests/` if it exists, else `.`. A nonexistent
+  directory is exit 2. Discovery is recursive (skipping `node_modules`,
+  `.forksui`, `.git`, `dist`) and matches `*.fork.js`, `*.fork.mjs`, and
+  `*.fork.ts` (the last via Node ≥24 type stripping — erasable syntax only).
+  Files run in sorted path order. **No test files found is a failure**, never
+  a green run: the runner throws and the command exits non-zero (classified;
+  typically 3) after booting/acquiring the fork.
+- Each module either default-exports `async (fork, t) => {}`, default-exports
+  an array of entries, or exports a named `tests` array. Entries are
+  functions, `[name, fn]` pairs, or `{name, run}` / `{name, fn}` /
+  `{name, test}` objects. A module exporting none of these, or an import
+  failure, is a failed test with the reason — not a crash of the run.
+  `t` is the helper set from `forksui/test` (`t.assert`, `t.assertEqual`,
+  `t.expectAbort`, `t.expectEvent`, `t.expectBalance`, `t.expectObject`;
+  see [sdk-reference.md](sdk-reference.md#forksuitest--test-runner)).
+- **Fork acquisition**: if a fork is already running on the configured port,
+  the command attaches to it and leaves it running afterwards. Otherwise it
+  boots its own fork from `forksui.toml` (banner printed; engine binary
+  required, exit 3 without one) and closes it when done.
+- **Isolation**: per-test snapshot/revert is on by default **only when the
+  command booted the fork itself**. When attached to a `forksui start` fork,
+  isolation is off (snapshot/revert need an owned engine) and tests share
+  state. `--no-isolation` forces shared state in owned mode too — use it when
+  entries deliberately build on each other. A snapshot failure runs the test
+  un-isolated with a loud warning on the result; a revert failure fails the
+  test.
+- The runner never touches `fork.phase(...)`: tagging setup vs exploit is the
+  test author's explicit claim (see [cheatcodes.md](cheatcodes.md)).
+
+Output: `[PASS] name (gas: N, Xms)` / `[FAIL] name: detail` lines (gas and
+duration omitted when not measured — never fabricated; warnings always
+shown), a `N passed, M failed` summary, the mainnet-equivalence stamp, and
+the paths of the run record (`.forksui/runs/run-*.json`) and generated report
+(`.forksui/runs/run-*.md`). Both files are written even when tests fail.
+`--json`: `{"ok": true, "passed", "failed", "tests": [{name, ok, detail?,
+warning?, gasUsed?, durationMs?}], "attached": bool, "stamp": {color,
+reasons, summary}, "recordPath", "reportPath"}`. Note `"ok": true` means the
+command ran; test outcome is in `passed`/`failed` and the exit code.
+
+Exit: 0 when every test passes; 1 when any test fails; 2 for usage errors;
+3/4 for infra/seed failures while acquiring the fork.
+
+### `forksui run <file>`
+
+Runs one module against a fork: the file must **default-export a function**
+`(fork) => {}` (async or not). Unlike `test`, there is no `t` helpers
+argument and no named-`tests` form. Fork acquisition (attach vs boot, banner,
+close behaviour) is identical to `test`; there is no isolation flag.
+
+A missing file or a module without a function default export is exit 2,
+checked before any fork is acquired. The run always writes a run record and
+report (`.forksui/runs/run-*.json` / `.md`), pass or fail, and prints the
+stamp on success.
+
+Exit: 0 on success; 1 when the module throws; **4 when the throw classifies
+as a seed/abort failure** (e.g. an uncaught Move abort). `--json` success:
+`{"ok": true, "stamp", "file", "attached", "recordPath", "reportPath"}`;
+failure: `{"ok": false, "error": {"exitCode", "message"}, "recordPath",
+"reportPath"}`.
+
+### `forksui publish <dir> --as <addr>`
+
+Publishes a Move package onto the **already-running** fork, impersonating
+`<addr>` (empty signatures). It never starts or stops a fork, and it can
+never target mainnet: it attaches to `http://127.0.0.1:<port from
+forksui.toml>` and the SDK refuses non-loopback endpoints before any client
+exists. Start the fork first (`forksui start`); if nothing answers, the
+command fails with exit 3 and start guidance.
+
+- `<dir>` is the package directory containing `Move.toml` (relative to cwd
+  or absolute). Missing directory / missing `Move.toml` is exit 2.
+- `--as <addr>` is required, exactly once, and must be `0x` + 1–64 hex chars
+  (lowercased before use). The address must be seeded and funded on the fork
+  (e.g. via `seed_addresses`) — it pays publish gas from its coin objects
+  plus address balance. Missing/invalid/duplicate `--as` is exit 2.
+- Compilation uses the Sui CLI as **compiler only**
+  (`sui move build --dump-bytecode-as-base64 --no-tree-shaking --build-env
+  mainnet`, retrying without `--build-env` on old CLIs). ForkSUI never runs
+  `sui client publish`. Binary discovery: `$FORKSUI_SUI`, then `sui` on
+  `PATH` (see [configuration.md](configuration.md#environment-variables)).
+  If compilation creates or modifies `<dir>/Published.toml`, the command
+  refuses — that file is your real mainnet deployment record.
+- The publish record is appended to `.forksui/Pub.fork.toml`. The package ID
+  is a fork-local artifact, not a mainnet deployment; linkage is against the
+  real mainnet framework and dependencies at the pin.
+
+Human output: `Published <dir> on the fork (fork-local only — not mainnet).`
+plus `packageId`, `upgradeCapId` (when found), `digest`, `publisher`, `rpc`,
+and `record` lines. `--json`: `{"ok": true, "packageId", "upgradeCapId"
+(or null), "digest" (or null), "publisher", "dir", "rpcUrl", "recordPath"
+(or null), "note": "fork-local publish; not a mainnet deployment"}`.
+
+Exit: 0; 2 usage (bad/missing args, no such package); 3 infra (fork
+unreachable, compiler/module missing, non-loopback refusal); 4 when the
+publish transaction aborts.
+
+Note: `publish` does not write a run record or stamp — the impersonation is
+setup for whatever test you run next, and that test's journal is what gets
+stamped. Publishing from inside a test (`publishPackage` from `forksui/move`)
+keeps it inside the journal instead.
+
+### `forksui report [--out <file>]`
+
+Regenerates the Markdown report from the **latest** run record in
+`.forksui/runs/` (newest `*.json` by modification time). It does not need a
+running fork and does not re-run anything.
+
+- Default output path: the record path with `.json` replaced by `.md`
+  (overwritten).
+- `--out <file>` writes there instead (relative to cwd or absolute;
+  `--out=<file>` also works).
+- `--out -` prints the Markdown to stdout. With `--json` it prints
+  `{"ok": true, "recordPath", "markdown"}` instead.
+- No run records yet is exit 3: `no run records yet — run \`forksui test\`
+  or \`forksui run <file>\` first`. An unreadable/corrupt latest record is
+  also exit 3.
+
+`--json` (file mode): `{"ok": true, "recordPath", "reportPath"}`.
+
+### `forksui doctor`
+
+Runs a health board and prints one line per check (`✓` ok, `!` warn, `✗`
+fail), then `Doctor: ready.` or `Doctor: N problem(s) to fix.`
+
+| Check | ok | warn | fail |
+| --- | --- | --- | --- |
+| `node` | Node ≥24 | Node 20–23 (`ForkSUI targets Node 24`) | Node <20 |
+| `config` | `forksui.toml` present and parses (detail shows network/port/checkpoint/seed counts) | no `forksui.toml` — defaults in use | config file fails to parse |
+| `engine binary` | binary found (detail shows path + pinned tag) | — | not found, or engine module failed to load |
+| `rpc loopback` | configured port forms a loopback URL | — | loopback assertion failed |
+| `port` | free, or in use by the running fork | — | in use by another process |
+| `state dir` | `.forksui/` exists and is writable | does not exist yet (init/start creates it) | exists but not writable |
+
+Warnings do not fail doctor. Exit: 0 when no check fails; 3 otherwise.
+`--json`: `{"ok": bool, "checks": [{"name", "status": "ok"|"warn"|"fail",
+"detail"}]}`.
+
+What doctor does **not** do in 0.1.0: it does not run the semantic config
+validator (`validateConfig` — e.g. whale-not-seeded, non-mainnet network,
+unpinned checkpoint produce no doctor warning), does not execute the engine
+binary to verify its version/architecture, and does not check for the Sui
+compiler CLI. A green doctor means "ready to try `start`", not "the config
+means what you think" — read [configuration.md](configuration.md) for the
+semantic rules.
+
+### `forksui engine pull`
+
+Downloads the pinned `sui-fork` engine into `.forksui/bin/` **without
+Docker**: anonymous Docker Hub registry token → `mysten/sui-tools` image
+manifest → the layer containing `usr/local/bin/sui-fork` → sha256
+verification against the pin → extract just that file. On amd64 the pin is
+tag `mainnet-v1.85.3` with pinned manifest and layer digests; on arm64 the
+`-arm64` tag suffix is used and layers are checked against their own
+manifest digests (no arm64 digests are pinned yet). Needs network access to
+Docker Hub. Progress (`Pulling pinned engine …`) goes to stderr in human
+mode.
+
+Human output: `Engine installed: <path>`, `version:`, `digest:`.
+`--json`: `{"ok": true, "path", "version", "digest", "pin": {"tag",
+"manifestDigest", "layerDigest"}}`.
+
+Exit: 0; 2 on extra arguments; 3 on download/verification failure
+(classified). `engine pull` creates the `.forksui/` layout if needed and
+works without a `forksui.toml`.
+
+### `forksui engine status`
+
+Reports the discovered engine binary, its `--version` output (first line;
+`unknown` if the binary does not answer `--version` within 5 s), the pinned
+tag, and whether a fork is currently running on the configured port.
+
+Human output when installed: `engine:` / `version:` / `pinned:` / `fork:`
+lines; when not: `engine:  not installed — run \`forksui engine pull\`` plus
+`pinned:`. `--json`: `{"ok": bool, "installed": bool, "path" (or null),
+"version" (or null), "pin": {...}, "forkRunning": bool}`.
+
+Exit: 0 when a binary is installed; **3 when none is found**. `forksui
+engine` with no or an unknown subcommand is exit 2
+(`usage: forksui engine pull|status`).
+
+Binary discovery order (shared by all commands): explicit path (SDK only) →
+`$FORKSUI_ENGINE` → `./.forksui/bin/sui-fork` → `~/.forksui/bin/sui-fork` →
+`sui-fork` on `PATH`. A set-but-not-executable `$FORKSUI_ENGINE` returns
+"not found" rather than silently falling through to a different binary — fix
+or unset it. See [configuration.md](configuration.md#environment-variables).
+
+## Files the CLI reads and writes
+
+| Path | Written by | Notes |
+| --- | --- | --- |
+| `forksui.toml` | `init` | Commit it — pin + seeds are part of the proof. |
+| `.forksui/data/` | engine (`start`, owned `test`/`run`) | Fork chain data; persists across stop/start. Contains the immutable seed manifest: changing checkpoint/network/seeds against existing data does not re-fork in place — stop and move `data/` aside. |
+| `.forksui/state.json` | `start` (and warp/advance refresh) | pid, rpcUrl, port, network, checkpoints, seeds. Removed by `stop`. |
+| `.forksui/engine.log` | engine spawn | Appended across starts; first place to look on boot failure. |
+| `.forksui/runs/run-*.json` / `.md` | `test`, `run`, `report` | Run record + generated report. |
+| `.forksui/bin/sui-fork` | `engine pull` | Pinned engine binary. |
+| `.forksui/Pub.fork.toml` | `publish` | Fork-local publish records. Never `Published.toml`. |
+| `.forksui/.gitignore` | `init`/`start`/`test`/`run`/`engine pull` layout step | Contains `*` so state is never committed by accident. |
+| `tests/smoke.fork.js` | `init` (only when `tests/` did not exist) | Starter smoke test. |
+
+Snapshot data for SDK-owned forks lives beside the data dir as
+`<dataDir>.snapshots/<id>` (`.forksui/data.snapshots/` by default).
+
+## Environment variables
+
+The CLI itself reads two: `FORKSUI_ENGINE` (engine binary path) and
+`FORKSUI_SUI` (Sui compiler path, for `publish`). Full semantics, discovery
+order, and the example-only variables are in
+[configuration.md](configuration.md#environment-variables).

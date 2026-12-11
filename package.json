@@ -1,7 +1,10 @@
 {
-  "author": "SuiZero team",
+  "author": "Bibek Kandel (SuiZero)",
   "bin": {
     "forksui": "bin/forksui"
+  },
+  "bugs": {
+    "url": "https://github.com/kaveyjoe/ForkSUI/issues"
   },
   "dependencies": {
     "@mysten/sui": "1.45.2"
@@ -15,13 +18,41 @@
     "node": ">=20"
   },
   "exports": {
-    ".": "./dist/sdk/index.js",
-    "./test": "./dist/runner/index.js",
-    "./move": "./dist/move/index.js",
-    "./stamp": "./dist/stamp/index.js",
-    "./proxy": "./dist/proxy/index.js",
-    "./oracle": "./dist/oracle/index.js",
-    "./engine": "./dist/engine/index.js"
+    ".": {
+      "types": "./dist/sdk/index.d.ts",
+      "default": "./dist/sdk/index.js"
+    },
+    "./test": {
+      "types": "./dist/runner/index.d.ts",
+      "default": "./dist/runner/index.js"
+    },
+    "./move": {
+      "types": "./dist/move/index.d.ts",
+      "default": "./dist/move/index.js"
+    },
+    "./stamp": {
+      "types": "./dist/stamp/index.d.ts",
+      "default": "./dist/stamp/index.js"
+    },
+    "./proxy": {
+      "types": "./dist/proxy/index.d.ts",
+      "default": "./dist/proxy/index.js"
+    },
+    "./oracle": {
+      "types": "./dist/oracle/index.d.ts",
+      "default": "./dist/oracle/index.js"
+    },
+    "./engine": {
+      "types": "./dist/engine/index.d.ts",
+      "default": "./dist/engine/index.js"
+    },
+    "./report": {
+      "types": "./dist/report/index.d.ts",
+      "default": "./dist/report/index.js"
+    },
+    "./package.json": {
+      "default": "./package.json"
+    }
   },
   "files": [
     "bin",
@@ -40,8 +71,13 @@
     "tests",
     "README.md",
     "LICENSE",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "NOTICE.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md"
   ],
+  "homepage": "https://github.com/kaveyjoe/ForkSUI",
   "keywords": [
     "sui",
     "mainnet-fork",
@@ -58,12 +94,18 @@
   "license": "MIT",
   "main": "./dist/sdk/index.js",
   "name": "forksui",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kaveyjoe/ForkSUI.git"
+  },
   "scripts": {
     "build": "tsc",
     "start": "node bin/forksui start",
-    "test": "npm run build && node --test test/*.test.mjs"
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepack": "npm run build"
   },
   "type": "module",
   "types": "./dist/sdk/index.d.ts",
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "sideEffects": false
 }

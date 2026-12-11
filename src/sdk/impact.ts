@@ -5,14 +5,25 @@
 // assertions with failure messages that carry the numbers:
 //
 //   - drain:   expectDrain(before, after, minPct)   — funds left the victim
+//              (optional absolute floor / remaining cap, so 99% of dust
+//              cannot pass as a vault drain)
 //   - frozen:  expectFrozen(controlFn, exploitFn)   — a legit operation that
-//              worked in the control now fails after the exploit
+//              worked in the control now fails after the exploit (one probe
+//              or several: withdraw + deposit + liquidate all frozen)
 //   - bricked: expectBricked(fn)                    — an operation fails
 //              (weaker than expectFrozen: no control proves it ever worked)
+//   - delta:   expectBalanceDelta / expectBalanceGain / expectBalanceLoss
+//              — exact signed balance movement (attacker profit, victim loss)
+//   - works:   expectWorks(fn)                      — selectivity control:
+//              an unaffected operation still succeeds, so the freeze is
+//              targeted and not just a dead fork / broken setup
 //
-// plus balanceDelta(before, after) for exact bigint arithmetic, and async
-// wrappers (measureDelta / expectDrainBy) that read a balance around an
-// action.
+// plus balanceDelta(before, after) / drainedPct(before, after) for exact
+// bigint arithmetic, and async wrappers (measureDelta / expectDrainBy /
+// expectBalanceDeltaBy / expectBalanceGainBy / expectBalanceLossBy) that
+// read a balance around an action. Every assertion validates its claim
+// (thresholds, match pins) before running any supplied function, so a
+// malformed claim never fires the exploit first.
 //
 // This module is deliberately dependency-free and imports nothing from
 // ./index.js, so it can be re-exported from the SDK entry point without a
@@ -33,7 +44,10 @@
 /** A balance in the smallest unit (MIST for SUI): bigint, safe-integer, or decimal string. */
 export type BalanceLike = bigint | number | string;
 
-export type ImpactKind = 'drain' | 'frozen' | 'bricked' | 'delta';
+export type ImpactKind = 'drain' | 'frozen' | 'bricked' | 'delta' | 'works';
+
+/** A signed balance change: bigint, safe-integer, or signed decimal string. */
+export type SignedDeltaLike = bigint | number | string;
 
 /**
  * Thrown when an impact assertion does not hold. `kind` says which assertion
@@ -109,18 +123,236 @@ export function balanceDelta(before: BalanceLike, after: BalanceLike): bigint {
   return toBalance(after, 'after balance') - toBalance(before, 'before balance');
 }
 
+/**
+ * Coerce a SignedDeltaLike to a bigint. Unlike a balance, a delta may be
+ * negative; the same precision rules apply (no floats, unsafe integers,
+ * hex, or junk strings).
+ */
+export function toSignedDelta(value: SignedDeltaLike, what = 'expected delta'): bigint {
+  if (typeof value === 'bigint') return value;
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value)) {
+      throw new TypeError(
+        `ForkSUI: ${what} as a number must be a safe integer, got ${value} ` +
+          `(pass a bigint for large deltas)`,
+      );
+    }
+    return BigInt(value);
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^[+-]?\d+$/.test(trimmed)) {
+      throw new TypeError(
+        `ForkSUI: ${what} as a string must be a signed decimal integer, ` +
+          `got ${JSON.stringify(value)}`,
+      );
+    }
+    return BigInt(trimmed);
+  }
+  throw new TypeError(
+    `ForkSUI: ${what} must be a bigint, safe-integer number, or signed ` +
+      `decimal string, got ${typeof value}`,
+  );
+}
+
+function formatSigned(value: bigint): string {
+  return value > 0n ? `+${value}` : `${value}`;
+}
+
+// ---------------------------------------------------------------------------
+// Balance delta assertions
+// ---------------------------------------------------------------------------
+
+export interface BalanceDeltaResult {
+  before: bigint;
+  after: bigint;
+  /** after - before, exact bigint; positive = gained, negative = lost. */
+  delta: bigint;
+}
+
+export interface BalanceDeltaOptions extends ImpactOptions {
+  /**
+   * Allowed absolute deviation from the expected delta (default 0 = exact).
+   * For gas-noise on the measured account; keep it small and explicit —
+   * a loose tolerance can hide a shortfall in the claimed impact.
+   */
+  tolerance?: BalanceLike;
+}
+
+export interface ExpectBalanceDeltaResult extends BalanceDeltaResult {
+  expected: bigint;
+  /** delta - expected; 0n on an exact match. */
+  difference: bigint;
+  tolerance: bigint;
+}
+
+/**
+ * Assert the exact signed balance change:
+ *
+ *   expectBalanceDelta(attackerBefore, attackerAfter, 995_000n);
+ *   expectBalanceDelta(victimBefore, victimAfter, -995_000n, { label: 'victim' });
+ *
+ * `expected` is signed. `opts.tolerance` (default 0) permits a bounded
+ * deviation, e.g. for gas paid from the measured account. Returns the
+ * measured numbers for reporting.
+ */
+export function expectBalanceDelta(
+  before: BalanceLike,
+  after: BalanceLike,
+  expected: SignedDeltaLike,
+  opts?: BalanceDeltaOptions,
+): ExpectBalanceDeltaResult {
+  const beforeBal = toBalance(before, 'before balance');
+  const afterBal = toBalance(after, 'after balance');
+  const expectedDelta = toSignedDelta(expected);
+  const tolerance =
+    opts?.tolerance === undefined ? 0n : toBalance(opts.tolerance, 'tolerance');
+  const delta = afterBal - beforeBal;
+  const difference = delta - expectedDelta;
+  const result: ExpectBalanceDeltaResult = {
+    before: beforeBal,
+    after: afterBal,
+    delta,
+    expected: expectedDelta,
+    difference,
+    tolerance,
+  };
+  const deviation = difference < 0n ? -difference : difference;
+  if (deviation <= tolerance) return result;
+  throw new ImpactAssertionError(
+    'delta',
+    `ForkSUI expectBalanceDelta${labelPrefix(opts)}: expected balance delta ` +
+      `of ${formatSigned(expectedDelta)}` +
+      (tolerance > 0n ? ` (±${tolerance})` : '') +
+      `, but delta was ${formatSigned(delta)} ` +
+      `(before=${beforeBal}, after=${afterBal}, difference=${formatSigned(difference)})`,
+    { ...result },
+  );
+}
+
+export interface ExpectBalanceGainResult extends BalanceDeltaResult {
+  minGain: bigint;
+  /** delta - minGain; >= 0 on success. */
+  excess: bigint;
+}
+
+/**
+ * Assert the balance gained at least `minGain` — the attacker-profit half
+ * of a drain claim. `minGain` of 0 only proves "did not lose"; pass a
+ * positive floor to prove profit.
+ */
+export function expectBalanceGain(
+  before: BalanceLike,
+  after: BalanceLike,
+  minGain: BalanceLike,
+  opts?: ImpactOptions,
+): ExpectBalanceGainResult {
+  const beforeBal = toBalance(before, 'before balance');
+  const afterBal = toBalance(after, 'after balance');
+  const floor = toBalance(minGain, 'minGain');
+  const delta = afterBal - beforeBal;
+  const result: ExpectBalanceGainResult = {
+    before: beforeBal,
+    after: afterBal,
+    delta,
+    minGain: floor,
+    excess: delta - floor,
+  };
+  if (delta >= floor) return result;
+  const why =
+    delta < 0n
+      ? `balance fell by ${-delta} instead of gaining`
+      : delta === 0n
+        ? 'balance was unchanged'
+        : `only gained ${delta}`;
+  throw new ImpactAssertionError(
+    'delta',
+    `ForkSUI expectBalanceGain${labelPrefix(opts)}: expected a gain of at ` +
+      `least ${floor}, but ${why} (before=${beforeBal}, after=${afterBal}, ` +
+      `delta=${formatSigned(delta)}, shortfall=${floor - delta})`,
+    { ...result, shortfall: floor - delta },
+  );
+}
+
+export interface ExpectBalanceLossResult extends BalanceDeltaResult {
+  /** before - after; >= minLoss on success. */
+  loss: bigint;
+  minLoss: bigint;
+  /** loss - minLoss; >= 0 on success. */
+  excess: bigint;
+}
+
+/**
+ * Assert the balance lost at least `minLoss` in absolute terms — the
+ * victim half of a drain claim when a percentage alone would be dust.
+ * `minLoss` of 0 only proves "did not gain".
+ */
+export function expectBalanceLoss(
+  before: BalanceLike,
+  after: BalanceLike,
+  minLoss: BalanceLike,
+  opts?: ImpactOptions,
+): ExpectBalanceLossResult {
+  const beforeBal = toBalance(before, 'before balance');
+  const afterBal = toBalance(after, 'after balance');
+  const floor = toBalance(minLoss, 'minLoss');
+  const delta = afterBal - beforeBal;
+  const loss = beforeBal - afterBal;
+  const result: ExpectBalanceLossResult = {
+    before: beforeBal,
+    after: afterBal,
+    delta,
+    loss,
+    minLoss: floor,
+    excess: loss - floor,
+  };
+  if (loss >= floor) return result;
+  const why =
+    loss < 0n
+      ? `balance gained ${-loss} instead of losing`
+      : loss === 0n
+        ? 'balance was unchanged'
+        : `only lost ${loss}`;
+  throw new ImpactAssertionError(
+    'delta',
+    `ForkSUI expectBalanceLoss${labelPrefix(opts)}: expected a loss of at ` +
+      `least ${floor}, but ${why} (before=${beforeBal}, after=${afterBal}, ` +
+      `delta=${formatSigned(delta)}, shortfall=${floor - loss})`,
+    { ...result, shortfall: floor - loss },
+  );
+}
+
 // ---------------------------------------------------------------------------
 // expectDrain
 // ---------------------------------------------------------------------------
 
+export interface DrainOptions extends ImpactOptions {
+  /**
+   * Absolute floor on the drained amount, in addition to `minPct`. Stops
+   * "99% drained" of a dust balance from passing as a vault drain.
+   */
+  minDrained?: BalanceLike;
+  /**
+   * Cap on what may remain (`after`), in addition to `minPct`. Equivalent
+   * to a drained floor of `before - maxRemaining` when that is positive.
+   */
+  maxRemaining?: BalanceLike;
+}
+
 export interface DrainResult {
   before: bigint;
   after: bigint;
+  /** Alias of `after`: what is left in the victim. */
+  remaining: bigint;
   /** before - after; >= 0 on success. */
   drained: bigint;
   /** Drained share of `before` as a percentage (0-100), 6 decimal places. */
   drainedPct: number;
   minPct: number;
+  /** Minimum drained amount satisfying pct + floor + cap combined. */
+  requiredDrained: bigint;
+  /** requiredDrained - drained, floored at 0; 0n on success. */
+  shortfall: bigint;
 }
 
 /**
@@ -153,9 +385,47 @@ function validateMinPct(minPct: number): void {
 /** Drained percentage with 6 decimal places, computed in bigint (floor). */
 function drainedPctOf(before: bigint, drained: bigint): number {
   if (before === 0n) return 0;
-  // percent * 1e6, floored; drained may be negative on failure paths.
-  const scaled = (drained * 100_000_000n) / before;
+  // percent * 1e6, floored (bigint division truncates toward zero, so
+  // adjust the negative case — drained < 0 when the balance grew).
+  const numerator = drained * 100_000_000n;
+  let scaled = numerator / before;
+  if (numerator % before !== 0n && numerator < 0n) scaled -= 1n;
   return Number(scaled) / 1_000_000;
+}
+
+/**
+ * Drained share of `before` as a percentage with 6 decimal places, exact
+ * bigint arithmetic (floor). Negative when the balance grew. A zero
+ * `before` with a zero `after` is 0; zero `before` with funds appearing
+ * has no meaningful percentage and throws instead of inventing one.
+ */
+export function drainedPct(before: BalanceLike, after: BalanceLike): number {
+  const beforeBal = toBalance(before, 'before balance');
+  const afterBal = toBalance(after, 'after balance');
+  if (beforeBal === 0n) {
+    if (afterBal === 0n) return 0;
+    throw new TypeError(
+      `ForkSUI drainedPct: before balance is 0 but after is ${afterBal}, ` +
+        `so a drained percentage is undefined`,
+    );
+  }
+  return drainedPctOf(beforeBal, beforeBal - afterBal);
+}
+
+function parseDrainOptions(opts?: DrainOptions): {
+  minDrained?: bigint;
+  maxRemaining?: bigint;
+} {
+  return {
+    minDrained:
+      opts?.minDrained === undefined
+        ? undefined
+        : toBalance(opts.minDrained, 'minDrained'),
+    maxRemaining:
+      opts?.maxRemaining === undefined
+        ? undefined
+        : toBalance(opts.maxRemaining, 'maxRemaining'),
+  };
 }
 
 function formatPct(pct: number): string {
@@ -170,49 +440,81 @@ function formatPct(pct: number): string {
  *
  * The boundary is inclusive and exact: draining precisely minPct passes,
  * one smallest-unit short fails, at any balance magnitude. `minPct` may be
- * fractional (99.5, 0.1). A zero `before` can never prove a drain for
- * minPct > 0 (there was nothing to take), so it fails rather than passing
- * vacuously. Returns the measured numbers for reporting.
+ * fractional (99.5, 0.1). `opts.minDrained` adds an absolute floor and
+ * `opts.maxRemaining` a cap on what may be left, so a percentage of dust
+ * cannot pass. A zero `before` can never prove a drain for minPct > 0
+ * (there was nothing to take), so it fails rather than passing vacuously.
+ * Failure messages name the shortfall: how much more had to leave.
+ * Returns the measured numbers for reporting.
  */
 export function expectDrain(
   before: BalanceLike,
   after: BalanceLike,
   minPct: number,
-  opts?: ImpactOptions,
+  opts?: DrainOptions,
 ): DrainResult {
   validateMinPct(minPct);
+  const { minDrained, maxRemaining } = parseDrainOptions(opts);
   const beforeBal = toBalance(before, 'before balance');
   const afterBal = toBalance(after, 'after balance');
   const drained = beforeBal - afterBal;
-  const drainedPct = drainedPctOf(beforeBal, drained);
+  const pct = drainedPctOf(beforeBal, drained);
+
+  // Minimum drained satisfying the percentage, exact rational ceiling:
+  // drained / before >= minPct / 100  <=>  drained >= before*num/(100*den).
+  const { num, den } = decimalToRational(minPct);
+  const pctRequired =
+    beforeBal === 0n ? 0n : (beforeBal * num + 100n * den - 1n) / (100n * den);
+  let requiredDrained = pctRequired;
+  if (minDrained !== undefined && minDrained > requiredDrained) {
+    requiredDrained = minDrained;
+  }
+  if (maxRemaining !== undefined && beforeBal - maxRemaining > requiredDrained) {
+    requiredDrained = beforeBal - maxRemaining;
+  }
+  const shortfall = requiredDrained > drained ? requiredDrained - drained : 0n;
   const result: DrainResult = {
     before: beforeBal,
     after: afterBal,
+    remaining: afterBal,
     drained,
-    drainedPct,
+    drainedPct: pct,
     minPct,
+    requiredDrained,
+    shortfall,
   };
 
-  // drained / before >= minPct / 100
-  //   <=> drained * 100 * den >= before * num   (exact, no floats)
-  const { num, den } = decimalToRational(minPct);
   const ok =
     beforeBal === 0n
-      ? minPct === 0 && afterBal === 0n
-      : drained * 100n * den >= beforeBal * num;
+      ? minPct === 0 && afterBal === 0n && requiredDrained === 0n
+      : drained >= requiredDrained;
   if (ok) return result;
 
-  const why =
-    beforeBal === 0n
-      ? 'before balance is 0, so no drain can be demonstrated'
-      : afterBal > beforeBal
-        ? 'balance increased instead of draining'
-        : `only ${formatPct(drainedPct)}% drained`;
+  const reasons: string[] = [];
+  if (beforeBal === 0n) {
+    reasons.push('before balance is 0, so no drain can be demonstrated');
+  } else if (afterBal > beforeBal) {
+    reasons.push('balance increased instead of draining');
+  } else if (drained < pctRequired) {
+    reasons.push(`only ${formatPct(pct)}% drained`);
+  }
+  if (minDrained !== undefined && drained < minDrained) {
+    reasons.push(`drained ${drained} is below the absolute floor ${minDrained}`);
+  }
+  if (maxRemaining !== undefined && afterBal > maxRemaining) {
+    reasons.push(`remaining ${afterBal} exceeds the cap ${maxRemaining}`);
+  }
+  if (reasons.length === 0) reasons.push(`only ${formatPct(pct)}% drained`);
+  const needed =
+    requiredDrained > beforeBal
+      ? `needed drained >= ${requiredDrained}, which exceeds the before balance`
+      : `needed drained >= ${requiredDrained} (remaining <= ${beforeBal - requiredDrained})`;
   throw new ImpactAssertionError(
     'drain',
     `ForkSUI expectDrain${labelPrefix(opts)}: expected at least ` +
-      `${formatPct(minPct)}% drained, but ${why} ` +
-      `(before=${beforeBal}, after=${afterBal}, drained=${drained})`,
+      `${formatPct(minPct)}% drained, but ${reasons.join('; ')} ` +
+      `(before=${beforeBal}, after=${afterBal}, drained=${drained}, ` +
+      `shortfall=${shortfall}; ${needed})`,
     { ...result },
   );
 }
@@ -236,6 +538,75 @@ type Outcome =
   | { ok: false; error: any; message: string; abortCode?: bigint };
 
 /**
+ * Validate a `match` pin before any supplied function runs, so a malformed
+ * claim cannot fire the exploit/control first and only then complain.
+ */
+function validateMatch(match: number | string | RegExp | undefined, who: string): void {
+  if (match === undefined || match instanceof RegExp) return;
+  if (typeof match === 'number') {
+    if (!Number.isSafeInteger(match) || match < 0) {
+      throw new TypeError(
+        `ForkSUI ${who}: match as a number must be a non-negative safe ` +
+          `integer abort code, got ${match}`,
+      );
+    }
+    return;
+  }
+  if (typeof match === 'string') {
+    if (match.length === 0) {
+      throw new TypeError(`ForkSUI ${who}: match as a string must not be empty`);
+    }
+    return;
+  }
+  throw new TypeError(
+    `ForkSUI ${who}: match must be an abort code number, substring, or ` +
+      `RegExp, got ${typeof match}`,
+  );
+}
+
+function coerceAbortCode(raw: unknown): bigint | undefined {
+  if (typeof raw === 'bigint') return raw >= 0n ? raw : undefined;
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw >= 0 ? BigInt(raw) : undefined;
+  }
+  if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) {
+    return BigInt(raw.trim());
+  }
+  return undefined;
+}
+
+/**
+ * Pull a Move abort code out of the shapes failures actually arrive in:
+ * structured fields (including a `cause` chain), then common message
+ * spellings. A generic `error.code` is deliberately NOT read — that is
+ * usually an RPC/transport code, not a Move abort.
+ */
+function extractAbortCode(error: any, message?: string): bigint | undefined {
+  let current: any = error;
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth++) {
+    const code =
+      coerceAbortCode(current.abortCode) ??
+      coerceAbortCode(current.errorDetails?.abort?.abortCode) ??
+      coerceAbortCode(current.error?.abortCode) ??
+      coerceAbortCode(current.error?.errorDetails?.abort?.abortCode);
+    if (code !== undefined) return code;
+    current = current.cause;
+  }
+  if (message) {
+    const patterns = [
+      /abort(?:ed)?(?:\s+with)?\s+code[:\s]+(\d+)\b/i,
+      /abort_code[:=\s]+(\d+)\b/i,
+      /MoveAbort\([^)]*?,\s*(\d+)\s*\)/,
+    ];
+    for (const pattern of patterns) {
+      const found = pattern.exec(message);
+      if (found) return BigInt(found[1]);
+    }
+  }
+  return undefined;
+}
+
+/**
  * Does a resolved execute() result represent an aborted transaction? Actor
  * execution normally throws on abort, but some paths resolve with a failure
  * status; both shapes count as failure here (mirrors expectAbort).
@@ -254,20 +625,13 @@ function abortInfoOf(result: any): { message: string; abortCode?: bigint } | nul
       status.status === 'failed';
     if (!failed) continue;
     const error = status.error;
-    const abortCodeRaw =
-      error?.errorDetails?.abort?.abortCode ?? error?.abortCode ?? status.abortCode;
-    let abortCode: bigint | undefined;
-    if (abortCodeRaw !== undefined && abortCodeRaw !== null) {
-      try {
-        abortCode = BigInt(abortCodeRaw);
-      } catch {
-        abortCode = undefined;
-      }
-    }
     const description =
       (typeof error === 'string' ? error : error?.description) ??
       status.description ??
       'transaction aborted';
+    const abortCode =
+      extractAbortCode(error, typeof description === 'string' ? description : undefined) ??
+      coerceAbortCode(status.abortCode);
     return {
       message:
         `transaction aborted${abortCode !== undefined ? ` with abort code ${abortCode}` : ''}` +
@@ -284,16 +648,7 @@ async function runOutcome(fn: () => any): Promise<Outcome> {
     value = await fn();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const abortCodeRaw = (error as any)?.abortCode;
-    let abortCode: bigint | undefined;
-    if (abortCodeRaw !== undefined && abortCodeRaw !== null) {
-      try {
-        abortCode = BigInt(abortCodeRaw);
-      } catch {
-        abortCode = undefined;
-      }
-    }
-    return { ok: false, error, message, abortCode };
+    return { ok: false, error, message, abortCode: extractAbortCode(error, message) };
   }
   const abort = abortInfoOf(value);
   if (abort) {
@@ -309,12 +664,15 @@ function digestOf(value: any): string | undefined {
 
 function matchesFailure(outcome: Extract<Outcome, { ok: false }>, match: number | string | RegExp): boolean {
   if (typeof match === 'number') {
-    if (outcome.abortCode !== undefined) return outcome.abortCode === BigInt(match);
-    return new RegExp(`abort(?:ed)?(?:\\s+with)?\\s+code\\s+${match}\\b`, 'i').test(
-      outcome.message,
-    );
+    return outcome.abortCode !== undefined && outcome.abortCode === BigInt(match);
   }
-  if (match instanceof RegExp) return match.test(outcome.message);
+  if (match instanceof RegExp) {
+    // Clone without g/y: a global/sticky RegExp is stateful (lastIndex),
+    // so reusing the caller's object across probes could flip a match
+    // to a miss. The caller's RegExp is left untouched.
+    const flags = match.flags.replace(/[gy]/g, '');
+    return new RegExp(match.source, flags).test(outcome.message);
+  }
   return outcome.message.includes(match);
 }
 
@@ -341,6 +699,7 @@ export async function expectBricked(
   if (typeof fn !== 'function') {
     throw new TypeError(`ForkSUI expectBricked: fn must be a function, got ${typeof fn}`);
   }
+  validateMatch(opts?.match, 'expectBricked');
   const outcome = await runOutcome(fn);
   if (outcome.ok) {
     const digest = digestOf(outcome.value);
@@ -363,6 +722,35 @@ export async function expectBricked(
   return outcome.error;
 }
 
+/**
+ * Assert `fn` succeeds: it resolves and is not an aborted transaction
+ * result. Returns its value.
+ *
+ * The selectivity control for a freezing claim: after the exploit, an
+ * unaffected operation (another user, another market, a plain transfer)
+ * still working proves the brick is targeted — not a dead fork, a broken
+ * setup, or an RPC outage wearing a freeze costume:
+ *
+ *   await expectFrozen(control, exploit, { probeFn: withdraw });
+ *   await expectWorks(() => otherUser.execute(transferTx),
+ *     { label: 'unaffected user still works' });
+ */
+export async function expectWorks(fn: () => any, opts?: ImpactOptions): Promise<any> {
+  if (typeof fn !== 'function') {
+    throw new TypeError(`ForkSUI expectWorks: fn must be a function, got ${typeof fn}`);
+  }
+  const outcome = await runOutcome(fn);
+  if (!outcome.ok) {
+    throw new ImpactAssertionError(
+      'works',
+      `ForkSUI expectWorks${labelPrefix(opts)}: expected the operation to ` +
+        `succeed (control/selectivity check), but it failed: ${outcome.message}`,
+      { message: outcome.message, abortCode: outcome.abortCode },
+    );
+  }
+  return outcome.value;
+}
+
 // ---------------------------------------------------------------------------
 // expectFrozen (control / exploit pair)
 // ---------------------------------------------------------------------------
@@ -377,6 +765,23 @@ export interface FrozenOptions extends BrickedOptions {
   probeFn?: () => any;
   /** Alias for probeFn. */
   probe?: () => any;
+  /**
+   * Several legitimate operations that must ALL fail after the exploit
+   * (e.g. withdraw, deposit, and liquidate are all frozen). Mutually
+   * exclusive with probeFn/probe. `opts.match` pins every probe's failure.
+   * Probes run sequentially in order; the first one that succeeds (or
+   * fails the wrong way) fails the assertion, naming its position.
+   */
+  probes?: Array<() => any>;
+}
+
+/** Structured record of one expected failure inside expectFrozen. */
+export interface FrozenFailure {
+  phase: 'exploit' | 'probe';
+  /** 1-based probe position; only set in multi-probe mode. */
+  probeIndex?: number;
+  message: string;
+  abortCode?: bigint;
 }
 
 export interface FrozenResult {
@@ -384,8 +789,12 @@ export interface FrozenResult {
   control: any;
   /** Exploit return value (probe mode) or its error/aborted result. */
   exploit: any;
-  /** Probe error/aborted result; only set in probe mode. */
+  /** First probe error/aborted result; only set in probe mode. */
   probe?: any;
+  /** Every probe error/aborted result; only set in probe mode. */
+  probes?: any[];
+  /** Structured failure(s) that proved the freeze, for reporting. */
+  failures: FrozenFailure[];
 }
 
 /**
@@ -405,6 +814,12 @@ export interface FrozenResult {
  *     { probeFn: () => user.execute(withdrawTx) },
  *   );
  *
+ *   // Multi-probe form: every legitimate operation must fail afterwards.
+ *   await expectFrozen(control, exploit, {
+ *     probes: [withdraw, deposit, liquidate],
+ *     match: 7,
+ *   });
+ *
  * The control runs first and MUST succeed — if it fails, the claim is
  * unproven (broken setup looks exactly like a freeze) and the exploit is
  * not run. Steps run strictly sequentially; state is shared, so use
@@ -422,10 +837,29 @@ export async function expectFrozen(
       'ForkSUI expectFrozen: controlFn and exploitFn must both be functions',
     );
   }
+  validateMatch(opts?.match, 'expectFrozen');
   const probeFn = opts?.probeFn ?? opts?.probe;
   if (probeFn !== undefined && typeof probeFn !== 'function') {
     throw new TypeError('ForkSUI expectFrozen: probeFn must be a function');
   }
+  if (opts?.probes !== undefined) {
+    if (probeFn !== undefined) {
+      throw new TypeError(
+        'ForkSUI expectFrozen: pass either probeFn or probes, not both',
+      );
+    }
+    if (
+      !Array.isArray(opts.probes) ||
+      opts.probes.length === 0 ||
+      opts.probes.some((probe) => typeof probe !== 'function')
+    ) {
+      throw new TypeError(
+        'ForkSUI expectFrozen: probes must be a non-empty array of functions',
+      );
+    }
+  }
+  const probeFns: Array<() => any> | undefined =
+    opts?.probes ?? (probeFn !== undefined ? [probeFn] : undefined);
 
   const control = await runOutcome(controlFn);
   if (!control.ok) {
@@ -440,7 +874,7 @@ export async function expectFrozen(
 
   const exploit = await runOutcome(exploitFn);
 
-  if (probeFn === undefined) {
+  if (probeFns === undefined) {
     // Pair form: exploitFn (exploit + retry) must fail.
     if (exploit.ok) {
       const digest = digestOf(exploit.value);
@@ -463,10 +897,16 @@ export async function expectFrozen(
         { phase: 'exploit', message: exploit.message, abortCode: exploit.abortCode },
       );
     }
-    return { control: control.value, exploit: exploit.error };
+    return {
+      control: control.value,
+      exploit: exploit.error,
+      failures: [
+        { phase: 'exploit', message: exploit.message, abortCode: exploit.abortCode },
+      ],
+    };
   }
 
-  // Probe form: exploit must land, then the legitimate operation must fail.
+  // Probe form: exploit must land, then every legitimate operation must fail.
   if (!exploit.ok) {
     throw new ImpactAssertionError(
       'frozen',
@@ -476,28 +916,52 @@ export async function expectFrozen(
       { phase: 'exploit', message: exploit.message, abortCode: exploit.abortCode },
     );
   }
-  const probe = await runOutcome(probeFn);
-  if (probe.ok) {
-    const digest = digestOf(probe.value);
-    throw new ImpactAssertionError(
-      'frozen',
-      `ForkSUI expectFrozen${labelPrefix(opts)}: control succeeded and the ` +
-        `exploit landed, but the legitimate operation still succeeded ` +
-        `afterwards, so nothing is frozen` +
-        (digest ? ` (digest ${digest})` : ''),
-      { phase: 'probe', digest },
-    );
+  const multi = probeFns.length > 1;
+  const probeErrors: any[] = [];
+  const failures: FrozenFailure[] = [];
+  for (let i = 0; i < probeFns.length; i++) {
+    const where = multi ? `probe ${i + 1} of ${probeFns.length}` : 'the legitimate operation';
+    const probe = await runOutcome(probeFns[i]);
+    if (probe.ok) {
+      const digest = digestOf(probe.value);
+      throw new ImpactAssertionError(
+        'frozen',
+        `ForkSUI expectFrozen${labelPrefix(opts)}: control succeeded and the ` +
+          `exploit landed, but ${where} still succeeded ` +
+          `afterwards, so nothing is frozen` +
+          (digest ? ` (digest ${digest})` : ''),
+        { phase: 'probe', probeIndex: multi ? i + 1 : undefined, digest },
+      );
+    }
+    if (opts?.match !== undefined && !matchesFailure(probe, opts.match)) {
+      throw new ImpactAssertionError(
+        'frozen',
+        `ForkSUI expectFrozen${labelPrefix(opts)}: ${where} ` +
+          `failed after the exploit, but not as expected: wanted ` +
+          `${describeMatch(opts.match)}, got: ${probe.message}`,
+        {
+          phase: 'probe',
+          probeIndex: multi ? i + 1 : undefined,
+          message: probe.message,
+          abortCode: probe.abortCode,
+        },
+      );
+    }
+    probeErrors.push(probe.error);
+    failures.push({
+      phase: 'probe',
+      probeIndex: multi ? i + 1 : undefined,
+      message: probe.message,
+      abortCode: probe.abortCode,
+    });
   }
-  if (opts?.match !== undefined && !matchesFailure(probe, opts.match)) {
-    throw new ImpactAssertionError(
-      'frozen',
-      `ForkSUI expectFrozen${labelPrefix(opts)}: legitimate operation ` +
-        `failed after the exploit, but not as expected: wanted ` +
-        `${describeMatch(opts.match)}, got: ${probe.message}`,
-      { phase: 'probe', message: probe.message, abortCode: probe.abortCode },
-    );
-  }
-  return { control: control.value, exploit: exploit.value, probe: probe.error };
+  return {
+    control: control.value,
+    exploit: exploit.value,
+    probe: probeErrors[0],
+    probes: probeErrors,
+    failures,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -548,10 +1012,58 @@ export async function expectDrainBy<T = any>(
   readBalance: () => Promise<BalanceLike> | BalanceLike,
   fn: () => Promise<T> | T,
   minPct: number,
-  opts?: ImpactOptions,
+  opts?: DrainOptions,
 ): Promise<DrainResult & { result: T }> {
   validateMinPct(minPct); // fail before running the exploit on a bad claim
+  parseDrainOptions(opts);
   const { before, after, result } = await measureDelta(readBalance, fn);
   const drain = expectDrain(before, after, minPct, opts);
   return { ...drain, result };
+}
+
+/**
+ * Async expectBalanceDelta: read the balance, run the action, read again,
+ * and assert the exact signed change. The claim is validated before the
+ * action runs.
+ */
+export async function expectBalanceDeltaBy<T = any>(
+  readBalance: () => Promise<BalanceLike> | BalanceLike,
+  fn: () => Promise<T> | T,
+  expected: SignedDeltaLike,
+  opts?: BalanceDeltaOptions,
+): Promise<ExpectBalanceDeltaResult & { result: T }> {
+  toSignedDelta(expected); // validate the claim before running the action
+  if (opts?.tolerance !== undefined) toBalance(opts.tolerance, 'tolerance');
+  const { before, after, result } = await measureDelta(readBalance, fn);
+  return { ...expectBalanceDelta(before, after, expected, opts), result };
+}
+
+/**
+ * Async expectBalanceGain: assert the measured account gained at least
+ * `minGain` across the action — e.g. attacker profit around an exploit.
+ */
+export async function expectBalanceGainBy<T = any>(
+  readBalance: () => Promise<BalanceLike> | BalanceLike,
+  fn: () => Promise<T> | T,
+  minGain: BalanceLike,
+  opts?: ImpactOptions,
+): Promise<ExpectBalanceGainResult & { result: T }> {
+  toBalance(minGain, 'minGain'); // validate the claim before running the action
+  const { before, after, result } = await measureDelta(readBalance, fn);
+  return { ...expectBalanceGain(before, after, minGain, opts), result };
+}
+
+/**
+ * Async expectBalanceLoss: assert the measured account lost at least
+ * `minLoss` across the action — e.g. victim loss around an exploit.
+ */
+export async function expectBalanceLossBy<T = any>(
+  readBalance: () => Promise<BalanceLike> | BalanceLike,
+  fn: () => Promise<T> | T,
+  minLoss: BalanceLike,
+  opts?: ImpactOptions,
+): Promise<ExpectBalanceLossResult & { result: T }> {
+  toBalance(minLoss, 'minLoss'); // validate the claim before running the action
+  const { before, after, result } = await measureDelta(readBalance, fn);
+  return { ...expectBalanceLoss(before, after, minLoss, opts), result };
 }

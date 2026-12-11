@@ -359,3 +359,127 @@ test('decodeMoveAbort returns null for non-abort errors', () => {
   assert.equal(decodeMoveAbort(new Error('connection refused')), null);
   assert.equal(decodeMoveAbort(new Error('forksui.toml:2: duplicate key "port"')), null);
 });
+
+// ------------------------------------------------- audit fixes (engineer 7)
+
+test('wrapped typed errors classify by inner name, not wrapper Error', () => {
+  const wrap = (inner) => new Error('outer context', { cause: inner });
+  assert.equal(classifyError(wrap(named('AssertionError', 'expected 5'))).category, 'test');
+  assert.equal(classifyError(wrap(named('ConfigError', 'bad key'))).category, 'usage');
+  assert.equal(classifyError(wrap(named('MainnetRefusalError', 'nope'))).exitCode, 3);
+  assert.match(classifyError(wrap(named('MainnetRefusalError', 'nope'))).fix, /loopback/);
+});
+
+test('classifyError/decodeMoveAbort never throw on hostile getters', () => {
+  const evilMsg = {};
+  Object.defineProperty(evilMsg, 'message', { get() { throw new Error('boom'); } });
+  assert.doesNotThrow(() => classifyError(evilMsg));
+  const evilCause = new Error('x');
+  Object.defineProperty(evilCause, 'cause', { get() { throw new Error('boom'); } });
+  assert.doesNotThrow(() => classifyError(evilCause));
+  const evilEffects = new Error('Move abort code 1');
+  evilEffects.result = {};
+  Object.defineProperty(evilEffects.result, 'effects', {
+    get() { throw new Error('boom'); },
+  });
+  assert.doesNotThrow(() => classifyError(evilEffects));
+  assert.doesNotThrow(() => decodeMoveAbort(evilEffects));
+  // Self-causal chain terminates.
+  const self = new Error('loop');
+  self.cause = self;
+  assert.doesNotThrow(() => classifyError(self));
+});
+
+test('non-Error and empty throws keep their detail', () => {
+  assert.match(classifyError({ code: 42, detail: 'boom' }).message, /boom/);
+  assert.equal(classifyError(new Error('')).message, 'Error');
+});
+
+test('EACCES away from the engine does not blame the binary', () => {
+  const c = classifyError(
+    named('Error', 'EACCES: permission denied, open forksui.toml', { code: 'EACCES' }),
+  );
+  assert.equal(c.category, 'infra');
+  assert.doesNotMatch(c.fix, /chmod \+x .*sui-fork/);
+  assert.match(c.fix, /not the engine binary/);
+  const enospc = classifyError(
+    named('Error', 'ENOSPC: no space left on device, write .forksui/data/x', { code: 'ENOSPC' }),
+  );
+  assert.equal(enospc.category, 'infra');
+  assert.match(enospc.fix, /df -h/);
+});
+
+test('port 65535 busy does not suggest the same port', () => {
+  const c = classifyError(
+    named('Error', 'listen EADDRINUSE: address already in use 127.0.0.1:65535', {
+      code: 'EADDRINUSE',
+    }),
+  );
+  assert.doesNotMatch(c.fix, /^port = 65535$/m);
+  assert.match(c.fix, /^port = 9000$/m);
+});
+
+test('impact assertions are test/1, incl. expectDrain/Frozen/Bricked', () => {
+  assert.equal(
+    classifyError(named('ImpactAssertionError', 'ForkSUI expectDrain: only 10% drained')).exitCode,
+    1,
+  );
+  assert.equal(classifyError(new Error('ForkSUI expectFrozen: probe succeeded')).category, 'test');
+  assert.equal(classifyError(new Error('ForkSUI expectBricked: call succeeded')).category, 'test');
+  assert.equal(classifyError(new Error('assertEqual failed: expected 1, got 2')).category, 'test');
+});
+
+test('typed validation/funding errors classify by name and code', () => {
+  assert.equal(classifyError(named('InvalidMoveTargetError', 'bad target')).category, 'usage');
+  assert.equal(classifyError(named('InvalidSeedError', 'malformed entry')).category, 'usage');
+  assert.equal(
+    classifyError(named('DealError', 'bad amount', { code: 'invalid-amount' })).category,
+    'usage',
+  );
+  assert.equal(
+    classifyError(named('DealError', 'no strategy', { code: 'no-viable-strategy' })).category,
+    'seed',
+  );
+  const unseeded = classifyError(
+    named('UnseededAddressError', `refusing read for ${ADDR}`, { code: 'UNSEEDED_ADDRESS' }),
+  );
+  assert.equal(unseeded.category, 'seed');
+  assert.ok(unseeded.fix.includes(`seed_addresses = ["${ADDR}"]`), unseeded.fix);
+});
+
+test('pre-classified CliError exit code beats message patterns; exit 4 picks abort vs seed', () => {
+  const usage = classifyError(
+    named('CliError', 'port 9000 is in use by another process', { exitCode: 2 }),
+  );
+  assert.equal(usage.category, 'usage');
+  assert.equal(usage.exitCode, 2);
+  const abort = classifyError(named('CliError', 'publish aborted', { exitCode: 4 }));
+  assert.equal(abort.category, 'abort');
+  assert.doesNotMatch(abort.fix, /seed_addresses/);
+});
+
+test('bare MoveAbort mention is not an abort; errno is not a Move constant', () => {
+  assert.equal(decodeMoveAbort(new Error('MoveAbort handling is unsupported')), null);
+  const c = classifyError(new Error('Move abort code 5 ENOENT (EInsufficientBalance)'));
+  assert.equal(c.abort.errorName, 'EInsufficientBalance');
+});
+
+test('network and module-not-found failures get actionable infra fixes', () => {
+  const dns = classifyError(
+    new Error('fetch failed', {
+      cause: named('Error', 'getaddrinfo ENOTFOUND example', { code: 'ENOTFOUND' }),
+    }),
+  );
+  assert.equal(dns.category, 'infra');
+  assert.match(dns.fix, /Network failure/);
+  const mod = classifyError(
+    named('Error', "Cannot find module './dist/sdk/index.js'", { code: 'ERR_MODULE_NOT_FOUND' }),
+  );
+  assert.equal(mod.category, 'infra');
+  assert.match(mod.fix, /npm run build/);
+});
+
+test('seed fix warns against duplicate keys', () => {
+  const c = classifyError(new Error(`actor ${ADDR} has no SUI coin objects`));
+  assert.match(c.fix, /MERGE into its array/);
+});

@@ -144,9 +144,12 @@ const NEUTRAL_TAINT_KINDS: ReadonlySet<string> = new Set(['execute','snapshot','
 
 /** Taint entries in the exploit phase that used privileged cheatcodes. */
 export function privilegedExploitSteps(rec: RunRecord): TaintEntry[] {
-  return (rec.taint ?? []).filter(
-    (t) => t.phase === 'exploit' && !NEUTRAL_TAINT_KINDS.has(t.kind), // fail-closed: unknown kinds watermark
-  );
+  return (rec.taint ?? []).filter((t) => {
+    if (t.phase !== 'exploit') return false;
+    if (!NEUTRAL_TAINT_KINDS.has(t.kind)) return true; // fail-closed
+    // Impersonated/sponsored execute is privileged even though kind=execute.
+    return t.kind === 'execute' && /impersonated execute/i.test(t.detail ?? '');
+  });
 }
 
 /** True when the exploit phase itself relied on privileged cheatcodes. */
@@ -264,7 +267,7 @@ export function generateReport(rec: RunRecord): string {
   // Title + watermark first: a reviewer must see the caveat before the claim.
   out.push(`# ForkSUI PoC Report — ${rec.title ?? rec.id}`);
   out.push('');
-  const stamp = rec.stamp ?? computeStamp(taint);
+  const stamp = computeStamp(taint); // never trust a stored stamp: recompute from journal
   out.push('## Mainnet-equivalence stamp');
   out.push('');
   out.push(formatStamp(stamp));

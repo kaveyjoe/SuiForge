@@ -28,6 +28,14 @@
  * (compiler-only `sui move build`, Published.toml hash-guarded; NEVER
  * `sui client upgrade`). Execution is actor.execute() on the fork
  * (empty signatures). The upgraded package exists only on the fork.
+ * Hardening (engineer 25/30): UpgradeCap preflight (owner / cap.package
+ * vs handle.latestId / locked policy vs requested policy / version),
+ * classified compatibility + cap errors (UpgradeError, original message
+ * preserved), strict built-package validation (32-byte digest, base64
+ * modules, dependency IDs), failed-effects detection, and record-write
+ * failures demoted to warnings (the upgrade already executed by then —
+ * throwing would invite a blind double-upgrade retry).
+ *
  * buildPackage is loaded by dynamic import so this module has no
  * static cycle if ./index.ts later re-exports it, and so a missing /
  * renamed builder-F export fails with a clear, actionable error.
@@ -102,6 +110,18 @@ export interface UpgradeOptions extends BuildPackageOptions {
   recordPath?: string | null;
   /** Gas budget forwarded to actor.execute. Default 0.5 SUI request. */
   gasBudget?: bigint | number;
+  /**
+   * UpgradeCap preflight against fork.client when one is present.
+   * Default true: a positively-read mismatch (wrong owner, cap.package
+   * != handle.latestId i.e. stale/superseded handle, requested policy
+   * looser than the cap's locked policy, cap is not an UpgradeCap)
+   * throws BEFORE gas is spent; an unreadable cap (seed-bounded fork
+   * reads can miss objects) only warns and execution proceeds.
+   * 'strict' also throws when the cap cannot be read. false skips.
+   */
+  preflight?: boolean | 'strict';
+  /** Receives non-fatal warnings (preflight unreadable, record write). */
+  onWarn?: (message: string) => void;
 }
 
 export interface UpgradeResult {
@@ -117,6 +137,10 @@ export interface UpgradeResult {
   result: any;
   built: BuiltLike;
   recordPath?: string;
+  /** UpgradeCap state read by preflight, when it could be read. */
+  cap?: UpgradeCapInfo;
+  /** Non-fatal warnings (unreadable cap, record-write failure, ...). */
+  warnings: string[];
 }
 
 export const DEFAULT_UPGRADE_GAS_BUDGET = 500_000_000n;
@@ -137,6 +161,19 @@ export function normalizePackageId(id: string): string {
   return `0x${hex.padStart(64, '0')}`;
 }
 
+const ZERO_ID = `0x${'0'.repeat(64)}`;
+const MOVE_IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function validateIdent(kind: string, value: string): string {
+  if (typeof value !== 'string' || !MOVE_IDENT.test(value)) {
+    throw new Error(
+      `ForkSUI upgrade: invalid Move ${kind} ${JSON.stringify(value)} ` +
+        `(expected a plain identifier, no '::', spaces or generics).`,
+    );
+  }
+  return value;
+}
+
 function validateHandle(handle: PackageHandle): PackageHandle {
   if (!handle || typeof handle !== 'object') {
     throw new Error(
@@ -154,7 +191,34 @@ function validateHandle(handle: PackageHandle): PackageHandle {
             : '.'),
       );
     }
-    normalizePackageId(handle[field]); // throws with the bad value named
+    if (normalizePackageId(handle[field]) === ZERO_ID) {
+      throw new Error(`ForkSUI upgrade: handle.${field} must not be the zero id.`);
+    }
+  }
+  if (
+    normalizePackageId(handle.upgradeCapId) ===
+      normalizePackageId(handle.originalId) ||
+    normalizePackageId(handle.upgradeCapId) ===
+      normalizePackageId(handle.latestId)
+  ) {
+    throw new Error(
+      'ForkSUI upgrade: handle.upgradeCapId equals a package id — the cap ' +
+        'is a separate 0x2::package::UpgradeCap object, not the package.',
+    );
+  }
+  if (
+    handle.version !== undefined &&
+    (!Number.isInteger(handle.version) || handle.version < 1)
+  ) {
+    throw new Error(
+      `ForkSUI upgrade: handle.version must be a positive integer, got ${handle.version}.`,
+    );
+  }
+  if (handle.history !== undefined) {
+    if (!Array.isArray(handle.history)) {
+      throw new Error('ForkSUI upgrade: handle.history must be an array of package ids.');
+    }
+    for (const h of handle.history) normalizePackageId(h);
   }
   return handle;
 }
@@ -211,10 +275,18 @@ export function handleFromPublish(publishResult: {
  */
 export function typeId(handle: PackageHandle, module: string, name: string): string {
   validateHandle(handle);
-  if (!module || !name) {
-    throw new Error('ForkSUI upgrade: typeId needs module and struct name.');
-  }
-  return `${normalizePackageId(handle.originalId)}::${module}::${name}`;
+  return `${normalizePackageId(handle.originalId)}::${validateIdent('module', module)}::${validateIdent('struct name', name)}`;
+}
+
+/**
+ * Canonical Move-call target for the CURRENT code. Uses latestId ALWAYS
+ * (the mirror image of typeId): calling originalId/a history id after an
+ * upgrade silently runs superseded code.
+ *   callTarget(handle, 'counter', 'increment') -> '0xLATEST::counter::increment'
+ */
+export function callTarget(handle: PackageHandle, module: string, fn: string): string {
+  validateHandle(handle);
+  return `${normalizePackageId(handle.latestId)}::${validateIdent('module', module)}::${validateIdent('function name', fn)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -267,6 +339,11 @@ export function assertLatest(
 ): boolean {
   validateHandle(handle);
   const context = opts.context ?? 'call';
+  if (context !== 'call' && context !== 'type') {
+    throw new Error(
+      `ForkSUI upgrade: assertLatest context must be 'call' or 'type', got ${JSON.stringify(opts.context)}.`,
+    );
+  }
   // Accept a full type string; judge its package part.
   const pkgPart = typeof id === 'string' && id.includes('::') ? id.split('::')[0] : id;
   const norm = normalizePackageId(pkgPart);
@@ -301,7 +378,10 @@ export function assertLatest(
   }
 
   if (norm === latest) return true;
-  if (knownOld && latest !== original) {
+  // A history entry is superseded even if latest rolled back to original
+  // in a hand-built handle; original itself is only superseded once
+  // latest has moved away from it.
+  if (history.includes(norm) || (knownOld && latest !== original)) {
     return fail(
       `ForkSUI upgrade: ${norm} is SUPERSEDED — calling it runs old code. ` +
         `Use latestId ${latest} for Move calls (originalId ${original} ` +
@@ -317,6 +397,61 @@ export function assertLatest(
   );
 }
 
+export type PackageIdStatus = 'latest' | 'original' | 'superseded' | 'unknown';
+
+/**
+ * Non-throwing classification of an id against a handle, for warning
+ * surfaces (UIs, journals, report stamps) that must not throw:
+ * 'latest' (safe call target), 'original' (safe only inside type
+ * strings; superseded as a call target once latest moved),
+ * 'superseded' (known older version), 'unknown' (not in this family).
+ */
+export function checkPackageId(
+  handle: PackageHandle,
+  id: string,
+): { status: PackageIdStatus; id: string; latestId: string; originalId: string; message: string } {
+  validateHandle(handle);
+  const pkgPart = typeof id === 'string' && id.includes('::') ? id.split('::')[0] : id;
+  const norm = normalizePackageId(pkgPart);
+  const original = normalizePackageId(handle.originalId);
+  const latest = normalizePackageId(handle.latestId);
+  const history = (handle.history ?? []).map((h) => normalizePackageId(h));
+  const base = { id: norm, latestId: latest, originalId: original };
+  if (norm === latest) {
+    return { ...base, status: 'latest', message: `${norm} is the latest package (safe Move-call target).` };
+  }
+  if (norm === original) {
+    return {
+      ...base,
+      status: 'original',
+      message:
+        `${norm} is the original package: correct inside type strings forever, ` +
+        `but SUPERSEDED as a Move-call target — use latestId ${latest} for calls.`,
+    };
+  }
+  if (history.includes(norm)) {
+    return {
+      ...base,
+      status: 'superseded',
+      message: `${norm} is a SUPERSEDED package version — calling it runs old code. Use latestId ${latest}.`,
+    };
+  }
+  return {
+    ...base,
+    status: 'unknown',
+    message: `${norm} is not in this package family (originalId ${original}, latestId ${latest}).`,
+  };
+}
+
+/** Warn (never throw) if `id` is not a safe call target. Returns ok?. */
+export function warnIfSuperseded(
+  handle: PackageHandle,
+  id: string,
+  onWarn: (message: string) => void = (m) => console.warn(m),
+): boolean {
+  return assertLatest(handle, id, { warnOnly: true, onWarn });
+}
+
 /** Non-throwing predicate form of assertLatest (call context). */
 export function isLatest(handle: PackageHandle, id: string): boolean {
   try {
@@ -324,6 +459,295 @@ export function isLatest(handle: PackageHandle, id: string): boolean {
   } catch {
     return false;
   }
+}
+
+
+// ---------------------------------------------------------------------------
+// Upgrade errors: compatibility / cap / linkage classification
+// ---------------------------------------------------------------------------
+
+export type UpgradeErrorCode =
+  | 'too-permissive' // requested policy looser than cap's locked policy
+  | 'incompatible' // new bytecode breaks the policy's compatibility rules
+  | 'digest-mismatch' // authorize ticket digest != modules digest
+  | 'cap-not-owned' // actor does not own the UpgradeCap
+  | 'cap-not-found' // cap object missing (deleted / made immutable / unseeded)
+  | 'cap-mismatch' // cap.package != handle.latestId (stale/superseded handle)
+  | 'not-upgrade-cap' // object at upgradeCapId is some other type
+  | 'linkage' // dependency package missing / wrong version on the fork
+  | 'gas'
+  | 'effects-unparseable' // executed, but new package id not in effects
+  | 'execution'; // anything else; original message preserved verbatim
+
+/**
+ * An upgrade failure with a machine-readable `code` and a human `hint`
+ * naming the fix. The original error is preserved as `cause` and its
+ * message is included verbatim — classification never swallows detail.
+ * When thrown by upgradePackage the handle is untouched, EXCEPT code
+ * 'effects-unparseable', where execution already succeeded on the fork.
+ */
+export class UpgradeError extends Error {
+  readonly code: UpgradeErrorCode;
+  readonly hint: string;
+  constructor(code: UpgradeErrorCode, message: string, hint: string, cause?: unknown) {
+    super(message);
+    this.name = 'UpgradeError';
+    this.code = code;
+    this.hint = hint;
+    if (cause !== undefined) (this as any).cause = cause;
+  }
+}
+
+export interface UpgradeErrorContext {
+  handle?: PackageHandle;
+  /** Requested policy byte, when known. */
+  policy?: number;
+  /** Cap policy byte read by preflight, when known. */
+  capPolicy?: number;
+  actorAddress?: string;
+}
+
+const COMPAT_HINT =
+  'The new bytecode is not a legal upgrade under the requested policy. ' +
+  'Under compatible (0): no struct/enum layout changes, no removed or ' +
+  're-signatured public/entry functions, no ability changes; function ' +
+  'bodies may change and new items may be added. Additive (128) is ' +
+  'stricter: existing modules may not be modified at all, only new ' +
+  'modules added. ' +
+  'Dep-only (192) allows only dependency-address changes. Fix the ' +
+  'source to satisfy the policy, or (fork-only) publish fresh instead ' +
+  'of upgrading — a cap policy can be restricted, never loosened.';
+
+/**
+ * Classify a raw upgrade execution/preflight failure. Pattern-based on
+ * the framework/VM messages (0x2::package aborts, Upgrade-command
+ * compatibility errors, object-owner/not-found errors); unknown errors
+ * pass through as code 'execution' with the message intact.
+ */
+export function classifyUpgradeError(
+  err: unknown,
+  ctx: UpgradeErrorContext = {},
+): UpgradeError {
+  if (err instanceof UpgradeError) return err;
+  const raw = err instanceof Error ? err.message : String(err);
+  const msg = `ForkSUI upgrade failed: ${raw}`;
+  const has = (re: RegExp) => re.test(raw);
+  const capId = ctx.handle ? normalizePackageId(ctx.handle.upgradeCapId) : undefined;
+
+  if (has(/ETooPermissive|too permissive|policy.*(looser|less restrictive|below)/i)) {
+    const want =
+      ctx.capPolicy !== undefined
+        ? ` The cap's locked policy is ${ctx.capPolicy} (${policyName(ctx.capPolicy)}); ` +
+          `retry with policy: '${policyName(ctx.capPolicy)}'.`
+        : ` Retry with a more restrictive policy ('additive' or 'dep-only').`;
+    return new UpgradeError(
+      'too-permissive',
+      msg,
+      'authorize_upgrade requires requested policy >= cap.policy; the cap ' +
+        'was restricted (restrict_upgrade_policy) and cannot be loosened.' +
+        want,
+      err,
+    );
+  }
+  if (has(/digest/i) && has(/mismatch|does not match|ticket|authorize/i)) {
+    return new UpgradeError(
+      'digest-mismatch',
+      msg,
+      'The digest passed to authorize_upgrade does not match the modules ' +
+        'in the Upgrade command. Rebuild (stale built output / modules ' +
+        'edited after build) so built.digest and built.modules come from ' +
+        'the same compiler run.',
+      err,
+    );
+  }
+  if (
+    has(/incompatib|compatibility|layout|signature.*(changed|mismatch)|function.*(removed|missing)|struct.*(changed|removed)|ability/i) &&
+    has(/upgrade|package|module|struct|function|layout|incompatib/i)
+  ) {
+    return new UpgradeError('incompatible', msg, COMPAT_HINT, err);
+  }
+  if (has(/linkage|dependency.*(not found|missing|unknown)|missing.*dependenc|unresolved/i)) {
+    return new UpgradeError(
+      'linkage',
+      msg,
+      'A dependency package in built.dependencies is not present (or not ' +
+        'at the linked version) on the fork. Seed the dependency package ' +
+        'object / its owner when starting the fork, or rebuild against ' +
+        'the versions actually on mainnet at the pinned checkpoint.',
+      err,
+    );
+  }
+  if (has(/not owned|owner.*mismatch|owned by|InvalidObjectOwner|object.*not.*owner/i)) {
+    return new UpgradeError(
+      'cap-not-owned',
+      msg,
+      `The actor${ctx.actorAddress ? ` ${ctx.actorAddress}` : ''} does not own ` +
+        `the UpgradeCap${capId ? ` ${capId}` : ''}. Execute as the cap owner ` +
+        '(on a fork: fork.as(capOwner) impersonation, taint-logged), or ' +
+        'transfer the cap to the actor first.',
+      err,
+    );
+  }
+  if (has(/object.*not found|not found.*object|deleted|does not exist|ObjectNotFound/i)) {
+    return new UpgradeError(
+      'cap-not-found',
+      msg,
+      `The UpgradeCap${capId ? ` ${capId}` : ''} could not be read on the fork: ` +
+        'it may be unseeded (seed the cap object/owner at fork start), ' +
+        'already consumed by make_immutable (package is immutable — no ' +
+        'upgrade is possible, publish fresh on the fork), or the id is wrong.',
+      err,
+    );
+  }
+  if (has(/insufficient.*gas|gas.*insufficient|InsufficientGas|out of gas/i)) {
+    return new UpgradeError(
+      'gas',
+      msg,
+      'Raise opts.gasBudget and/or fund the actor (fork.deal in setup; ' +
+        'that taint belongs in setup, not the exploit phase).',
+      err,
+    );
+  }
+  return new UpgradeError(
+    'execution',
+    msg,
+    'Unclassified upgrade failure — see the original message above. ' +
+      'Common causes: incompatible bytecode under the policy, cap owned ' +
+      'by another address, stale handle (cap.package moved), unseeded cap.',
+    err,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// UpgradeCap inspection / preflight
+// ---------------------------------------------------------------------------
+
+export interface UpgradeCapInfo {
+  capId: string;
+  /** Object type as read, when present. */
+  type?: string;
+  owner?: string;
+  /** cap.package — the CURRENT latest package id according to the cap. */
+  packageId?: string;
+  /** cap.version (1 at publish, +1 per committed upgrade). */
+  version?: number;
+  /** cap.policy byte (0/128/192). */
+  policy?: number;
+}
+
+function ownerAddressOfAny(owner: any): string | undefined {
+  if (!owner || typeof owner !== 'object') return undefined;
+  const addr =
+    owner.address ??
+    owner.AddressOwner ??
+    (owner.$kind === 'AddressOwner' ? owner.AddressOwner : undefined) ??
+    owner.owner?.address;
+  return typeof addr === 'string' ? normalizePackageId(addr) : undefined;
+}
+
+/**
+ * Parse an UpgradeCap object in any shape the fork clients return:
+ * gRPC core getObjects ({id,type,owner,content:Promise<Uint8Array BCS>}),
+ * JSON-RPC ({data:{objectId,type,owner,content:{fields}}}), or a plain
+ * fields object. BCS layout of 0x2::package::UpgradeCap:
+ * id: UID(32) || package: ID(32) || version: u64 LE || policy: u8.
+ */
+export async function parseUpgradeCapObject(
+  obj: any,
+  capId: string,
+): Promise<UpgradeCapInfo> {
+  const info: UpgradeCapInfo = { capId: normalizePackageId(capId) };
+  const o = obj?.object ?? obj?.data ?? obj;
+  if (!o || typeof o !== 'object') return info;
+  const type = o.type ?? o.objectType ?? o.content?.type;
+  if (typeof type === 'string') info.type = type;
+  info.owner = ownerAddressOfAny(o.owner);
+  const fields = o.content?.fields ?? o.fields ?? o.json ?? o.content?.json;
+  if (fields && typeof fields === 'object') {
+    const pkg = fields.package ?? fields.package_id ?? fields.packageId;
+    if (typeof pkg === 'string') info.packageId = normalizePackageId(pkg);
+    if (fields.version !== undefined) info.version = Number(fields.version);
+    if (fields.policy !== undefined) info.policy = Number(fields.policy);
+  }
+  if (info.packageId === undefined && o.content !== undefined) {
+    try {
+      const bytes: Uint8Array =
+        o.content instanceof Uint8Array ? o.content : await o.content;
+      if (bytes instanceof Uint8Array && bytes.length >= 73) {
+        info.packageId = `0x${Buffer.from(bytes.slice(32, 64)).toString('hex')}`;
+        info.version = Number(
+          Buffer.from(bytes.slice(64, 72)).readBigUInt64LE(0),
+        );
+        info.policy = bytes[72];
+      }
+    } catch {
+      // Content unreadable: type/owner alone still preflight-useful.
+    }
+  }
+  return info;
+}
+
+/**
+ * Read the UpgradeCap from the fork client (core.getObjects /
+ * getObject / JSON-RPC getObject). Returns null when there is no
+ * client or the read fails/returns nothing — fork reads are
+ * seed-bounded, so "unreadable" is NOT proof the cap is absent.
+ */
+export async function inspectUpgradeCap(
+  fork: MoveFork | null | undefined,
+  capId: string,
+): Promise<UpgradeCapInfo | null> {
+  const client: any = (fork as any)?.client ?? fork;
+  const core = client?.core ?? client;
+  if (!core || typeof core !== 'object') return null;
+  const id = normalizePackageId(capId);
+  try {
+    if (typeof core.getObjects === 'function') {
+      const res = await core.getObjects({ objectIds: [id] });
+      const obj = (res?.objects ?? [])[0];
+      if (!obj || obj instanceof Error) return null;
+      return await parseUpgradeCapObject(obj, id);
+    }
+    if (typeof core.getObject === 'function') {
+      const res = await core.getObject({ objectId: id });
+      const obj = res?.object ?? res?.data ?? res;
+      if (!obj || obj instanceof Error) return null;
+      return await parseUpgradeCapObject(obj, id);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Sync a stale handle from cap truth: cap.package is the latest id.
+ * The displaced latestId is recorded in history (superseded). Returns
+ * true if the handle moved. Use after a 'cap-mismatch' preflight error
+ * when the cap legitimately advanced (e.g. upgraded in another test).
+ */
+export function syncHandleFromCap(
+  handle: PackageHandle,
+  cap: UpgradeCapInfo,
+): boolean {
+  validateHandle(handle);
+  if (!cap.packageId) return false;
+  const capPkg = normalizePackageId(cap.packageId);
+  const latest = normalizePackageId(handle.latestId);
+  if (capPkg === latest) {
+    if (cap.version !== undefined) handle.version = cap.version;
+    return false;
+  }
+  handle.history = [...(handle.history ?? [])];
+  if (
+    latest !== normalizePackageId(handle.originalId) &&
+    !handle.history.includes(latest)
+  ) {
+    handle.history.push(latest);
+  }
+  handle.latestId = capPkg;
+  if (cap.version !== undefined) handle.version = cap.version;
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -348,10 +772,34 @@ function resolvePolicy(policy: UpgradeOptions['policy']): number {
     }
     return value;
   }
-  if (!Number.isInteger(policy) || policy < 0 || policy > 255) {
-    throw new Error(`ForkSUI upgrade: policy byte must be an integer 0-255, got ${policy}`);
+  const known: number[] = [
+    UPGRADE_POLICY.COMPATIBLE,
+    UPGRADE_POLICY.ADDITIVE,
+    UPGRADE_POLICY.DEP_ONLY,
+  ];
+  if (!known.includes(policy)) {
+    throw new Error(
+      `ForkSUI upgrade: policy byte must be 0 (compatible), 128 (additive) ` +
+        `or 192 (dep-only), got ${policy} — any other byte aborts in ` +
+        `authorize_upgrade. Note a cap's policy can only be restricted ` +
+        `further (restrict_upgrade_policy), never loosened.`,
+    );
   }
   return policy;
+}
+
+/** Human name for a policy byte ('compatible' | 'additive' | 'dep-only'). */
+export function policyName(policy: number): string {
+  switch (policy) {
+    case UPGRADE_POLICY.COMPATIBLE:
+      return 'compatible';
+    case UPGRADE_POLICY.ADDITIVE:
+      return 'additive';
+    case UPGRADE_POLICY.DEP_ONLY:
+      return 'dep-only';
+    default:
+      return `unknown(${policy})`;
+  }
 }
 
 function digestBytes(built: BuiltLike): number[] {
@@ -360,27 +808,77 @@ function digestBytes(built: BuiltLike): number[] {
   if (Array.isArray(d)) bytes = d.map((b) => Number(b));
   else if (d instanceof Uint8Array) bytes = Array.from(d);
   else if (typeof d === 'string' && d.length > 0) {
-    bytes = Array.from(Buffer.from(d.replace(/^0x/i, ''), 'hex'));
+    const hex = d.trim().replace(/^0x/i, '');
+    // Buffer.from(hex) silently truncates at the first non-hex pair;
+    // a truncated digest would only fail later as an opaque on-chain
+    // ticket/digest mismatch, so reject malformed hex here.
+    if (!/^[0-9a-fA-F]+$/.test(hex) || hex.length % 2 !== 0) {
+      throw new Error(
+        `ForkSUI upgrade: built.digest hex string is malformed: ${JSON.stringify(d)}`,
+      );
+    }
+    bytes = Array.from(Buffer.from(hex, 'hex'));
   } else bytes = [];
-  if (bytes.length === 0 || !bytes.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)) {
+  if (
+    bytes.length !== 32 ||
+    !bytes.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)
+  ) {
     throw new Error(
       'ForkSUI upgrade: built package has no valid digest — authorize_upgrade ' +
-        'needs the compiler digest (`sui move build --dump-bytecode-as-base64` ' +
-        'emits it; buildPackage returns it as built.digest).',
+        'needs the 32-byte compiler digest (`sui move build ' +
+        '--dump-bytecode-as-base64` emits it; buildPackage returns it as ' +
+        `built.digest; got ${bytes.length} byte(s)). A digest that does not ` +
+        'match the modules aborts the Upgrade command on-chain.',
     );
   }
   return bytes;
 }
 
-function validateBuilt(built: BuiltLike): BuiltLike {
+function validateBuilt(built: BuiltLike, handle?: PackageHandle): BuiltLike {
   if (!built || !Array.isArray(built.modules) || built.modules.length === 0) {
     throw new Error('ForkSUI upgrade: built package has no modules.');
+  }
+  for (const [i, m] of built.modules.entries()) {
+    if (
+      typeof m !== 'string' ||
+      m.length === 0 ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(m) ||
+      Buffer.from(m, 'base64').length === 0
+    ) {
+      throw new Error(
+        `ForkSUI upgrade: built.modules[${i}] is not non-empty base64 bytecode ` +
+          `(compiler output of --dump-bytecode-as-base64 expected).`,
+      );
+    }
   }
   if (!Array.isArray(built.dependencies)) {
     throw new Error('ForkSUI upgrade: built package dependencies must be an array.');
   }
+  const deps = built.dependencies.map((d) => normalizePackageId(d));
+  if (deps.includes(ZERO_ID)) {
+    throw new Error('ForkSUI upgrade: built.dependencies contains the zero id.');
+  }
+  if (handle) {
+    const self = new Set([
+      normalizePackageId(handle.originalId),
+      normalizePackageId(handle.latestId),
+    ]);
+    const selfDep = deps.find((d) => self.has(d));
+    if (selfDep) {
+      throw new Error(
+        `ForkSUI upgrade: built.dependencies contains this package itself ` +
+          `(${selfDep}) — compiler linkage lists dependencies, not self; ` +
+          `this usually means stale build output from another package.`,
+      );
+    }
+  }
   digestBytes(built); // throws if absent/invalid
   return built;
+}
+
+/** Dependencies normalized (padded/lowercase) and de-duplicated. */
+function normalizedDeps(built: BuiltLike): string[] {
+  return [...new Set(built.dependencies.map((d) => normalizePackageId(d)))];
 }
 
 /**
@@ -394,7 +892,7 @@ export function buildUpgradeTx(
   tx: Transaction = new Transaction(),
 ): Transaction {
   validateHandle(handle);
-  validateBuilt(built);
+  validateBuilt(built, handle);
   const capId = normalizePackageId(handle.upgradeCapId);
   const ticket = tx.moveCall({
     target: '0x2::package::authorize_upgrade',
@@ -406,7 +904,7 @@ export function buildUpgradeTx(
   });
   const receipt = tx.upgrade({
     modules: built.modules,
-    dependencies: built.dependencies,
+    dependencies: normalizedDeps(built),
     package: normalizePackageId(handle.latestId),
     ticket,
   });
@@ -425,27 +923,68 @@ export function buildUpgradeTx(
 // OwnerKind.IMMUTABLE = 4, IdOperation.CREATED = 2. String forms appear
 // in JSON-RPC-shaped effects. Same conventions as ./index.ts.
 function changedObjectsOf(result: any): any[] {
+  // Merge every known bucket (dedup by object id + shape): a non-empty
+  // changedObjects without the package must not hide objectChanges.
+  const out: any[] = [];
+  const seen = new Set<string>();
   for (const bucket of [
     result?.effects?.changedObjects,
     result?.effects?.created,
     result?.changedObjects,
     result?.objectChanges,
+    result?.effects?.objectChanges,
   ]) {
-    if (Array.isArray(bucket) && bucket.length > 0) return bucket;
+    if (!Array.isArray(bucket)) continue;
+    for (const entry of bucket) {
+      const key = JSON.stringify(entry, (_k, v) =>
+        typeof v === 'bigint' ? v.toString() : v,
+      );
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(entry);
+    }
   }
-  return [];
+  return out;
 }
 
 /**
- * Extract the NEW package ID from an executed upgrade result: the
- * created PACKAGE_WRITE / Immutable-owner / type-'package' object that
- * is not the previous latest, the original, or the UpgradeCap.
- * Exported for tests and custom PTB composition.
+ * Failure embedded in a returned (non-throwing) execute result, if any:
+ * gRPC effects.status {success:false,error}, JSON-RPC
+ * effects.status {status:'failure',error}, or a top-level error.
+ * Returns a message string, or undefined when the tx succeeded / the
+ * shape carries no status. A failed upgrade must never be parsed for a
+ * "new package" — its changed objects are gas/cap mutations only.
+ */
+export function upgradeEffectsFailure(result: any): string | undefined {
+  const status = result?.effects?.status ?? result?.status;
+  if (status && typeof status === 'object') {
+    if (status.success === false || status.status === 'failure') {
+      const err = status.error;
+      return typeof err === 'string'
+        ? err
+        : err
+          ? JSON.stringify(err, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))
+          : 'transaction effects report failure';
+    }
+  }
+  if (typeof result?.error === 'string' && result.error) return result.error;
+  return undefined;
+}
+
+/**
+ * Extract the NEW package ID from an executed upgrade result.
+ * Strong signals: PACKAGE_WRITE output state, type 'package', or a
+ * JSON-RPC {type:'published', packageId} entry (note: packageId, not
+ * objectId, in that shape). Immutable-owner alone is a WEAK signal
+ * (any frozen object qualifies) and is used only when it is the sole
+ * candidate. The previous latest, the original and the UpgradeCap are
+ * excluded. Multiple distinct strong candidates are reported as
+ * `candidates` with no packageId — guessing would corrupt the handle.
  */
 export function parseUpgradeEffects(
   result: any,
   handle?: PackageHandle,
-): { packageId?: string } {
+): { packageId?: string; candidates?: string[] } {
   const exclude = new Set<string>();
   if (handle) {
     for (const id of [handle.originalId, handle.latestId, handle.upgradeCapId]) {
@@ -456,8 +995,13 @@ export function parseUpgradeEffects(
       }
     }
   }
+  const strong: string[] = [];
+  const weak: string[] = [];
   for (const entry of changedObjectsOf(result)) {
-    const rawId = entry?.objectId ?? entry?.id ?? entry?.object_id;
+    const rawId =
+      entry?.type === 'published'
+        ? (entry?.packageId ?? entry?.objectId ?? entry?.id)
+        : (entry?.objectId ?? entry?.id ?? entry?.object_id);
     if (typeof rawId !== 'string' || !rawId.startsWith('0x')) continue;
     let id: string;
     try {
@@ -468,17 +1012,23 @@ export function parseUpgradeEffects(
     if (exclude.has(id)) continue;
     const owner = entry?.outputOwner ?? entry?.owner;
     const type = String(entry?.objectType ?? entry?.type ?? '');
-    const isPackage =
+    const isStrong =
       entry?.outputState === 3 ||
       entry?.outputState === 'PACKAGE_WRITE' ||
+      type === 'package' ||
+      entry?.type === 'published';
+    const isWeak =
       owner?.kind === 4 ||
       owner?.kind === 'IMMUTABLE' ||
       owner === 'Immutable' ||
-      owner?.$kind === 'Immutable' ||
-      type === 'package' ||
-      entry?.type === 'published';
-    if (isPackage) return { packageId: id };
+      owner?.$kind === 'Immutable';
+    if (isStrong && !strong.includes(id)) strong.push(id);
+    else if (isWeak && !weak.includes(id)) weak.push(id);
   }
+  if (strong.length === 1) return { packageId: strong[0] };
+  if (strong.length > 1) return { candidates: strong };
+  if (weak.length === 1) return { packageId: weak[0] };
+  if (weak.length > 1) return { candidates: weak };
   return {};
 }
 
@@ -561,6 +1111,17 @@ export async function upgradePackage(
   if (!opts.built && !dir) {
     throw new Error('ForkSUI upgradePackage: pass the Move package dir (or { built }).');
   }
+  normalizePackageId(actor.address); // throws naming a malformed address
+  if (
+    opts.gasBudget !== undefined &&
+    !(typeof opts.gasBudget === 'bigint'
+      ? opts.gasBudget > 0n
+      : Number.isInteger(opts.gasBudget) && opts.gasBudget > 0)
+  ) {
+    throw new Error(
+      `ForkSUI upgradePackage: gasBudget must be a positive integer, got ${opts.gasBudget}.`,
+    );
+  }
   const policy = resolvePolicy(opts.policy);
   const previousLatestId = normalizePackageId(handle.latestId);
   const originalId = normalizePackageId(handle.originalId);
@@ -573,7 +1134,82 @@ export async function upgradePackage(
         buildEnv: opts.buildEnv,
         timeoutMs: opts.timeoutMs,
       })),
+    handle,
   );
+
+  // --- UpgradeCap preflight (before gas): positively-read mismatches
+  // throw; an unreadable cap only warns (seed-bounded fork reads). ---
+  const warnings: string[] = [];
+  const warn = (m: string) => {
+    warnings.push(m);
+    try {
+      (opts.onWarn ?? ((x: string) => console.warn(x)))(m);
+    } catch {
+      /* a broken warn sink must not fail the upgrade */
+    }
+  };
+  let cap: UpgradeCapInfo | undefined;
+  if (opts.preflight !== false && (fork as any)?.client) {
+    cap = (await inspectUpgradeCap(fork, upgradeCapId)) ?? undefined;
+    if (!cap) {
+      const m =
+        `ForkSUI upgrade: UpgradeCap ${upgradeCapId} could not be read via ` +
+        `the fork client (unseeded cap, consumed by make_immutable, or ` +
+        `wrong id) — proceeding; execution will surface the real error. ` +
+        `Seed the cap object/owner at fork start to enable preflight.`;
+      if (opts.preflight === 'strict') {
+        throw new UpgradeError('cap-not-found', m, 'Seed the cap or fix upgradeCapId.');
+      }
+      warn(m);
+    } else {
+      if (cap.type && !/::package::UpgradeCap$/.test(cap.type)) {
+        throw new UpgradeError(
+          'not-upgrade-cap',
+          `ForkSUI upgrade: object ${upgradeCapId} is ${cap.type}, not ` +
+            `0x2::package::UpgradeCap — handle.upgradeCapId is wrong.`,
+          'Use the UpgradeCap id returned by publishPackage (handleFromPublish).',
+        );
+      }
+      if (cap.owner && cap.owner !== normalizePackageId(actor.address)) {
+        throw new UpgradeError(
+          'cap-not-owned',
+          `ForkSUI upgrade: UpgradeCap ${upgradeCapId} is owned by ` +
+            `${cap.owner}, not by actor ${normalizePackageId(actor.address)}.`,
+          'Execute as the cap owner (fork.as(owner), taint-logged) or ' +
+            'transfer the cap to the actor first.',
+        );
+      }
+      if (cap.packageId && cap.packageId !== previousLatestId) {
+        throw new UpgradeError(
+          'cap-mismatch',
+          `ForkSUI upgrade: stale handle — cap.package is ${cap.packageId} ` +
+            `but handle.latestId is ${previousLatestId} (superseded). ` +
+            `Upgrading from ${previousLatestId} would abort / target old code.`,
+          'inspectUpgradeCap(fork, capId) then syncHandleFromCap(handle, cap), ' +
+            'or rebuild the handle, then retry.',
+        );
+      }
+      if (cap.policy !== undefined && policy < cap.policy) {
+        throw classifyUpgradeError(
+          new Error(
+            `ETooPermissive: requested policy ${policy} (${policyName(policy)}) ` +
+              `is looser than cap policy ${cap.policy} (${policyName(cap.policy)})`,
+          ),
+          { handle, policy, capPolicy: cap.policy, actorAddress: actor.address },
+        );
+      }
+      if (
+        cap.version !== undefined &&
+        handle.version !== undefined &&
+        cap.version !== handle.version
+      ) {
+        warn(
+          `ForkSUI upgrade: handle.version ${handle.version} != cap.version ` +
+            `${cap.version}; trusting the cap.`,
+        );
+      }
+    }
+  }
 
   const tx = buildUpgradeTx(handle, built, { policy });
   journal(
@@ -582,26 +1218,54 @@ export async function upgradePackage(
       `${previousLatestId} (original ${originalId}, cap ${upgradeCapId}, ` +
       `policy ${policy}, ${built.modules.length} module(s)) as ${actor.address}`,
   );
-  const result = await actor.execute(tx, {
-    gasBudget: opts.gasBudget ?? DEFAULT_UPGRADE_GAS_BUDGET,
-  });
+  let result: any;
+  try {
+    result = await actor.execute(tx, {
+      gasBudget: opts.gasBudget ?? DEFAULT_UPGRADE_GAS_BUDGET,
+    });
+  } catch (err) {
+    // Handle untouched: classify (compatibility / cap / linkage / ...)
+    // with the original message preserved verbatim.
+    throw classifyUpgradeError(err, {
+      handle,
+      policy,
+      capPolicy: cap?.policy,
+      actorAddress: actor.address,
+    });
+  }
+  const failure = upgradeEffectsFailure(result);
+  if (failure !== undefined) {
+    throw classifyUpgradeError(new Error(failure), {
+      handle,
+      policy,
+      capPolicy: cap?.policy,
+      actorAddress: actor.address,
+    });
+  }
   const digest: string | undefined =
     typeof result?.digest === 'string' ? result.digest : undefined;
   const effects = result?.effects ?? result;
 
-  const { packageId } = parseUpgradeEffects(result, handle);
+  const { packageId, candidates } = parseUpgradeEffects(result, handle);
   if (!packageId) {
-    throw new Error(
+    throw new UpgradeError(
+      'effects-unparseable',
       'ForkSUI upgradePackage: upgrade executed' +
         (digest ? ` (digest ${digest})` : '') +
-        ' but no new package object (PACKAGE_WRITE / Immutable owner) was ' +
-        'found in effects.changedObjects. The UpgradeCap on the fork now ' +
-        'points at the new package — re-derive latestId from the cap ' +
+        (candidates?.length
+          ? ` but effects contain ${candidates.length} candidate package ` +
+            `objects (${candidates.join(', ')}) and guessing would corrupt ` +
+            'the handle. '
+          : ' but no new package object (PACKAGE_WRITE / Immutable owner) was ' +
+            'found in effects.changedObjects. ') +
+        'The UpgradeCap on the fork now points at the new package — ' +
+        're-derive latestId from the cap ' +
         `(${upgradeCapId}) before retrying; do not re-run blindly. ` +
         'Effects head: ' +
         JSON.stringify(effects, (_k, v) =>
           typeof v === 'bigint' ? v.toString() : v,
         )?.slice(0, 800),
+      'inspectUpgradeCap(fork, capId) then syncHandleFromCap(handle, cap).',
     );
   }
 
@@ -615,7 +1279,9 @@ export async function upgradePackage(
   handle.originalId = originalId;
   handle.latestId = packageId;
   handle.upgradeCapId = upgradeCapId;
-  if (typeof handle.version === 'number') handle.version += 1;
+  // Cap version is truth when preflight read it; else bump the handle's.
+  if (cap?.version !== undefined) handle.version = cap.version + 1;
+  else if (typeof handle.version === 'number') handle.version += 1;
 
   journal(
     fork,
@@ -655,13 +1321,24 @@ export async function upgradePackage(
       upgraded_at: new Date().toISOString(),
       note: 'fork-local upgrade; not a mainnet deployment',
     };
-    await mkdir(dirname(recordPath), { recursive: true });
-    const lines = ['[[upgrade]]'];
-    for (const [key, value] of Object.entries(fields)) {
-      if (value !== undefined) lines.push(`${key} = ${JSON.stringify(value)}`);
+    try {
+      await mkdir(dirname(recordPath), { recursive: true });
+      const lines = ['[[upgrade]]'];
+      for (const [key, value] of Object.entries(fields)) {
+        if (value !== undefined) lines.push(`${key} = ${JSON.stringify(value)}`);
+      }
+      lines.push('');
+      await appendFile(recordPath, lines.join('\n'), 'utf8');
+    } catch (err) {
+      // The upgrade EXECUTED and the handle already moved. Throwing here
+      // would look like upgrade failure and invite a double-upgrade
+      // retry, so this is a warning, not an error.
+      warn(
+        `ForkSUI upgrade: upgraded to ${packageId} but writing the record ` +
+          `to ${recordPath} failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      recordPath = undefined;
     }
-    lines.push('');
-    await appendFile(recordPath, lines.join('\n'), 'utf8');
   }
 
   return {
@@ -675,5 +1352,7 @@ export async function upgradePackage(
     result,
     built,
     recordPath,
+    cap,
+    warnings,
   };
 }

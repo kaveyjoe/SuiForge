@@ -2,10 +2,20 @@
 name = "attacker"
 edition = "2024"
 # Placeholder attacker package for ForkSUI PoCs.
-# Publish/upgrade against a fork is NOT a first-class ForkSUI subsystem in
-# 0.1.0 yet. Never run `sui client publish` against a fork: the Sui CLI
-# believes the fork is mainnet and can overwrite your real Published.toml
-# [mainnet] entry. See README.md in this directory.
+# Publish this on a mainnet FORK only, via `forksui publish` or
+# publishPackage() (forksui/move) — publish-on-fork is a first-class,
+# supported ForkSUI flow in 0.1.0 (see examples/move-counter). Never run
+# `sui client publish` / `sui client upgrade` against a fork: the fork
+# keeps mainnet chain identity, so the Sui CLI believes the fork IS
+# mainnet and can overwrite your real Published.toml [mainnet] entry.
+# Fork publishes are recorded in .forksui/Pub.fork.toml only.
+# See README.md in this directory.
+#
+# No [dependencies] entry for the Sui framework: with edition 2024 the
+# framework (MoveStdlib 0x1 / Sui 0x2) is an implicit, compiler-bundled
+# dependency, so `sui move build` needs no git fetch and works offline.
+# Add a dependency only for a target protocol package you must call by
+# type, pinned to its mainnet package ID.
 
 [dependencies]
 

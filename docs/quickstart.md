@@ -19,8 +19,11 @@ mainnet pass.
 
 This guide takes you from nothing to: a running fork (§2), your first
 fork test (§3), publishing your own Move package onto the fork (§4), and
-a report with a mainnet-equivalence stamp (§5–§6). For a walkthrough of
-the shipped examples, see [examples-guide.md](examples-guide.md).
+a report with a mainnet-equivalence stamp (§5–§6). For the long-form
+version with verbatim expected output at every step, see
+[walkthrough.md](walkthrough.md); for the shipped examples, see
+[examples-guide.md](examples-guide.md); for the full documentation map,
+see [index.md](index.md).
 
 ## 1. Requirements and safety rails
 
@@ -32,6 +35,10 @@ the shipped examples, see [examples-guide.md](examples-guide.md).
   over the Docker Hub registry API and verifies its sha256.
 - **A `sui` CLI only if you publish Move packages** (§4), and then as a
   compiler only. Put `sui` on `PATH` or set `FORKSUI_SUI=/path/to/sui`.
+- **Linux x86-64 for the pulled engine binary.** The pinned engine is a
+  Linux ELF; it does not run natively on macOS. On a Mac, run the fork
+  in a Linux VM/CI or set `FORKSUI_ENGINE=/path/to/sui-fork` to a native
+  build. `forksui doctor` flags a non-runnable engine honestly.
 - **No real keys, ever.** Impersonation needs no keystore and ForkSUI
   never loads one. The fork keeps mainnet chain identity, so a
   transaction built for the fork is replay-shaped for mainnet. Keep real
@@ -47,12 +54,15 @@ the shipped examples, see [examples-guide.md](examples-guide.md).
 
 ## 2. Zero to a running fork
 
-From a checkout of this repository (0.1.0 is the first release; the
-commands below use `node bin/forksui` from the repo root — once the
-package is installed, e.g. `npm install -D forksui`, the same commands
-are `npx forksui …`):
+ForkSUI 0.1.0 is **not yet published to npm** — `npm install forksui`
+does not work yet. Install from source; the commands below use
+`node bin/forksui` from the repo root. Once the package is published,
+the same flow in your own project is `npm install -D forksui` and
+`npx forksui …`.
 
 ```bash
+git clone https://github.com/kaveyjoe/ForkSUI.git
+cd ForkSUI
 npm install
 npm run build
 
@@ -123,8 +133,11 @@ balance reads on the fork are bounded by the boot-time seed manifest:
   `getCoins` from `@mysten/sui` throw against `sui-fork` (measured in
   Gate 0, seeded and unseeded). Use the SDK's `expectBalance` /
   `selectGasCoins` helpers, which read balances through the surface that
-  works on the fork. There is no compat proxy in 0.1.0; the SDK helpers
-  are the workaround.
+  works on the fork. A compat balance proxy is exported as
+  `forksui/proxy` (synthesized `getBalance`/`listBalances`/`getCoinInfo`
+  over the working surface, refusing loudly for unseeded addresses),
+  but it is a library you wrap explicitly, not something the CLI
+  interposes automatically — the SDK helpers are the default path.
 - **Gas needs SUI coin objects, not just a balance.** An actor whose SUI
   sits in address balance (which `getAllBalances` includes) can read
   rich and still be unable to pay gas or `deal()` — split/transfer works
@@ -156,17 +169,22 @@ on Node 24, erasable syntax only) whose default export is
 assertions (`t.assert`, `t.assertEqual`, `t.expectAbort`,
 `t.expectEvent`, `t.expectBalance`, `t.expectObject`).
 
-First, run the shipped examples against your running fork:
+First, run the shipped smoke example against your running fork:
 
 ```bash
-node bin/forksui test examples
+node bin/forksui test examples/basic.fork.js
 ```
 
-`examples/basic.fork.js` is read-only apart from sealing one local
-checkpoint and passes against any freshly started fork with no seeding.
-`examples/impersonate-warp.fork.js` skips its impersonation leg unless
-you seed a whale and export `FORKSUI_EXAMPLE_WHALE` — see
-[examples-guide.md](examples-guide.md) for both, line by line.
+Test discovery is **recursive**, so `node bin/forksui test examples`
+runs all three shipped examples — `basic`, `impersonate-warp`, and
+`examples/move-counter/counter.fork.js` (which additionally needs the
+seeded, funded actor and a `sui` compiler; see §4). Run a single file
+when you want a single test. `examples/basic.fork.js` is read-only
+apart from sealing one local checkpoint and passes against any freshly
+started fork with no seeding. `examples/impersonate-warp.fork.js` skips
+its impersonation leg unless you seed a whale and export
+`FORKSUI_EXAMPLE_WHALE` — see [examples-guide.md](examples-guide.md)
+for all three, line by line.
 
 Then write your own. The shape of an honest PoC is **setup vs. exploit**:
 privileged arrangement first, tagged `setup`; then the permissionless
@@ -286,24 +304,47 @@ How publish works, and why it is safe:
    package was built against.
 4. **Call it** with `moveCall(actor, { packageId, module, function, args })`
    where `args` is a callback receiving the `Transaction`, so
-   `tx.object(id)`, `tx.pure.u64(n)` and `tx.splitCoins(tx.gas, […])`
-   all work. Move aborts throw — assert them with `expectAbort`.
+   `tx.pure.u64(n)` and `tx.splitCoins(tx.gas, […])` work directly.
+   PTBs are built offline (no client resolution), so object arguments
+   must be fully-resolved refs — `tx.sharedObjectRef({ objectId,
+   initialSharedVersion, mutable })` for shared objects, or
+   `resolveObjectArg(fork, tx, id)` / `clockArg(tx)` from
+   `forksui/move` — not bare `tx.object(id)`, which fails at build time
+   with "No sui client passed to Transaction#build". Move aborts throw
+   — assert them with `expectAbort`.
+
+From the CLI, against a running fork:
+
+```bash
+node bin/forksui publish ./my-attacker --as 0x…   # seeded + funded publisher
+# Published ./my-attacker on the fork (fork-local only — not mainnet).
+# packageId:    0x…        ← fork-local artifact; note it for your test
+# upgradeCapId: 0x…
+# digest:       …
+# record:       …/.forksui/Pub.fork.toml
+```
+
+Or from inside a fork test, publishing and calling in one sequence:
 
 ```js
-// Inside a *.fork.js test, from the product root. NOTE the import path:
-// in 0.1.0 the Move subsystem is not yet a package export, so the shipped
-// example imports it by relative path. Check `forksui --help` /
-// package.json "exports" in your build before copying this elsewhere.
-import { publishPackage, moveCall, CLOCK_OBJECT_ID } from '../../dist/move/index.js';
+import { publishPackage, moveCall, clockArg } from 'forksui/move';
 
 fork.phase('setup'); // impersonated publisher: taint-logged as setup
 const actor = fork.as('0x…'); // seeded + funded at fork start
 const { packageId, upgradeCapId } = await publishPackage(fork, actor, './my-attacker');
 await moveCall(actor, {
   packageId, module: 'attacker', function: 'run',
-  args: (tx) => [tx.object('0xSHARED_OBJECT'), tx.object(CLOCK_OBJECT_ID)],
+  args: (tx) => [clockArg(tx)],
 });
 ```
+
+`forksui/move` is a package export (as are `forksui/test`,
+`forksui/stamp`, `forksui/proxy`, `forksui/oracle`, `forksui/engine`);
+inside this repository it resolves by Node package self-reference. The
+shipped move-counter example imports by relative path
+(`../../dist/move/index.js`) so it also runs from a bare checkout —
+either form works. The [walkthrough](walkthrough.md) does the full
+write → publish → test sequence with real output.
 
 Run the worked example end to end:
 
@@ -318,22 +359,27 @@ node bin/forksui stop
 
 Honest gaps in the Move surface today:
 
-- **No `forksui publish` CLI command is wired in the build this guide was
-  written against** (the command module exists; coordinator wiring was
-  pending). If `forksui --help` in your build lists `publish <dir> --as
-  <addr>`, use it; otherwise publish from a fork test via
-  `publishPackage` as above. The README's "attacker-package publish is a
-  placeholder template" line predates the Move subsystem — the template
-  in `templates/attacker-package/` is still a placeholder to copy and
-  fill in, but publish itself is real (see the move-counter example).
-- **Package upgrade on the fork is not a finished, documented flow yet.**
-  You get the `UpgradeCap` back from publish; treat any upgrade helper
-  in your build as experimental until its own docs say otherwise, and
-  never reach for `sui client upgrade`.
-- The publisher actor must be **seeded and funded with SUI coin objects**
-  at fork start (enumeration is seed-bounded; publish is storage-heavy —
-  the default publish gas budget request is 0.5 SUI, capped at the gas
-  coins' total, unused budget unspent).
+- **Publish is real, templates are shapes.** `forksui publish` and
+  `publishPackage` are wired and fork-verified (move-counter, counter
+  value 42). The packages under `templates/` (attacker-package,
+  flash-loan, fake-coin) are copy-me starting points with placeholder
+  modules you replace with real entry points — the safety warning in
+  them is fully current: never `sui client publish` against a fork.
+- **Package upgrade on the fork is young.** You get the `UpgradeCap`
+  back from publish and upgrade helpers exist in `forksui/move`, but
+  they are unit-tested only, with no live fork e2e yet, and custom
+  upgrade policies are not supported. Treat upgrade as experimental,
+  and never reach for `sui client upgrade`.
+- The publisher actor must be **seeded and funded** at fork start
+  (enumeration is seed-bounded; publish is storage-heavy — computation
+  alone measured ~1.03 SUI at gas price 100 for the counter package,
+  so `publishPackage` presets a 2 SUI budget backed by coin objects
+  plus address balance, unused budget unspent). The actor also needs
+  SUI **coin objects**, not only address balance, for gas and splits —
+  and coin objects are spent down by publish/test gas, so re-running a
+  publish-heavy example on the same fork can fail its preflight until
+  you reset to fresh fork data (stop, remove `.forksui/data/`, start)
+  or switch actor.
 - With edition 2024 the Sui framework is an implicit compiler-bundled
   dependency, so `sui move build` works offline and links against
   mainnet framework addresses. Do not add a git Sui-framework dependency
@@ -430,15 +476,17 @@ Rules worth internalising:
   still not a mainnet proof — that is what the fidelity footer is for.
 
 Where the stamp appears: it is computed from the run record's `taint`
-journal (`computeStamp` / `formatStamp` in `src/stamp/`). Integration
-into CLI test output, the run-record JSON, and the report header was
-coordinator-pending in the build this guide was written against — if
-your build's report does not show a stamp yet, compute it from the run
-record and paste the output verbatim into your submission:
+journal (`computeStamp` / `formatStamp`, exported as `forksui/stamp`)
+and surfaced in all three places — printed by `forksui test` / `run`,
+stored in the run-record JSON (`record.stamp`), and shown at the top of
+the report, before the claim. Quote it verbatim in your submission.
+
+To recompute it yourself from a run record (for example to evaluate the
+stale-pin rule with an explicit pin age):
 
 ```bash
 node -e "
-import('./dist/stamp/index.js').then(async (m) => {
+import('forksui/stamp').then(async (m) => {
   const fs = await import('node:fs');
   const rec = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
   console.log(m.formatStamp(m.computeStamp(rec.taint)));
@@ -447,8 +495,7 @@ import('./dist/stamp/index.js').then(async (m) => {
 
 Pass pin age (`checkpointAgeMs` / `pinnedAt`) if you want the stale-pin
 rule evaluated; without it, no stale reason is emitted — record which
-inputs you used. Absence of a stamp in CLI output is an integration gap
-to note, never a licence to claim GREEN.
+inputs you used. Absence of a stamp is never a licence to claim GREEN.
 
 ## 7. Honest gaps — what ForkSUI 0.1.0 does not prove
 
@@ -476,18 +523,22 @@ None of these are hidden behind the word "exact":
    timelock bypassed by construction). The taint journal and stamp exist
    precisely to keep this visible.
 8. **Enumeration and balances are seed-bounded**, and the stock balance
-   APIs are broken against the fork (§2). No compat proxy in 0.1.0.
+   APIs are broken against the fork (§2). The `forksui/proxy` compat
+   helpers synthesize the missing reads and refuse loudly for unseeded
+   addresses, but they are opt-in library code with synthesized
+   metadata limits (non-SUI decimals are never fabricated), not a
+   transparent fix.
 9. **`deal` is whale-funded transfer, not minting**, SUI-only, from a
    seeded whale/`from` holding SUI coin objects. `ephemeral()` likewise
    needs a configured whale (default funding 0.01 SUI).
 10. **Snapshot/revert requires an SDK-owned engine**; attach mode throws,
     so CLI runs against a `forksui start` fork run without per-test
     isolation (loudly warned, never silently).
-11. **Move publish is real but young**: no wired `forksui publish` CLI
-    and no package export for the Move/stamp modules in the build this
-    guide was written against (§4, §6); package upgrade is not a
-    finished documented flow; `templates/attacker-package/` is a
-    placeholder to fill in.
+11. **Move publish is real but young**: `forksui publish` /
+    `publishPackage` are wired and fork-verified (§4), but package
+    upgrade is unit-tested only with no live fork e2e yet and no custom
+    upgrade policies; `templates/` packages are placeholder shapes to
+    fill in.
 12. **External systems are not forked:** bridges, Walrus epoch/committee,
     oracle keepers, Seal key servers, anything off-chain. A Walrus-epoch
     rewards leg, for example, is not proven by a Sui fork.
@@ -513,12 +564,18 @@ None of these are hidden behind the word "exact":
 | Stamp is YELLOW "no exploit-phase steps" | Phase never switched, or exploit ran outside the journal | Tag `fork.phase('exploit')` before the permissionless sequence and rerun |
 | Stamp is RED unexpectedly | Cheatcode after `phase('exploit')`, or phase tagging broke | Inspect the taint split in the report; move arrangement to setup or file as RED honestly |
 | Port conflict / fork won't start | Stale fork or port in use | `forksui status`, `forksui stop`, `forksui doctor`; change `port` in `forksui.toml` |
+| Move-counter preflight: actor coin total too low on re-run | Actor coin objects spent down by earlier publish/test gas on the persisted fork | Fresh fork data (stop, remove `.forksui/data/`, start) or a different seeded actor |
+| `test examples` ran more tests than expected | Discovery is recursive — it includes `examples/move-counter/` | Run a single file, e.g. `forksui test examples/basic.fork.js` |
 
 ## Where to go next
 
+- [walkthrough.md](walkthrough.md) — the full step-by-step run with
+  verbatim expected output, install to stamped report.
 - [examples-guide.md](examples-guide.md) — basic, impersonate-warp,
   move-counter, and what "acceptance" means (and does not yet include).
+- [index.md](index.md) — the full documentation map: CLI/SDK reference,
+  configuration, cheatcodes, fidelity, security, architecture,
+  troubleshooting, FAQ.
 - `examples/move-counter/ACCEPTANCE.md` — the worked-example
   verification checklist with verbatim-evidence format.
-- `README.md` — fidelity contract, cheatcode table, engine pin.
-- `CONTRACTS.md` — internal module contracts (builders).
+- `../README.md` — fidelity contract, cheatcode table, engine pin.

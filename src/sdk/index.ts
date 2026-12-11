@@ -289,12 +289,19 @@ export async function expectAbort(
   try {
     result = await p;
   } catch (err) {
-    if (code === undefined) return err;
     const info =
       err instanceof TransactionAbortError
         ? { abortCode: err.abortCode, description: err.description }
         : extractAbort((err as any)?.result);
     const message = err instanceof Error ? err.message : String(err);
+    const looksAbort = err instanceof TransactionAbortError || info !== null ||
+      /MoveAbort|transaction aborted|abort code \d+/i.test(message);
+    if (!looksAbort) {
+      throw new Error(
+        `ForkSUI expectAbort: expected a Move abort, got non-abort error: ${message}`,
+      );
+    }
+    if (code === undefined) return err;
     if (abortMatches(info, message, code)) return err;
     throw new Error(
       `ForkSUI expectAbort: expected abort ${JSON.stringify(code)}, ` +
@@ -555,8 +562,24 @@ export class Actor {
   async execute(tx: any, opts?: ExecuteOptions): Promise<any> {
     const fork = this.fork;
     let bytes: Uint8Array;
+    let bytesSender: string | undefined;
+    let bytesGasOwner: string | undefined;
     if (tx instanceof Uint8Array) {
       bytes = tx;
+      try {
+        const data: any = Transaction.from(bytes).getData();
+        bytesSender = data?.sender ?? undefined;
+        bytesGasOwner = data?.gasData?.owner ?? undefined;
+      } catch {
+        throw new Error('ForkSUI: Actor.execute could not parse tx bytes; refusing untainted execution');
+      }
+      const norm = (a?: string) => { try { return a ? normalizeAddress(a) : undefined; } catch { return a?.toLowerCase(); } };
+      if (norm(bytesSender) !== norm(this.address)) {
+        fork.logTaint('execute', `impersonated execute as ${bytesSender ?? 'unknown'} (tx bytes sender differs from actor ${this.address})`);
+      }
+      if (bytesGasOwner && norm(bytesGasOwner) !== norm(bytesSender)) {
+        fork.logTaint('execute', `impersonated execute gas-owner ${bytesGasOwner} (sponsored tx bytes)`);
+      }
     } else if (tx && typeof tx.build === 'function') {
       bytes = await this.prepareAndBuild(tx, opts);
     } else {
@@ -783,6 +806,11 @@ export class Fork {
       new SuiGrpcClient({
         baseUrl: this.rpcUrl,
         network: this.network as any,
+        // Loopback assert validates the initial URL only; fetch would
+        // otherwise follow a 307/308 from a squatted/malicious loopback
+        // endpoint and re-POST the tx body to a non-loopback host
+        // (mainnet included). A fork RPC never legitimately redirects.
+        fetchInit: { redirect: 'error' },
       });
   }
 
@@ -1089,6 +1117,8 @@ export class Fork {
       this.client = new SuiGrpcClient({
         baseUrl: this.rpcUrl,
         network: this.network as any,
+        // See constructor: never follow redirects off loopback.
+        fetchInit: { redirect: 'error' },
       });
     }
   }
@@ -1287,7 +1317,7 @@ export async function createFork(opts: CreateForkOptions = {}): Promise<Fork> {
   return fork;
 }
 
-export { balanceDelta, expectDrain, expectBricked, expectFrozen, measureDelta, expectDrainBy, toBalance, ImpactAssertionError } from './impact.js';
-export type { BalanceLike, DrainResult, FrozenResult, FrozenOptions, BrickedOptions, ImpactOptions, MeasureDeltaResult, ImpactKind } from './impact.js';
+export { balanceDelta, expectDrain, expectBricked, expectFrozen, expectWorks, measureDelta, expectDrainBy, toBalance, toSignedDelta, drainedPct, expectBalanceDelta, expectBalanceGain, expectBalanceLoss, expectBalanceDeltaBy, expectBalanceGainBy, expectBalanceLossBy, ImpactAssertionError } from './impact.js';
+export type { BalanceLike, SignedDeltaLike, DrainOptions, DrainResult, FrozenResult, FrozenOptions, BrickedOptions, ImpactOptions, MeasureDeltaResult, ImpactKind } from './impact.js';
 export { planDeal, firstViableStrategy, noViableStrategyError, isSuiDealCoinType, recordStrategy, DealError, DEAL_STRATEGY_ORDER } from './deal-strategies.js';
 export { TaintJournal } from './taint.js';

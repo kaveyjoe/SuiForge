@@ -975,6 +975,6 @@ export async function pullEngine(destDir: string): Promise<PullEngineResult> {
   return { path, version, digest: layerDigest, tag, manifestDigest, layerDigest };
 }
 
-export { suggestSeeds, preflightSeedCheck, classifyMissingSeedError, formatSeedTomlSnippet, isValidSeedId, InvalidSeedError, SEED_OBJECTS_OVER_ADDRESSES_WARNING } from './autoseed.js';
-export { validateSeedManifest, pickWhaleCoin, estimateSeedCost, SEED_WARN_THRESHOLD, SEED_ERROR_THRESHOLD, SEED_COST_MODEL } from './seed-guard.js';
+export { suggestSeeds, preflightSeedCheck, classifyMissingSeedError, formatSeedTomlSnippet, isValidSeedId, InvalidSeedError, SEED_OBJECTS_OVER_ADDRESSES_WARNING, extractPtbObjectRefs, suggestSeedClosure, assertSeeded, UnseededError, explainMissingSeedError, toLoudUnseededError, SYSTEM_SEED_IDS } from './autoseed.js';
+export { validateSeedManifest, pickWhaleCoin, estimateSeedCost, SEED_WARN_THRESHOLD, SEED_ERROR_THRESHOLD, SEED_COST_MODEL, assertSeedManifest, SeedGuardError, isSeeded, assertSeededId, summarizeWhaleCoins, assertWhaleCoin, estimateSeedArgvBytes, SEED_ARGV_BYTES } from './seed-guard.js';
 export { checkEngineHealth, pinnedEngineVersion, sniffBinaryFormat } from './health.js';

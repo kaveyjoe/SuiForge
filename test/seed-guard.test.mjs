@@ -303,3 +303,165 @@ test('estimateSeedCost: bad counts throw', () => {
     assert.throws(() => estimateSeedCost(bad), TypeError, JSON.stringify(bad));
   }
 });
+
+// ------------------------------------------------- guardrails (engineer 21)
+
+import {
+  SEED_ARGV_BYTES,
+  SeedGuardError,
+  assertSeedManifest,
+  assertSeededId,
+  assertWhaleCoin,
+  estimateSeedArgvBytes,
+  isSeeded,
+  summarizeWhaleCoins,
+} from '../dist/engine/seed-guard.js';
+
+test('validate: both spellings merge instead of silently dropping one', () => {
+  const r = validateSeedManifest({
+    addresses: [id(1)],
+    seedAddresses: [id(2)],
+    objects: [id(3)],
+    seedObjects: [id(4)],
+  });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.counts, { addresses: 2, objects: 2, total: 4 });
+  // Malformed alias list still surfaces as an error.
+  const bad = validateSeedManifest({ addresses: [id(1)], seedAddresses: '0x2' });
+  assert.equal(bad.ok, false);
+  assert.match(bad.errors[0], /must be an array/);
+  // estimateSeedCost sums both spellings too.
+  assert.equal(
+    estimateSeedCost({ addresses: 1, seedAddresses: 2, objects: [id(1)] }).total,
+    4,
+  );
+});
+
+test('validate: custom thresholds + per-kind caps + allowEmpty', () => {
+  const over = validateSeedManifest(
+    { objects: ids(11) },
+    { warnThreshold: 5, errorThreshold: 10 },
+  );
+  assert.equal(over.ok, false);
+  assert.match(over.errors[0], /too many seeds: 11 total/);
+  assert.match(over.errors[0], /bytes of engine argv/);
+  const warned = validateSeedManifest(
+    { objects: ids(6) },
+    { warnThreshold: 5, errorThreshold: 10 },
+  );
+  assert.equal(warned.ok, true);
+  assert.match(warned.warnings[0], /large seed manifest: 6 total/);
+  assert.equal(
+    estimateSeedCost({ objects: 6 }, { warnThreshold: 5, errorThreshold: 10 }).level,
+    'warn',
+  );
+
+  const capped = validateSeedManifest(
+    { addresses: ids(3), objects: ids(3, 100) },
+    { maxAddresses: 2, maxObjects: 2 },
+  );
+  assert.equal(capped.ok, false);
+  assert.match(capped.errors[0], /too many seed addresses: 3 exceeds the 2 cap/);
+  assert.match(capped.errors[1], /too many seed objects: 3 exceeds the 2 cap/);
+
+  assert.deepEqual(validateSeedManifest({}, { allowEmpty: true }).warnings, []);
+  // Programmer errors in options throw, bad manifests do not.
+  assert.throws(
+    () => validateSeedManifest({}, { warnThreshold: 10, errorThreshold: 10 }),
+    TypeError,
+  );
+  assert.throws(() => validateSeedManifest({}, { maxAddresses: -1 }), TypeError);
+});
+
+test('assertSeedManifest: ok passes, errors throw loud SeedGuardError', () => {
+  assert.equal(assertSeedManifest({ objects: [id(6)] }).ok, true);
+  assert.throws(
+    () => assertSeedManifest({ addresses: ['nope'] }),
+    (err) => {
+      assert.ok(err instanceof SeedGuardError);
+      assert.equal(err.code, 'SEED_GUARD');
+      assert.match(err.message, /INVALID SEED MANIFEST/);
+      assert.match(err.message, /invalid seed address/);
+      assert.deepEqual(err.counts, { addresses: 1, objects: 0, total: 1 });
+      return true;
+    },
+  );
+});
+
+test('estimateSeedArgvBytes: worst-case flag + full id per seed', () => {
+  assert.equal(SEED_ARGV_BYTES.perAddress, '--address '.length + 66);
+  assert.equal(SEED_ARGV_BYTES.perObject, '--object '.length + 66);
+  assert.equal(estimateSeedArgvBytes({ addresses: 1, objects: 1 }), 76 + 75);
+  assert.equal(estimateSeedArgvBytes({ seedObjects: ids(10) }), 750);
+  assert.equal(estimateSeedArgvBytes(), 0);
+  // 10k seeds is ~760 KB of argv — the guardrail fires before the OS.
+  assert.ok(estimateSeedArgvBytes({ objects: 10_000 }) > 700_000);
+});
+
+test('isSeeded/assertSeededId: canonical, kind-exact, loud cross-kind', () => {
+  const manifest = { seedAddresses: [id(0xbeef)], seedObjects: ['0x6'] };
+  assert.equal(isSeeded(manifest, 'address', '0xBEEF'), true);
+  assert.equal(isSeeded(manifest, 'object', id(6)), true);
+  assert.equal(isSeeded(manifest, 'object', id(0xbeef)), false); // kind-exact
+  assert.equal(isSeeded(manifest, 'address', '0x6'), false);
+  assert.equal(isSeeded(null, 'address', id(1)), false);
+  assert.throws(() => isSeeded(manifest, 'address', 'nope'), TypeError);
+
+  assert.equal(assertSeededId(manifest, 'object', '0x6'), id(6));
+  assert.throws(
+    () => assertSeededId(manifest, 'address', '0x6', 'balance read'),
+    (err) => {
+      assert.ok(err instanceof SeedGuardError);
+      assert.match(err.message, /NOT SEEDED/);
+      assert.match(err.message, /balance read/);
+      assert.match(err.message, /IS seeded as an object/);
+      assert.match(err.message, /seed_addresses/);
+      assert.match(err.message, /silently/);
+      return true;
+    },
+  );
+  assert.throws(
+    () => assertSeededId({}, 'object', id(0xabc)),
+    /seed_objects/,
+  );
+});
+
+test('summarizeWhaleCoins/assertWhaleCoin: total vs largest, loud traps', () => {
+  const dust = Array.from({ length: 10 }, (_, i) => ({
+    objectId: id(i + 1),
+    balance: 100n,
+  }));
+  const summary = summarizeWhaleCoins(dust);
+  assert.equal(summary.count, 10);
+  assert.equal(summary.totalBalance, 1000n);
+  assert.equal(summary.largestBalance, 100n);
+  assert.deepEqual(summarizeWhaleCoins([]), {
+    count: 0,
+    totalBalance: 0n,
+    largest: null,
+    largestBalance: 0n,
+  });
+
+  const whale = { objectId: id(0xbeef), balance: 5_000n };
+  assert.equal(assertWhaleCoin([...dust, whale], { minBalance: 1_000n }), whale);
+
+  // Empty enumeration = probably unseeded whale, said loudly.
+  assert.throws(
+    () => assertWhaleCoin([], { whaleAddress: id(0xbeef) }),
+    (err) => {
+      assert.ok(err instanceof SeedGuardError);
+      assert.match(err.message, /NO USABLE WHALE COIN/);
+      assert.match(err.message, /not seeded at boot/);
+      return true;
+    },
+  );
+  // Dust fragmentation: total covers it, no single coin does.
+  assert.throws(
+    () => assertWhaleCoin(dust, { minBalance: 500n }),
+    /dust-fragmented|only a single coin counts/,
+  );
+  assert.throws(
+    () => assertWhaleCoin([{ objectId: id(1), balance: 0n }]),
+    /every balance is zero/,
+  );
+});

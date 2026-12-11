@@ -176,7 +176,13 @@ const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // Validation / normalization (local copies: no import from ./index.js)
 // ---------------------------------------------------------------------------
 
-function normalizeAddress(address: string, label: string): string {
+const ZERO_ADDRESS = `0x${'0'.repeat(64)}`;
+
+function normalizeAddress(
+  address: string,
+  label: string,
+  opts: { allowZero?: boolean } = {},
+): string {
   const a = typeof address === 'string' ? address.trim() : '';
   if (!ADDRESS_RE.test(a)) {
     throw new DealError(
@@ -185,15 +191,24 @@ function normalizeAddress(address: string, label: string): string {
       'invalid-address',
     );
   }
-  return `0x${a.slice(2).toLowerCase().padStart(64, '0')}`;
+  const normalized = `0x${a.slice(2).toLowerCase().padStart(64, '0')}`;
+  if (opts.allowZero === false && normalized === ZERO_ADDRESS) {
+    throw new DealError(
+      `ForkSUI: invalid ${label} ${JSON.stringify(address)} ` +
+        '(the zero address is not a valid object id / package)',
+      'invalid-address',
+    );
+  }
+  return normalized;
 }
 
 function optionalAddress(
   address: string | null | undefined,
   label: string,
+  opts: { allowZero?: boolean } = {},
 ): string | undefined {
   if (address === undefined || address === null) return undefined;
-  return normalizeAddress(address, label);
+  return normalizeAddress(address, label, opts);
 }
 
 /**
@@ -202,6 +217,86 @@ function optionalAddress(
  * their case. Coin types must never be compared with raw `===` —
  * `0x2::sui::SUI` and the padded form are the same type.
  */
+/** Move primitive types legal as generic type arguments (never `signer`). */
+const PRIMITIVE_TYPE_ARGS = new Set([
+  'u8', 'u16', 'u32', 'u64', 'u128', 'u256', 'bool', 'address',
+]);
+
+/**
+ * Wrapper types that are NOT a coin type `T`: passing `Coin<USDC>` (or the
+ * cap/balance/supply of it) where `USDC` belongs would plan a whale holding
+ * `Coin<Coin<USDC>>` and a mint through `TreasuryCap<Coin<USDC>>` — both
+ * nonexistent. Reject loudly with the unwrap instead of planning nonsense.
+ */
+const WRAPPER_TYPES = new Set([
+  'coin::Coin',
+  'coin::TreasuryCap',
+  'balance::Balance',
+  'balance::Supply',
+]);
+const FRAMEWORK_PACKAGE =
+  '0x0000000000000000000000000000000000000000000000000000000000000002';
+
+function splitTopLevelArgs(inner: string, invalid: () => DealError): string[] {
+  const args: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (ch === '<') depth += 1;
+    else if (ch === '>') depth -= 1;
+    else if (ch === ',' && depth === 0) {
+      args.push(inner.slice(start, i));
+      start = i + 1;
+    }
+    if (depth < 0) throw invalid();
+  }
+  if (depth !== 0) throw invalid();
+  args.push(inner.slice(start));
+  // Empty list, leading/trailing/doubled commas: all malformed.
+  if (args.some((a) => a === '')) throw invalid();
+  return args;
+}
+
+function normalizeTypeArg(arg: string, invalid: () => DealError): string {
+  if (PRIMITIVE_TYPE_ARGS.has(arg)) return arg;
+  if (arg.startsWith('vector<') && arg.endsWith('>')) {
+    const inner = arg.slice('vector<'.length, -1);
+    const parts = splitTopLevelArgs(inner, invalid);
+    if (parts.length !== 1) throw invalid();
+    return `vector<${normalizeTypeArg(parts[0] as string, invalid)}>`;
+  }
+  return normalizeStructTag(arg, invalid);
+}
+
+/** Normalize one struct tag, recursively validating every type argument. */
+function normalizeStructTag(raw: string, invalid: () => DealError): string {
+  const lt = raw.indexOf('<');
+  const base = lt === -1 ? raw : raw.slice(0, lt);
+  const args = lt === -1 ? '' : raw.slice(lt);
+  let normalizedArgs = '';
+  if (args !== '') {
+    if (!args.endsWith('>')) throw invalid();
+    const inner = args.slice(1, -1);
+    normalizedArgs = `<${splitTopLevelArgs(inner, invalid)
+      .map((a) => normalizeTypeArg(a, invalid))
+      .join(',')}>`;
+  }
+  const parts = base.split('::');
+  if (parts.length !== 3) throw invalid();
+  const [pkg, moduleName, typeName] = parts as [string, string, string];
+  if (!ADDRESS_RE.test(pkg) || !IDENT_RE.test(moduleName) || !IDENT_RE.test(typeName)) {
+    throw invalid();
+  }
+  let normalizedPkg: string;
+  try {
+    normalizedPkg = normalizeAddress(pkg, 'coin type package', { allowZero: false });
+  } catch {
+    throw invalid();
+  }
+  return `${normalizedPkg}::${moduleName}::${typeName}${normalizedArgs}`;
+}
+
 function normalizeCoinType(coinType: string): string {
   const raw = typeof coinType === 'string' ? coinType.trim() : '';
   const invalid = (): DealError =>
@@ -212,30 +307,28 @@ function normalizeCoinType(coinType: string): string {
     );
   if (raw === '' || /\s/.test(raw)) throw invalid();
 
-  const lt = raw.indexOf('<');
-  const base = lt === -1 ? raw : raw.slice(0, lt);
-  const args = lt === -1 ? '' : raw.slice(lt);
-  if (args !== '') {
-    // Type arguments: balanced angle brackets, nothing after the final '>'.
-    let depth = 0;
-    for (const ch of args) {
-      if (ch === '<') depth += 1;
-      else if (ch === '>') depth -= 1;
-      if (depth < 0) throw invalid();
-    }
-    if (depth !== 0 || !args.endsWith('>')) throw invalid();
-  }
+  const normalized = normalizeStructTag(raw, invalid);
+  const lt = normalized.indexOf('<');
+  const base = lt === -1 ? normalized : normalized.slice(0, lt);
+  const [pkg, moduleName, typeName] = base.split('::') as [string, string, string];
 
-  const parts = base.split('::');
-  if (parts.length !== 3) throw invalid();
-  const [pkg, moduleName, typeName] = parts as [string, string, string];
-  if (!ADDRESS_RE.test(pkg) || !IDENT_RE.test(moduleName) || !IDENT_RE.test(typeName)) {
+  if (pkg === FRAMEWORK_PACKAGE && WRAPPER_TYPES.has(`${moduleName}::${typeName}`)) {
+    const inner = lt === -1 ? '' : normalized.slice(lt + 1, -1);
+    throw new DealError(
+      `ForkSUI: invalid coin type ${JSON.stringify(coinType)}: ` +
+        `${moduleName}::${typeName}<…> is a wrapper, not a coin type` +
+        (inner !== '' && !inner.includes(',')
+          ? ` — pass the inner type instead: ${inner}`
+          : ' — pass the inner coin type T instead'),
+      'invalid-coin-type',
+    );
+  }
+  // `SUI<…>` is not SUI (which takes no type arguments) and does not exist;
+  // planning it as a mintable arbitrary coin would be a manufactured type.
+  if (lt !== -1 && base.toLowerCase() === SUI_COIN_TYPE.toLowerCase()) {
     throw invalid();
   }
-  const normalizedArgs = args.replace(/0x[0-9a-fA-F]+(?=::)/g, (m) =>
-    `0x${m.slice(2).toLowerCase().padStart(64, '0')}`,
-  );
-  return `${normalizeAddress(pkg, 'coin type package')}::${moduleName}::${typeName}${normalizedArgs}`;
+  return normalized;
 }
 
 /**
@@ -259,7 +352,7 @@ function toAmount(amount: bigint | number, label: string): bigint {
   } else {
     throw new DealError(
       `ForkSUI: ${label} must be a bigint or safe-integer number ` +
-        `(smallest unit), got ${JSON.stringify(amount)}`,
+        `(smallest unit), got ${String(amount)}`,
       'invalid-amount',
     );
   }
@@ -287,13 +380,21 @@ function toBalance(balance: bigint | number): bigint {
   } else {
     throw new DealError(
       'ForkSUI: whaleBalance must be a bigint or safe-integer number ' +
-        `(smallest unit), got ${JSON.stringify(balance)}`,
+        `(smallest unit), got ${String(balance)}`,
       'invalid-amount',
     );
   }
   if (value < 0n) {
     throw new DealError(
       `ForkSUI: whaleBalance must not be negative, got ${value}`,
+      'invalid-amount',
+    );
+  }
+  // Total supply of any coin is u64-bounded, so a larger "balance" is a
+  // unit/decimal error in the caller, not a rich whale.
+  if (value > MAX_U64) {
+    throw new DealError(
+      `ForkSUI: whaleBalance ${value} exceeds the u64 coin-supply maximum ${MAX_U64}`,
       'invalid-amount',
     );
   }
@@ -325,7 +426,9 @@ export function planDeal(input: DealPlanInput): DealStrategy[] {
   const coinType = normalizeCoinType(input.coinType);
   const amount = toAmount(input.amount, 'deal amount');
   const whale = optionalAddress(input.whale, 'whale address');
-  const treasuryCapId = optionalAddress(input.treasuryCapId, 'treasuryCapId');
+  const treasuryCapId = optionalAddress(input.treasuryCapId, 'treasuryCapId', {
+    allowZero: false,
+  });
   const treasuryCapOwner = optionalAddress(
     input.treasuryCapOwner,
     'treasuryCapOwner address',
@@ -351,7 +454,10 @@ export function planDeal(input: DealPlanInput): DealStrategy[] {
       available: false,
       reason:
         'no whale configured: pass { whale } (a seeded, funded address) ' +
-        'so real coins can be transferred',
+        'so real coins can be transferred' +
+        (whaleBalance !== undefined
+          ? ` (whaleBalance ${whaleBalance} was given but names no whale; ignored)`
+          : ''),
       requires: ['seeded whale address holding spendable coin objects'],
     };
   } else if (recipient !== undefined && recipient === whale) {
@@ -400,6 +506,11 @@ export function planDeal(input: DealPlanInput): DealStrategy[] {
         'whale seeded at fork start',
         `whale holds spendable Coin<${coinType}> objects totalling >= ${amount}` +
           (isSui ? ' plus gas (address-balance SUI cannot be split)' : ''),
+        // Wrong-type guard: a same-symbol coin from another package, or a
+        // lookalike module/type spelling, must never satisfy the deal.
+        `executor verifies every spent coin object's type is exactly ` +
+          `Coin<${coinType}> by normalized comparison (never raw ===, ` +
+          'never symbol-only)',
         ...(isSui ? [] : ['whale holds SUI coin objects for gas']),
       ],
     };
@@ -425,7 +536,10 @@ export function planDeal(input: DealPlanInput): DealStrategy[] {
       available: false,
       reason:
         `no treasuryCapId configured: pass the seeded TreasuryCap<${coinType}> ` +
-        'object id to mint new supply',
+        'object id to mint new supply' +
+        (treasuryCapOwner !== undefined
+          ? ` (treasuryCapOwner ${treasuryCapOwner} was given but names no cap; ignored)`
+          : ''),
       requires: [`seeded TreasuryCap<${coinType}> object`],
     };
   } else {
@@ -442,9 +556,16 @@ export function planDeal(input: DealPlanInput): DealStrategy[] {
         'in the exploit phase',
       requires: [
         `TreasuryCap<${coinType}> object seeded at fork start`,
+        // Wrong-type guard: a cap for a same-symbol coin from another
+        // package mints the wrong asset; the id alone proves nothing.
+        `executor verifies the seeded object's type is exactly ` +
+          `TreasuryCap<${coinType}> by normalized comparison (never raw ===) ` +
+          'and that it is address-owned, not shared/frozen',
         treasuryCapOwner !== undefined
           ? `impersonate TreasuryCap owner ${treasuryCapOwner}`
           : 'resolve and impersonate the TreasuryCap owner (owned-object input)',
+        `existing total supply + ${amount} does not overflow u64 ` +
+          '(mint aborts on supply overflow)',
         'owner holds SUI coin objects for gas',
       ],
     };
@@ -483,14 +604,37 @@ export function planDeal(input: DealPlanInput): DealStrategy[] {
   return [whaleStrategy, mintStrategy, failureStrategy];
 }
 
-/** First strategy the executor should attempt, or null if the plan fails. */
+function assertStrategyArray(
+  strategies: DealStrategy[],
+  fn: string,
+): DealStrategy[] {
+  if (!Array.isArray(strategies)) {
+    throw new DealError(
+      `ForkSUI: ${fn} strategies must be the array returned by planDeal, ` +
+        `got ${JSON.stringify(strategies)}`,
+      'invalid-strategy',
+    );
+  }
+  return strategies;
+}
+
+/**
+ * First strategy the executor should attempt, or null if the plan fails.
+ * Selection follows DEAL_STRATEGY_ORDER, not array position, so a shuffled
+ * or filtered plan can never promote minting ahead of a real-coin transfer.
+ */
 export function firstViableStrategy(
   strategies: DealStrategy[],
 ): DealStrategy | null {
-  return (
-    strategies.find((s) => s.kind !== 'explicit-failure' && s.available) ??
-    null
-  );
+  assertStrategyArray(strategies, 'firstViableStrategy');
+  for (const kind of DEAL_STRATEGY_ORDER) {
+    if (kind === 'explicit-failure') continue;
+    const found = strategies.find(
+      (s) => s !== null && typeof s === 'object' && s.kind === kind && s.available === true,
+    );
+    if (found !== undefined) return found;
+  }
+  return null;
 }
 
 /**
@@ -500,6 +644,7 @@ export function firstViableStrategy(
  * masking it as a funding failure would misreport the run.
  */
 export function noViableStrategyError(strategies: DealStrategy[]): DealError {
+  assertStrategyArray(strategies, 'noViableStrategyError');
   const viable = firstViableStrategy(strategies);
   if (viable !== null) {
     throw new DealError(
@@ -508,7 +653,9 @@ export function noViableStrategyError(strategies: DealStrategy[]): DealError {
       strategies,
     );
   }
-  const failure = strategies.find((s) => s.kind === 'explicit-failure');
+  const failure = strategies.find(
+    (s) => s !== null && typeof s === 'object' && s.kind === 'explicit-failure',
+  );
   return new DealError(
     failure?.message ??
       'ForkSUI: cannot deal: no viable strategy and no explicit-failure ' +
@@ -534,10 +681,16 @@ export function recordStrategy(
   strategy: DealStrategy,
   opts: RecordStrategyOptions = {},
 ): DealTaintEntry {
-  if (!Array.isArray(taint)) {
+  if (!Array.isArray(taint) || Object.isFrozen(taint)) {
     throw new DealError(
-      'ForkSUI: recordStrategy taint must be an array (fork.taint)',
+      'ForkSUI: recordStrategy taint must be a mutable array (fork.taint)',
       'invalid-taint',
+    );
+  }
+  if (opts === null || typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new DealError(
+      `ForkSUI: recordStrategy opts must be an object, got ${JSON.stringify(opts)}`,
+      'invalid-strategy',
     );
   }
   if (
@@ -558,9 +711,9 @@ export function recordStrategy(
       'invalid-strategy',
     );
   }
-  if (!strategy.available) {
+  if (strategy.available !== true) {
     throw new DealError(
-      `ForkSUI: ${strategy.kind} was not available (${strategy.reason}) ` +
+      `ForkSUI: ${strategy.kind} was not available (${String(strategy.reason)}) ` +
         'and must not be recorded as executed deal taint',
       'invalid-strategy',
     );
@@ -573,32 +726,104 @@ export function recordStrategy(
       'invalid-strategy',
     );
   }
+  // A hand-built/forged strategy must not write corrupt taint
+  // ("deal undefined undefined via …"): re-validate every field the
+  // detail line is built from, and canonicalize before recording.
+  const coinType = normalizeCoinType(strategy.coinType);
+  const amount = toAmount(strategy.amount, 'recorded deal amount');
+  let whale: string | undefined;
+  let treasuryCapId: string | undefined;
+  if (strategy.kind === 'whale-transfer') {
+    if (strategy.whale === undefined || strategy.whale === null) {
+      throw new DealError(
+        'ForkSUI: whale-transfer strategy carries no whale address; ' +
+          'refusing to record unattributed deal taint',
+        'invalid-strategy',
+      );
+    }
+    whale = normalizeAddress(strategy.whale, 'whale address');
+  } else {
+    if (isSuiCoinType(coinType)) {
+      throw new DealError(
+        'ForkSUI: SUI has no TreasuryCap; a treasurycap-mint of SUI ' +
+          'cannot have executed and must not be recorded',
+        'invalid-strategy',
+      );
+    }
+    if (strategy.treasuryCapId === undefined || strategy.treasuryCapId === null) {
+      throw new DealError(
+        'ForkSUI: treasurycap-mint strategy carries no treasuryCapId; ' +
+          'refusing to record unattributed mint taint',
+        'invalid-strategy',
+      );
+    }
+    treasuryCapId = normalizeAddress(strategy.treasuryCapId, 'treasuryCapId', {
+      allowZero: false,
+    });
+  }
+  const plannedRecipient =
+    strategy.recipient === undefined || strategy.recipient === null
+      ? undefined
+      : normalizeAddress(strategy.recipient, 'recipient address');
   const recipient =
     opts.recipient !== undefined
       ? normalizeAddress(opts.recipient, 'recipient address')
-      : strategy.recipient;
-  const at = opts.at ?? new Date().toISOString();
-  if (typeof at !== 'string' || at === '') {
+      : plannedRecipient;
+  if (
+    plannedRecipient !== undefined &&
+    recipient !== undefined &&
+    plannedRecipient !== recipient
+  ) {
     throw new DealError(
-      `ForkSUI: recordStrategy at must be a non-empty ISO timestamp, got ${JSON.stringify(opts.at)}`,
+      `ForkSUI: recordStrategy recipient ${recipient} does not match the ` +
+        `planned recipient ${plannedRecipient}; refusing to misattribute deal taint`,
+      'invalid-strategy',
+    );
+  }
+  if (whale !== undefined && recipient !== undefined && whale === recipient) {
+    throw new DealError(
+      `ForkSUI: whale and recipient are both ${whale}: a self-transfer ` +
+        'funds nothing and must not be recorded as a deal',
+      'invalid-strategy',
+    );
+  }
+  const at = opts.at ?? new Date().toISOString();
+  if (typeof at !== 'string' || Number.isNaN(Date.parse(at))) {
+    throw new DealError(
+      `ForkSUI: recordStrategy at must be an ISO-8601 timestamp, got ${JSON.stringify(opts.at)}`,
+      'invalid-strategy',
+    );
+  }
+  // Digest goes into the taint detail the stamp/report renders: base58
+  // only, so whitespace/newlines/markers cannot be smuggled into the log.
+  if (
+    opts.digest !== undefined &&
+    (typeof opts.digest !== 'string' ||
+      !/^[1-9A-HJ-NP-Za-km-z]{1,64}$/.test(opts.digest))
+  ) {
+    throw new DealError(
+      `ForkSUI: recordStrategy digest must be a base58 transaction digest, ` +
+        `got ${JSON.stringify(opts.digest)}`,
       'invalid-strategy',
     );
   }
 
-  let detail =
-    `deal ${strategy.amount} ${strategy.coinType} via ${strategy.kind}`;
-  if (strategy.kind === 'whale-transfer' && strategy.whale) {
-    detail += ` from ${strategy.whale}`;
-  }
-  if (strategy.kind === 'treasurycap-mint' && strategy.treasuryCapId) {
-    detail += ` cap=${strategy.treasuryCapId} (new supply minted)`;
+  let detail = `deal ${amount} ${coinType} via ${strategy.kind}`;
+  if (whale !== undefined) detail += ` from ${whale}`;
+  if (treasuryCapId !== undefined) {
+    detail += ` cap=${treasuryCapId} (new supply minted)`;
   }
   if (recipient !== undefined) detail += ` -> ${recipient}`;
-  if (opts.digest !== undefined && opts.digest !== '') {
-    detail += ` digest=${opts.digest}`;
-  }
+  if (opts.digest !== undefined) detail += ` digest=${opts.digest}`;
 
   const entry: DealTaintEntry = { kind: 'deal', phase, detail, at };
-  taint.push(entry);
+  try {
+    taint.push(entry);
+  } catch {
+    throw new DealError(
+      'ForkSUI: recordStrategy taint log rejected the entry (frozen/sealed?)',
+      'invalid-taint',
+    );
+  }
   return entry;
 }

@@ -91,8 +91,14 @@ export interface MissingSeedClassification {
   /** 'high' = message names seeding; 'medium' = fork-context symptom. */
   confidence: 'high' | 'medium';
   seedKind: SeedKind | 'unknown';
-  /** First 0x id found in the message, canonicalised, when present. */
+  /** Primary 0x id named by the message, canonicalised, when present. */
   id?: string;
+  /**
+   * Every distinct id the fix should seed (canonicalised, first-seen).
+   * Ids listed after a "Seeded addresses:" marker are excluded — those
+   * are already seeded, not missing.
+   */
+  ids: string[];
   message: string;
   hint: string;
   /** Paste-ready forksui.toml fix when an id was identified, else ''. */
@@ -240,7 +246,7 @@ export function suggestSeeds(input: SeedInput = {}): SeedSuggestion {
         'really needs address enumeration and that object.',
     );
   }
-  if (toEntries(input.ptbObjectIds).length > 0) {
+  if (toEntries(input.ptbObjectIds).some((e) => isValidSeedId(e))) {
     warnings.push(
       'PTB object IDs merged into seed_objects. Referencing an object by ' +
         'ID lazy-fetches it without seeding; seeding it pins it in the ' +
@@ -277,11 +283,18 @@ export function formatSeedTomlSnippet(seeds: {
 }): string {
   const lines: string[] = [];
   const arr = (xs: string[]) => `[${xs.map((x) => `"${x}"`).join(', ')}]`;
-  if (seeds.seedAddresses?.length) {
-    lines.push(`seed_addresses = ${arr(seeds.seedAddresses)}`);
+  // Validate + canonicalise + dedupe: a snippet carrying a malformed id
+  // would only fail later, at config-parse time, with a worse error.
+  const clean = (xs: string[] | undefined, label: string): string[] => [
+    ...new Set((xs ?? []).map((x) => normalizeSeedId(x, label))),
+  ];
+  const seedAddresses = clean(seeds.seedAddresses, 'seed_addresses entry');
+  const seedObjects = clean(seeds.seedObjects, 'seed_objects entry');
+  if (seedAddresses.length) {
+    lines.push(`seed_addresses = ${arr(seedAddresses)}`);
   }
-  if (seeds.seedObjects?.length) {
-    lines.push(`seed_objects = ${arr(seeds.seedObjects)}`);
+  if (seedObjects.length) {
+    lines.push(`seed_objects = ${arr(seedObjects)}`);
   }
   if (lines.length === 0) return '';
   return [
@@ -351,6 +364,30 @@ export function preflightSeedCheck(
   if (missingAddresses.length > 0) {
     warnings.push(SEED_OBJECTS_OVER_ADDRESSES_WARNING);
   }
+  // Cross-kind near-misses are the classic silent failure: the id IS in
+  // the manifest, just under the wrong kind, so it looks seeded.
+  const addressSeededAsObject = missingAddresses.filter((id) =>
+    manifestObjects.has(id),
+  );
+  if (addressSeededAsObject.length > 0) {
+    warnings.push(
+      `${addressSeededAsObject.join(', ')} seeded as object(s) but required ` +
+        'as address(es): seeding an object does not make its owner address ' +
+        'enumerate, so owned-object/balance reads still come back empty. ' +
+        'Add the id(s) to seed_addresses as well.',
+    );
+  }
+  const objectSeededAsAddress = missingObjects.filter((id) =>
+    manifestAddresses.has(id),
+  );
+  if (objectSeededAsAddress.length > 0) {
+    warnings.push(
+      `${objectSeededAsAddress.join(', ')} seeded as address(es) but required ` +
+        'as object(s): address seeding expands to objects that address ' +
+        'owns at boot, which may or may not include this object — it is ' +
+        'not counted as seeded. Add the id(s) to seed_objects to pin them.',
+    );
+  }
 
   return {
     ok: missing.length === 0,
@@ -370,11 +407,11 @@ const MANIFEST_MISMATCH_RE =
 const EXPLICIT_SEED_RE =
   /not seeded|unseeded|seed[- ]bounded|missing seed|seed(s|ing)? (is |are )?required|must be seeded|seed (it|the|this|that)\b|no seed manifest/i;
 const SYMPTOM_RE =
-  /object not found|unable to find object|object .*does not exist|no sui coin objects|enumerat\w* (returned |is )?empty|owned objects.*empty/i;
+  /object not found|unable to find object|object .*does not exist|not found on (the )?fork|no sui coin objects|enumerat\w* (returned |is )?empty|owned objects.*empty|UNSEEDED(_ADDRESS|_OBJECT)?\b/i;
 const ADDRESS_CONTEXT_RE =
   /address|enumerat|owned objects|balance|coin objects|whale|gas/i;
 const OBJECT_CONTEXT_RE = /object/i;
-const ID_IN_MESSAGE_RE = /0x[0-9a-fA-F]{1,64}\b/;
+const ID_IN_MESSAGE_RE_G = /0x[0-9a-fA-F]{1,64}\b/g;
 
 function errorText(err: unknown): string {
   if (typeof err === 'string') return err;
@@ -404,8 +441,30 @@ export function classifyMissingSeedError(
   const message = errorText(err);
   if (message === '') return null;
 
-  const idMatch = ID_IN_MESSAGE_RE.exec(message);
-  const id = idMatch ? normalizeSeedId(idMatch[0]) : undefined;
+  // Collect every id the fix should seed, but stop at a "Seeded
+  // addresses:" listing — those ids are already seeded (the balance
+  // proxy's loud error names the unseeded address, then lists seeds).
+  const seedableText = message.split(/seeded addresses:/i)[0] ?? message;
+  const ids = [
+    ...new Set(
+      [...seedableText.matchAll(ID_IN_MESSAGE_RE_G)].map((m) =>
+        normalizeSeedId(m[0]),
+      ),
+    ),
+  ];
+  // Primary id: prefer one the message ties to seeding/address/object
+  // context ("unseeded address 0x…", "object 0x… does not exist") over
+  // an incidental earlier id (e.g. a package or tx id in a prefix).
+  const contextual =
+    /(?:unseeded|not seeded|seed(?:ed|ing)?|address|object|whale|owner)\D{0,40}?(0x[0-9a-fA-F]{1,64}\b)/i.exec(
+      seedableText,
+    );
+  const id = contextual
+    ? normalizeSeedId(contextual[1] as string)
+    : ids[0];
+  const orderedIds = id
+    ? [id, ...ids.filter((x) => x !== id)]
+    : ids;
 
   if (MANIFEST_MISMATCH_RE.test(message)) {
     return {
@@ -413,6 +472,7 @@ export function classifyMissingSeedError(
       confidence: 'high',
       seedKind: 'unknown',
       id,
+      ids: orderedIds,
       message,
       hint:
         'The data dir already carries a seed_manifest.json pinning the old ' +
@@ -428,11 +488,11 @@ export function classifyMissingSeedError(
   const seedKind: SeedKind = ADDRESS_CONTEXT_RE.test(message)
     ? 'address'
     : 'object';
-  const fixSnippet = id
+  const fixSnippet = orderedIds.length
     ? formatSeedTomlSnippet(
         seedKind === 'address'
-          ? { seedAddresses: [id] }
-          : { seedObjects: [id] },
+          ? { seedAddresses: orderedIds }
+          : { seedObjects: orderedIds },
       )
     : '';
 
@@ -441,6 +501,7 @@ export function classifyMissingSeedError(
     confidence: explicit ? 'high' : 'medium',
     seedKind: id ? seedKind : 'unknown',
     id,
+    ids: orderedIds,
     message,
     hint:
       (explicit
@@ -450,8 +511,8 @@ export function classifyMissingSeedError(
           'come back empty, not as errors). ') +
       (id
         ? seedKind === 'address'
-          ? `Seed ${id} in seed_addresses (enumeration/balance reads need the address seeded), then restart on a fresh data dir.`
-          : `Seed ${id} in seed_objects — prefer object IDs over addresses — then restart on a fresh data dir.`
+          ? `Seed ${orderedIds.join(', ')} in seed_addresses (enumeration/balance reads need the address seeded), then restart on a fresh data dir.`
+          : `Seed ${orderedIds.join(', ')} in seed_objects — prefer object IDs over addresses — then restart on a fresh data dir.`
         : 'Seed what the test enumerates or reads balances for in forksui.toml, then restart on a fresh data dir.') +
       (OBJECT_CONTEXT_RE.test(message) && seedKind === 'object'
         ? ' Note: referencing an object by ID lazy-fetches it, so if this ' +
@@ -460,4 +521,637 @@ export function classifyMissingSeedError(
         : ''),
     fixSnippet,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Seed closure from PTB object refs
+// ---------------------------------------------------------------------------
+
+/**
+ * How a PTB references an id. `sender` / `gas-owner` are address seeds
+ * (enumeration scope); everything else is an object seed.
+ */
+export type PtbRefRole =
+  | 'object'
+  | 'shared-object'
+  | 'receiving'
+  | 'gas-payment'
+  | 'package'
+  | 'type-argument-package'
+  | 'sender'
+  | 'gas-owner';
+
+export interface PtbObjectRef {
+  /** Canonical id (see normalizeSeedId). */
+  id: string;
+  /** Which seed list this ref belongs in. */
+  kind: SeedKind;
+  roles: PtbRefRole[];
+  /** Well-known system id (framework, Clock, SuiSystemState, Random, …). */
+  system: boolean;
+  /**
+   * For input refs: whether any command actually references the input.
+   * Undefined for refs that are not PTB inputs (sender, packages, gas).
+   * Unused inputs are still suggested — the engine resolves PTB inputs
+   * whether or not a command consumes them — but flagged in warnings.
+   */
+  used?: boolean;
+  /** Shared-object mutability, when the PTB declares it. */
+  mutable?: boolean;
+}
+
+export interface PtbRefExtraction {
+  refs: PtbObjectRef[];
+  /** Object-shaped entries whose id was malformed (never thrown). */
+  invalid: InvalidSeedEntry[];
+  /** Pure inputs seen and deliberately not treated as object refs. */
+  pureInputsIgnored: number;
+  warnings: string[];
+}
+
+/**
+ * Well-known system ids, canonical form. Seeding them is cheap and
+ * harmless, and acceptance tests do seed the Clock explicitly, so the
+ * closure keeps them — tagged `system` so callers can drop them.
+ */
+export const SYSTEM_SEED_IDS: ReadonlySet<string> = new Set([
+  '0x1', // Move stdlib
+  '0x2', // Sui framework
+  '0x3', // Sui system package
+  '0x5', // SuiSystemState
+  '0x6', // Clock
+  '0x8', // Random
+  '0x403', // DenyList
+]);
+
+type Obj = Record<string, unknown>;
+
+function asObj(value: unknown): Obj | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Obj)
+    : null;
+}
+
+/** Unwrap a Transaction-like ({getData()}), a JSON string, or plain data. */
+function ptbData(ptb: unknown, invalid: InvalidSeedEntry[]): Obj | null {
+  if (typeof ptb === 'string') {
+    try {
+      return asObj(JSON.parse(ptb));
+    } catch {
+      invalid.push({
+        kind: 'object',
+        field: 'ptb',
+        value: ptb.slice(0, 80),
+        reason: 'ForkSUI: ptb string is not valid JSON PTB data',
+      });
+      return null;
+    }
+  }
+  const obj = asObj(ptb);
+  if (!obj) {
+    if (ptb !== null && ptb !== undefined) {
+      invalid.push({
+        kind: 'object',
+        field: 'ptb',
+        value: ptb,
+        reason: 'ForkSUI: ptb must be a Transaction, PTB data object, or JSON string',
+      });
+    }
+    return null;
+  }
+  if (typeof obj.getData === 'function') {
+    try {
+      return asObj((obj.getData as () => unknown).call(ptb));
+    } catch (err) {
+      invalid.push({
+        kind: 'object',
+        field: 'ptb',
+        value: 'Transaction.getData()',
+        reason: `ForkSUI: ptb.getData() threw: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      return null;
+    }
+  }
+  // Some wrappers nest the data: { data: {...} } / { transaction: {...} }.
+  for (const key of ['data', 'transaction', 'tx']) {
+    const nested = asObj(obj[key]);
+    if (nested && (Array.isArray(nested.inputs) || Array.isArray(nested.commands))) {
+      return nested;
+    }
+  }
+  return obj;
+}
+
+interface RefSink {
+  byKey: Map<string, PtbObjectRef>;
+  invalid: InvalidSeedEntry[];
+  add(kind: SeedKind, role: PtbRefRole, rawId: unknown, field: string, extra?: Partial<PtbObjectRef>): void;
+}
+
+function makeSink(invalid: InvalidSeedEntry[]): RefSink {
+  const byKey = new Map<string, PtbObjectRef>();
+  return {
+    byKey,
+    invalid,
+    add(kind, role, rawId, field, extra) {
+      let id: string;
+      try {
+        id = normalizeSeedId(rawId, `${field} entry`);
+      } catch (err) {
+        invalid.push({
+          kind,
+          field,
+          value: rawId,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+      const key = `${kind}:${id}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        if (!existing.roles.includes(role)) existing.roles.push(role);
+        if (extra?.used !== undefined) {
+          existing.used = existing.used === true || extra.used;
+        }
+        if (extra?.mutable !== undefined && existing.mutable === undefined) {
+          existing.mutable = extra.mutable;
+        }
+        return;
+      }
+      byKey.set(key, {
+        id,
+        kind,
+        roles: [role],
+        system: SYSTEM_SEED_IDS.has(id),
+        ...(extra?.used !== undefined ? { used: extra.used } : {}),
+        ...(extra?.mutable !== undefined ? { mutable: extra.mutable } : {}),
+      });
+    },
+  };
+}
+
+/** Input indexes referenced anywhere inside commands (cycle-safe). */
+function referencedInputs(commands: unknown): Set<number> {
+  const used = new Set<number>();
+  const seen = new Set<unknown>();
+  const walk = (value: unknown, depth: number): void => {
+    if (depth > 32 || value === null || typeof value !== 'object') return;
+    if (seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const v of value) walk(v, depth + 1);
+      return;
+    }
+    const obj = value as Obj;
+    // SDK: {$kind:'Input', Input:n}; legacy: {kind:'Input', index:n}.
+    if (typeof obj.Input === 'number') used.add(obj.Input);
+    if (obj.kind === 'Input' && typeof obj.index === 'number') {
+      used.add(obj.index);
+    }
+    for (const v of Object.values(obj)) walk(v, depth + 1);
+  };
+  walk(commands, 0);
+  return used;
+}
+
+function extractFromData(data: Obj, sink: RefSink): number {
+  let pureInputsIgnored = 0;
+  const commands = data.commands ?? data.transactions;
+  const usedInputs = referencedInputs(commands);
+  const hasCommands = Array.isArray(commands);
+
+  const inputs = Array.isArray(data.inputs) ? data.inputs : [];
+  inputs.forEach((rawInput, index) => {
+    const input = asObj(rawInput);
+    if (!input) return;
+    const used = hasCommands ? usedInputs.has(index) : undefined;
+    const extra = used !== undefined ? { used } : undefined;
+
+    // SDK getData() shapes.
+    const unresolved = asObj(input.UnresolvedObject);
+    if (unresolved) {
+      sink.add('object', 'object', unresolved.objectId, 'ptb.inputs', {
+        ...extra,
+        ...(typeof unresolved.mutable === 'boolean'
+          ? { mutable: unresolved.mutable }
+          : {}),
+      });
+      return;
+    }
+    const objectArg = asObj(input.Object);
+    if (objectArg) {
+      const variants: [string, PtbRefRole][] = [
+        ['ImmOrOwnedObject', 'object'],
+        ['SharedObject', 'shared-object'],
+        ['Receiving', 'receiving'],
+      ];
+      for (const [variant, role] of variants) {
+        const ref = asObj(objectArg[variant]);
+        if (ref) {
+          sink.add('object', role, ref.objectId, 'ptb.inputs', {
+            ...extra,
+            ...(typeof ref.mutable === 'boolean'
+              ? { mutable: ref.mutable }
+              : {}),
+          });
+          return;
+        }
+      }
+      return;
+    }
+    if (input.Pure !== undefined || input.UnresolvedPure !== undefined) {
+      // A pure address/u64/vector argument is data, not a seed: seeding
+      // a recipient address would enumerate a stranger's objects.
+      pureInputsIgnored++;
+      return;
+    }
+    // Legacy JSON-RPC shape: {type:'object', objectType, objectId}.
+    if (input.type === 'object' && typeof input.objectId === 'string') {
+      const role: PtbRefRole =
+        input.objectType === 'sharedObject'
+          ? 'shared-object'
+          : input.objectType === 'receiving'
+            ? 'receiving'
+            : 'object';
+      sink.add('object', role, input.objectId, 'ptb.inputs', {
+        ...extra,
+        ...(typeof input.mutable === 'boolean'
+          ? { mutable: input.mutable }
+          : {}),
+      });
+      return;
+    }
+    if (input.type === 'pure') {
+      pureInputsIgnored++;
+      return;
+    }
+    // ptb-helpers shape: {kind:'object', objectId, ref?}.
+    if (input.kind === 'object' && typeof input.objectId === 'string') {
+      const ref = asObj(input.ref);
+      const role: PtbRefRole =
+        ref?.initialSharedVersion !== undefined ? 'shared-object' : 'object';
+      sink.add('object', role, input.objectId, 'ptb.inputs', {
+        ...extra,
+        ...(typeof ref?.mutable === 'boolean' ? { mutable: ref.mutable } : {}),
+      });
+      return;
+    }
+    if (input.kind === 'pure') pureInputsIgnored++;
+  });
+
+  // Commands: MoveCall package + type-argument packages; Publish/Upgrade
+  // dependencies are package ids the fork must be able to resolve.
+  if (Array.isArray(commands)) {
+    for (const rawCommand of commands) {
+      const command = asObj(rawCommand);
+      if (!command) continue;
+      const bodies = [
+        asObj(command.MoveCall),
+        asObj(command.Publish),
+        asObj(command.Upgrade),
+        command.kind === 'MoveCall' || command.kind === 'Publish' || command.kind === 'Upgrade'
+          ? command
+          : null,
+      ].filter((b): b is Obj => b !== null);
+      for (const body of bodies) {
+        if (typeof body.package === 'string') {
+          sink.add('object', 'package', body.package, 'ptb.commands');
+        }
+        if (Array.isArray(body.dependencies)) {
+          for (const dep of body.dependencies) {
+            sink.add('object', 'package', dep, 'ptb.commands');
+          }
+        }
+        const typeArgs = body.typeArguments ?? body.type_arguments;
+        if (Array.isArray(typeArgs)) {
+          for (const typeArg of typeArgs) {
+            if (typeof typeArg !== 'string') continue;
+            for (const m of typeArg.matchAll(/(0x[0-9a-fA-F]{1,64})::/g)) {
+              sink.add(
+                'object',
+                'type-argument-package',
+                m[1],
+                'ptb.commands',
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Sender + gas: sender/gas-owner are address seeds (their gas coins
+  // must enumerate); explicit gas payment coins are object seeds.
+  if (typeof data.sender === 'string') {
+    sink.add('address', 'sender', data.sender, 'ptb.sender');
+  }
+  const gasData = asObj(data.gasData) ?? asObj(data.gas_data);
+  if (gasData) {
+    if (typeof gasData.owner === 'string') {
+      sink.add('address', 'gas-owner', gasData.owner, 'ptb.gasData.owner');
+    }
+    if (Array.isArray(gasData.payment)) {
+      for (const payment of gasData.payment) {
+        const ref = asObj(payment);
+        if (ref) {
+          sink.add('object', 'gas-payment', ref.objectId, 'ptb.gasData.payment');
+        }
+      }
+    }
+  }
+  return pureInputsIgnored;
+}
+
+/**
+ * Extract every statically referenced object/address ref from one PTB
+ * (or an array of PTBs): SDK `Transaction` / `getData()` output, legacy
+ * JSON-RPC PTB data, ptb-helpers args, or a JSON string of any of those.
+ * Pure arguments are never object refs. Malformed ids are collected in
+ * `invalid`, never thrown. This is the static closure only — see
+ * suggestSeedClosure for what it cannot see.
+ */
+export function extractPtbObjectRefs(
+  ptb: unknown | unknown[],
+): PtbRefExtraction {
+  const invalid: InvalidSeedEntry[] = [];
+  const sink = makeSink(invalid);
+  let pureInputsIgnored = 0;
+  const ptbs = Array.isArray(ptb) ? ptb : [ptb];
+  for (const one of ptbs) {
+    const data = ptbData(one, invalid);
+    if (data) pureInputsIgnored += extractFromData(data, sink);
+  }
+  const refs = [...sink.byKey.values()];
+  const warnings: string[] = [];
+  const unused = refs.filter((r) => r.used === false);
+  if (unused.length > 0) {
+    warnings.push(
+      `PTB input(s) ${unused.map((r) => r.id).join(', ')} are declared ` +
+        'but never referenced by a command. They are still suggested as ' +
+        'seeds (inputs resolve whether or not a command consumes them); ' +
+        'drop them from the PTB if they are leftovers.',
+    );
+  }
+  return { refs, invalid, pureInputsIgnored, warnings };
+}
+
+export interface SeedClosureInput extends SeedInput {
+  /** One PTB or several (Transaction, getData() output, JSON string…). */
+  ptb?: unknown;
+  ptbs?: unknown[];
+  /** Existing boot manifest: when given, missing/fixSnippet are deltas. */
+  manifest?: SeedManifestInput | null;
+  /**
+   * Seed the PTB sender (and gas owner) as addresses. Default: auto —
+   * seeded only when the PTB carries no explicit gas payment, because
+   * without a pinned gas coin the sender's coins must enumerate. Set
+   * false when the sender is funded on-fork (deal()/fresh address).
+   */
+  includeSenderAddress?: boolean;
+  /** Seed MoveCall/Publish/Upgrade packages. Default true (pins them). */
+  includePackages?: boolean;
+  /** Seed explicit gas payment coins as objects. Default true. */
+  includeGasPayment?: boolean;
+}
+
+export interface SeedClosureSuggestion extends SeedSuggestion {
+  refs: PtbObjectRef[];
+  pureInputsIgnored: number;
+  /** Seeds not in `manifest` (all seeds when no manifest was given). */
+  missingAddresses: string[];
+  missingObjects: string[];
+  missing: MissingSeed[];
+  /** forksui.toml for the full suggested seed set. */
+  tomlSnippet: string;
+  /** forksui.toml adding only the missing seeds ('' when none missing). */
+  fixSnippet: string;
+}
+
+/**
+ * Suggest the seed closure for a test: explicit addresses/objects plus
+ * every object a PTB statically references (inputs incl. shared and
+ * receiving refs, MoveCall packages, type-argument packages, publish /
+ * upgrade dependencies, gas payment), with the sender seeded as an
+ * address only when gas must enumerate from it.
+ *
+ * Boundary, stated plainly: this is the *static* closure. It cannot see
+ * dynamic-field / table children, objects a Move call loads by id at
+ * runtime, or which coin objects sit behind an address — those still
+ * need explicit seeds (object ids preferred) or a seeded address.
+ */
+export function suggestSeedClosure(
+  input: SeedClosureInput = {},
+): SeedClosureSuggestion {
+  const ptbs = [
+    ...(input.ptb !== undefined ? [input.ptb] : []),
+    ...(input.ptbs ?? []),
+  ];
+  const extraction = extractPtbObjectRefs(ptbs);
+  const hasGasPayment = extraction.refs.some((r) =>
+    r.roles.includes('gas-payment'),
+  );
+  const includeSender =
+    input.includeSenderAddress ?? !hasGasPayment;
+  const includePackages = input.includePackages ?? true;
+  const includeGasPayment = input.includeGasPayment ?? true;
+
+  const ptbAddresses: string[] = [];
+  const ptbObjects: string[] = [];
+  for (const ref of extraction.refs) {
+    if (ref.kind === 'address') {
+      if (includeSender) ptbAddresses.push(ref.id);
+      continue;
+    }
+    const isPackage = ref.roles.every(
+      (r) => r === 'package' || r === 'type-argument-package',
+    );
+    if (isPackage && !includePackages) continue;
+    const isGasOnly = ref.roles.every((r) => r === 'gas-payment');
+    if (isGasOnly && !includeGasPayment) continue;
+    ptbObjects.push(ref.id);
+  }
+
+  const base = suggestSeeds({
+    // toEntries may carry malformed entries; suggestSeeds collects them.
+    addresses: [...toEntries(input.addresses), ...ptbAddresses] as string[],
+    objects: input.objects,
+    ptbObjectIds: [...toEntries(input.ptbObjectIds), ...ptbObjects] as string[],
+  });
+
+  const invalid = [...base.invalid, ...extraction.invalid];
+  const warnings = [...base.warnings, ...extraction.warnings];
+  if (ptbs.length > 0) {
+    warnings.push(
+      'Seed closure is static only: PTB inputs/packages/gas are covered, ' +
+        'but dynamic-field/table children, objects loaded by id inside ' +
+        'Move, and coins behind an address are not visible offline — ' +
+        'seed those object IDs (preferred) or the owning address too.',
+    );
+  }
+  if (!includeSender && extraction.refs.some((r) => r.kind === 'address')) {
+    warnings.push(
+      hasGasPayment && input.includeSenderAddress === undefined
+        ? 'Sender not seeded as an address: the PTB pins an explicit gas ' +
+            'payment coin, so sender enumeration is not needed for gas. ' +
+            'Seed the sender only if the test enumerates its objects.'
+        : 'Sender/gas-owner not seeded as addresses (includeSenderAddress ' +
+            'is false): correct only if the sender is funded on-fork or ' +
+            'its enumeration is never read.',
+    );
+  }
+  const systemRefs = extraction.refs.filter(
+    (r) => r.system && ptbObjects.includes(r.id),
+  );
+  if (systemRefs.length > 0) {
+    warnings.push(
+      `System id(s) ${systemRefs.map((r) => r.id).join(', ')} included ` +
+        'in seed_objects (Clock/framework/etc. — cheap to pin; drop them ' +
+        'only if the fork is known to resolve them unseeded).',
+    );
+  }
+  if (extraction.invalid.length > 0) {
+    warnings.push(
+      `${extraction.invalid.length} malformed PTB ref(s) dropped; see ` +
+        '`invalid` — the closure is incomplete until they are fixed.',
+    );
+  }
+
+  const preflight = preflightSeedCheck(input.manifest ?? null, {
+    seedAddresses: base.seedAddresses,
+    seedObjects: base.seedObjects,
+  });
+  const hasManifest = input.manifest !== undefined && input.manifest !== null;
+
+  return {
+    ok: invalid.length === 0,
+    seedAddresses: base.seedAddresses,
+    seedObjects: base.seedObjects,
+    invalid,
+    warnings,
+    duplicatesRemoved: base.duplicatesRemoved,
+    refs: extraction.refs,
+    pureInputsIgnored: extraction.pureInputsIgnored,
+    missingAddresses: preflight.missingAddresses,
+    missingObjects: preflight.missingObjects,
+    missing: preflight.missing,
+    tomlSnippet: formatSeedTomlSnippet({
+      seedAddresses: base.seedAddresses,
+      seedObjects: base.seedObjects,
+    }),
+    fixSnippet: hasManifest
+      ? preflight.fixSnippet
+      : formatSeedTomlSnippet({
+          seedAddresses: base.seedAddresses,
+          seedObjects: base.seedObjects,
+        }),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Loud unseeded errors
+// ---------------------------------------------------------------------------
+
+/**
+ * Thrown by assertSeeded / toLoudUnseededError. Carries the structured
+ * missing set and the paste-ready fix so callers can render it without
+ * re-parsing the message. The message itself is deliberately loud: an
+ * unseeded read must never look like an empty-but-valid result.
+ */
+export class UnseededError extends Error {
+  readonly code: 'UNSEEDED' | 'SEED_MANIFEST_MISMATCH';
+  readonly missing: MissingSeed[];
+  readonly missingAddresses: string[];
+  readonly missingObjects: string[];
+  readonly fixSnippet: string;
+
+  constructor(
+    message: string,
+    details: {
+      code?: 'UNSEEDED' | 'SEED_MANIFEST_MISMATCH';
+      missing?: MissingSeed[];
+      fixSnippet?: string;
+      cause?: unknown;
+    } = {},
+  ) {
+    super(message, details.cause !== undefined ? { cause: details.cause } : undefined);
+    this.name = 'UnseededError';
+    this.code = details.code ?? 'UNSEEDED';
+    this.missing = details.missing ?? [];
+    this.missingAddresses = this.missing
+      .filter((m) => m.kind === 'address')
+      .map((m) => m.id);
+    this.missingObjects = this.missing
+      .filter((m) => m.kind === 'object')
+      .map((m) => m.id);
+    this.fixSnippet = details.fixSnippet ?? '';
+  }
+}
+
+/**
+ * Preflight gate: return the preflight when the manifest covers every
+ * required seed, otherwise throw a loud UnseededError naming each
+ * missing seed with the forksui.toml fix. Use before boot / before a
+ * seed-bounded read so "not seeded" can never masquerade as "empty".
+ */
+export function assertSeeded(
+  manifest: SeedManifestInput | null | undefined,
+  required: RequiredSeedsInput = {},
+): SeedPreflight {
+  const preflight = preflightSeedCheck(manifest, required);
+  if (preflight.ok) return preflight;
+  const lines = [
+    `ForkSUI: NOT SEEDED — ${preflight.missing.length} required seed(s) ` +
+      'missing from the boot manifest. Enumeration/balances on the fork ' +
+      'are seed-bounded: unseeded state reads silently empty, which is ' +
+      '"not seeded", not "holds nothing". Refusing to continue.',
+  ];
+  if (preflight.missingAddresses.length > 0) {
+    lines.push(`Missing seed_addresses: ${preflight.missingAddresses.join(', ')}`);
+  }
+  if (preflight.missingObjects.length > 0) {
+    lines.push(`Missing seed_objects: ${preflight.missingObjects.join(', ')}`);
+  }
+  for (const warning of preflight.warnings) lines.push(`Warning: ${warning}`);
+  if (preflight.fixSnippet) lines.push('', preflight.fixSnippet);
+  throw new UnseededError(lines.join('\n'), {
+    missing: preflight.missing,
+    fixSnippet: preflight.fixSnippet,
+  });
+}
+
+/** Render a classified missing-seed failure as a loud, fix-carrying text. */
+export function explainMissingSeedError(err: unknown): string | null {
+  const c = classifyMissingSeedError(err);
+  if (!c) return null;
+  const header =
+    c.kind === 'seed-manifest-mismatch'
+      ? 'ForkSUI: SEED MANIFEST MISMATCH — the data dir pins a different seed scope.'
+      : `ForkSUI: NOT SEEDED (${c.confidence} confidence) — this failure ` +
+        'is a missing boot seed, not an empty result.';
+  const lines = [header, `Original error: ${c.message}`, c.hint];
+  if (c.fixSnippet) lines.push('', c.fixSnippet);
+  return lines.join('\n');
+}
+
+/**
+ * Convert a missing-seed failure into a loud UnseededError (original
+ * error preserved as `cause`); pass any other error through unchanged
+ * so real Move aborts etc. are never relabelled as seeding problems.
+ */
+export function toLoudUnseededError(err: unknown): Error {
+  const c = classifyMissingSeedError(err);
+  if (!c) return err instanceof Error ? err : new Error(String(err));
+  const explained = explainMissingSeedError(err) as string;
+  return new UnseededError(explained, {
+    code:
+      c.kind === 'seed-manifest-mismatch'
+        ? 'SEED_MANIFEST_MISMATCH'
+        : 'UNSEEDED',
+    missing: c.ids.map((id) => ({
+      kind: c.seedKind === 'address' ? ('address' as const) : ('object' as const),
+      id,
+    })),
+    fixSnippet: c.fixSnippet,
+    cause: err,
+  });
 }

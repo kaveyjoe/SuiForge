@@ -6,12 +6,21 @@ import assert from 'node:assert/strict';
 import {
   ImpactAssertionError,
   balanceDelta,
+  drainedPct,
+  expectBalanceDelta,
+  expectBalanceDeltaBy,
+  expectBalanceGain,
+  expectBalanceGainBy,
+  expectBalanceLoss,
+  expectBalanceLossBy,
   expectBricked,
   expectDrain,
   expectDrainBy,
   expectFrozen,
+  expectWorks,
   measureDelta,
   toBalance,
+  toSignedDelta,
 } from '../dist/sdk/impact.js';
 
 const abortResult = (code = 7, digest = 'AbortDigest111') => ({
@@ -314,7 +323,7 @@ test('expectDrainBy: drains around the exploit; failure carries numbers', async 
         99,
         { label: 'vault drain' },
       ),
-    /expectDrain \[vault drain\]: expected at least 99% drained, but only 25% drained \(before=2000000, after=1500000, drained=500000\)/,
+    /expectDrain \[vault drain\]: expected at least 99% drained, but only 25% drained \(before=2000000, after=1500000, drained=500000, shortfall=1480000; needed drained >= 1980000 \(remaining <= 20000\)\)/,
   );
 
   // Bad minPct is rejected before the exploit runs.
@@ -324,4 +333,292 @@ test('expectDrainBy: drains around the exploit; failure carries numbers', async 
     /minPct must be a finite number/,
   );
   assert.equal(ran, false);
+});
+
+// --- drainedPct / drain floors ----------------------------------------------
+
+test('drainedPct: exact, negative on growth, zero-before rules', () => {
+  assert.equal(drainedPct(1000n, 5n), 99.5);
+  assert.equal(drainedPct(3n, 2n), 33.333333); // floored at 6dp, not rounded up
+  assert.equal(drainedPct(100n, 150n), -50);
+  assert.equal(drainedPct(0n, 0n), 0);
+  assert.throws(() => drainedPct(0n, 1n), /drained percentage is undefined/);
+});
+
+test('expectDrain: minDrained floor and maxRemaining cap, shortfall named', () => {
+  const r = expectDrain(1_000_000n, 5_000n, 99, {
+    minDrained: 900_000n,
+    maxRemaining: 10_000n,
+  });
+  assert.equal(r.remaining, 5_000n);
+  assert.equal(r.requiredDrained, 990_000n); // pct binds hardest here
+  assert.equal(r.shortfall, 0n);
+
+  // 99% of dust passes the pct but not the absolute floor.
+  assert.throws(
+    () => expectDrain(100n, 1n, 99, { minDrained: 1_000_000n, label: 'vault' }),
+    (err) => {
+      assert.match(err.message, /below the absolute floor 1000000/);
+      assert.match(err.message, /shortfall=999901/);
+      assert.match(err.message, /exceeds the before balance/);
+      assert.equal(err.details.requiredDrained, 1_000_000n);
+      return true;
+    },
+  );
+  // Pct met, remaining cap missed.
+  assert.throws(
+    () => expectDrain(10_000n, 100n, 99, { maxRemaining: 50n }),
+    /remaining 100 exceeds the cap 50 \(before=10000, after=100, drained=9900, shortfall=50; needed drained >= 9950 \(remaining <= 50\)\)/,
+  );
+  assert.throws(
+    () => expectDrain(100n, 0n, 99, { minDrained: -1n }),
+    /minDrained must be >= 0/,
+  );
+});
+
+// --- Balance delta assertions ------------------------------------------------
+
+test('expectBalanceDelta: exact signed, tolerance, clear failure', () => {
+  const r = expectBalanceDelta(100n, 1_100n, 1_000n);
+  assert.equal(r.delta, 1_000n);
+  assert.equal(r.difference, 0n);
+  expectBalanceDelta(1_100n, 100n, '-1000'); // signed string
+  expectBalanceDelta(100n, 1_095n, 1_000n, { tolerance: 5n }); // gas noise
+  assert.equal(toSignedDelta('+42'), 42n);
+  assert.throws(() => toSignedDelta(1.5), /safe integer/);
+  assert.throws(() => toSignedDelta('0x10'), /signed decimal integer/);
+
+  assert.throws(
+    () => expectBalanceDelta(100n, 600n, 1_000n, { label: 'attacker profit' }),
+    (err) => {
+      assert.ok(err instanceof ImpactAssertionError);
+      assert.equal(err.kind, 'delta');
+      assert.match(
+        err.message,
+        /expectBalanceDelta \[attacker profit\]: expected balance delta of \+1000, but delta was \+500 \(before=100, after=600, difference=-500\)/,
+      );
+      assert.equal(err.details.difference, -500n);
+      return true;
+    },
+  );
+  assert.throws(
+    () => expectBalanceDelta(100n, 1_090n, 1_000n, { tolerance: 5n }),
+    /expected balance delta of \+1000 \(±5\), but delta was \+990/,
+  );
+});
+
+test('expectBalanceGain/Loss: floors, direction-aware failure messages', () => {
+  assert.equal(expectBalanceGain(100n, 350n, 250n).excess, 0n);
+  assert.equal(expectBalanceLoss(350n, 100n, 250n).loss, 250n);
+  expectBalanceGain(100n, 100n, 0n); // 0 floor = did not lose, documented
+  expectBalanceLoss(100n, 100n, 0n);
+
+  assert.throws(
+    () => expectBalanceGain(100n, 40n, 10n, { label: 'attacker' }),
+    /expectBalanceGain \[attacker\]: expected a gain of at least 10, but balance fell by 60 instead of gaining \(before=100, after=40, delta=-60, shortfall=70\)/,
+  );
+  assert.throws(
+    () => expectBalanceGain(100n, 100n, 10n),
+    /balance was unchanged/,
+  );
+  assert.throws(
+    () => expectBalanceLoss(100n, 160n, 10n, { label: 'victim' }),
+    /expectBalanceLoss \[victim\]: expected a loss of at least 10, but balance gained 60 instead of losing/,
+  );
+  assert.throws(() => expectBalanceGain(100n, 200n, -1n), /minGain must be >= 0/);
+  assert.throws(() => expectBalanceLoss(100n, 0n, 'x'), /minLoss as a string/);
+});
+
+// --- expectBricked match hardening / expectWorks -----------------------------
+
+test('expectBricked: bad match rejected before fn runs', async () => {
+  let ran = false;
+  for (const bad of [-1, 1.5, '', {}, null]) {
+    await assert.rejects(
+      () => expectBricked(async () => { ran = true; }, { match: bad }),
+      /match/,
+    );
+  }
+  assert.equal(ran, false);
+});
+
+test('expectBricked: abort code from cause chain and message spellings', async () => {
+  const wrapped = new Error('execute failed', {
+    cause: Object.assign(new Error('inner'), { abortCode: '7' }),
+  });
+  await expectBricked(async () => { throw wrapped; }, { match: 7 });
+  await expectBricked(
+    async () => { throw new Error('MoveAbort(0x2::vault, 7) in withdraw'); },
+    { match: 7 },
+  );
+  await expectBricked(
+    async () => { throw new Error('abort_code=7'); },
+    { match: 7 },
+  );
+  await expectBricked(
+    async () => { throw new Error('aborted with code: 7'); },
+    { match: 7 },
+  );
+  // A generic transport/RPC code is not a Move abort code.
+  const rpc = Object.assign(new Error('RPC error'), { code: 7 });
+  await assert.rejects(
+    () => expectBricked(async () => { throw rpc; }, { match: 7 }),
+    /wanted abort code 7, got: RPC error/,
+  );
+  // A global RegExp must match on every use, not alternate via lastIndex.
+  const global = /MoveAbort/g;
+  await expectBricked(async () => abortResult(7), { match: global });
+  await expectBricked(async () => abortResult(7), { match: global });
+  assert.equal(global.lastIndex, 0); // caller's RegExp untouched
+});
+
+test('expectWorks: selectivity control passes and fails clearly', async () => {
+  assert.deepEqual(
+    await expectWorks(async () => ({ digest: 'OkDigest' })),
+    { digest: 'OkDigest' },
+  );
+  await assert.rejects(
+    () => expectWorks(async () => abortResult(7), { label: 'unaffected user' }),
+    (err) => {
+      assert.ok(err instanceof ImpactAssertionError);
+      assert.equal(err.kind, 'works');
+      assert.match(err.message, /expectWorks \[unaffected user\]/);
+      assert.match(err.message, /but it failed: transaction aborted with abort code 7/);
+      assert.equal(err.details.abortCode, 7n);
+      return true;
+    },
+  );
+  await assert.rejects(() => expectWorks('nope'), /fn must be a function/);
+});
+
+// --- expectFrozen multi-probe -------------------------------------------------
+
+test('expectFrozen probes: all legitimate ops frozen, structured failures', async () => {
+  const order = [];
+  const r = await expectFrozen(
+    async () => { order.push('control'); return 'c'; },
+    async () => { order.push('exploit'); return { digest: 'FreezeTx' }; },
+    {
+      label: 'market frozen',
+      match: 7,
+      probes: [
+        async () => { order.push('withdraw'); return abortResult(7); },
+        async () => { order.push('deposit'); throw new Error('MoveAbort code 7'); },
+        async () => { order.push('liquidate'); return abortResult(7); },
+      ],
+    },
+  );
+  assert.deepEqual(order, ['control', 'exploit', 'withdraw', 'deposit', 'liquidate']);
+  assert.equal(r.probes.length, 3);
+  assert.equal(r.probe, r.probes[0]);
+  assert.deepEqual(
+    r.failures.map((f) => [f.phase, f.probeIndex, f.abortCode]),
+    [['probe', 1, 7n], ['probe', 2, 7n], ['probe', 3, 7n]],
+  );
+});
+
+test('expectFrozen probes: succeeding or wrong-failing probe is named', async () => {
+  await assert.rejects(
+    () =>
+      expectFrozen(async () => ({}), async () => ({}), {
+        probes: [
+          async () => abortResult(7),
+          async () => ({ digest: 'DepositStillWorks' }),
+        ],
+      }),
+    /but probe 2 of 2 still succeeded afterwards, so nothing is frozen \(digest DepositStillWorks\)/,
+  );
+  await assert.rejects(
+    () =>
+      expectFrozen(async () => ({}), async () => ({}), {
+        match: 7,
+        probes: [
+          async () => abortResult(7),
+          async () => abortResult(9),
+        ],
+      }),
+    /probe 2 of 2 failed after the exploit, but not as expected: wanted abort code 7, got: transaction aborted with abort code 9/,
+  );
+});
+
+test('expectFrozen: claim validated before control runs', async () => {
+  let controlRan = false;
+  const control = async () => { controlRan = true; };
+  await assert.rejects(
+    () => expectFrozen(control, async () => {}, { probes: [] }),
+    /probes must be a non-empty array of functions/,
+  );
+  await assert.rejects(
+    () =>
+      expectFrozen(control, async () => {}, {
+        probeFn: async () => {},
+        probes: [async () => {}],
+      }),
+    /pass either probeFn or probes, not both/,
+  );
+  await assert.rejects(
+    () => expectFrozen(control, async () => {}, { match: -1 }),
+    /match as a number must be a non-negative safe integer/,
+  );
+  assert.equal(controlRan, false);
+});
+
+// --- Async delta wrappers ------------------------------------------------------
+
+test('expectBalanceDeltaBy/GainBy/LossBy: around the action, claim pre-validated', async () => {
+  let attacker = 100n;
+  const gained = await expectBalanceGainBy(
+    async () => attacker,
+    async () => { attacker = 1_100n; return 'done'; },
+    1_000n,
+    { label: 'attacker profit' },
+  );
+  assert.equal(gained.delta, 1_000n);
+  assert.equal(gained.result, 'done');
+
+  let victim = 1_100n;
+  const lost = await expectBalanceLossBy(
+    async () => victim,
+    async () => { victim = 100n; },
+    1_000n,
+  );
+  assert.equal(lost.loss, 1_000n);
+
+  let account = 500n;
+  const exact = await expectBalanceDeltaBy(
+    async () => account,
+    async () => { account = 450n; },
+    -50n,
+  );
+  assert.equal(exact.delta, -50n);
+
+  // Bad claims are rejected before the action runs.
+  let ran = false;
+  const action = async () => { ran = true; };
+  await assert.rejects(
+    () => expectBalanceDeltaBy(async () => 0n, action, 'junk'),
+    /signed decimal integer/,
+  );
+  await assert.rejects(
+    () => expectBalanceGainBy(async () => 0n, action, -1n),
+    /minGain must be >= 0/,
+  );
+  await assert.rejects(
+    () => expectDrainBy(async () => 100n, action, 99, { minDrained: -1n }),
+    /minDrained must be >= 0/,
+  );
+  assert.equal(ran, false);
+
+  // Failure around the action carries the numbers.
+  account = 500n;
+  await assert.rejects(
+    () =>
+      expectBalanceGainBy(
+        async () => account,
+        async () => { account = 510n; },
+        1_000n,
+        { label: 'attacker profit' },
+      ),
+    /expected a gain of at least 1000, but only gained 10 \(before=500, after=510, delta=\+10, shortfall=990\)/,
+  );
 });
