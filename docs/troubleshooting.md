@@ -365,12 +365,11 @@ for.
 
 ## Is SuiForge on npm? How do I install it?
 
-**Not yet.** As of 0.1.0, SuiForge is **unpublished**: nothing has been
-published to npm (and no name availability should be assumed from the
-package name in `package.json`). `npm install -D suiforge` will not get
-you this code today.
+**Yes.** SuiForge 0.1.0 is on npm as
+[`suiforge`](https://www.npmjs.com/package/suiforge):
+`npm install -D suiforge`, then `npx suiforge …`.
 
-What works now, from a checkout of the repository:
+From a checkout of the repository, the same flow is:
 
 ```bash
 npm install

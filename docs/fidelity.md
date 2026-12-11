@@ -303,7 +303,7 @@ never claimed as support.
 | Impersonated execute in exploit → RED | SUPPORTED | adversarial stamp tests 31/31 |
 | Tx-bytes sender/gas-owner laundering | SUPPORTED | parsed + tainted at execute |
 | Stored-stamp tampering | SUPPORTED | report recomputes stamp from journal |
-| Stale-pin YELLOW | PARTIAL | stamp logic supports it; CLI does not yet pass pin age |
+| Stale-pin YELLOW | SUPPORTED | pin age wired at both CLI stamp and report-regeneration sites; unknown age fails closed YELLOW |
 
 ## See also
 
