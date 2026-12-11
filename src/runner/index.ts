@@ -32,6 +32,10 @@ import { deepStrictEqual } from 'node:assert/strict';
 import { readdir, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { normalizeCoinType as normalizeCoinTypeStrict } from '../proxy/index.js';
+import type { TestProvenance } from '../stamp/index.js';
+
+export type { TestProvenance };
 
 export interface ForkTestResult {
   name: string;
@@ -43,6 +47,13 @@ export interface ForkTestResult {
   gasUsed?: number | bigint;
   /** Test-body wall time in ms (snapshot/revert excluded). */
   durationMs?: number;
+  /**
+   * Per-test provenance (Wave 9): journal/taint slice, snapshot id,
+   * reverted flag, attached flag, and isolation requested vs actually
+   * achieved. Present for instrumented forks; absent on the legacy
+   * plain-object-fork result shape.
+   */
+  provenance?: TestProvenance;
 }
 
 export interface RunForkTestsOptions {
@@ -55,6 +66,15 @@ export interface RunForkTestsOptions {
    * un-isolated with a loud warning on every result.
    */
   isolation?: boolean;
+  /**
+   * The fork is attached (booted by someone else, e.g. `suiforge
+   * start`): snapshot/revert are unavailable because this process
+   * does not own the engine/dataDir. Isolation is still requested
+   * by default and its failure is warned + disclosed per test —
+   * never silently disabled. Pass `isolation: false` to opt out
+   * explicitly (still disclosed in provenance).
+   */
+  attached?: boolean;
   /**
    * Include `acceptance/` subdirectories in discovery. Default false:
    * acceptance scaffolds are opt-in (guarded, seeded, env-driven) and
@@ -282,11 +302,8 @@ function expectEventLocal(result: any, typeIncludes: string): any {
 
 /** Pad every package address in a type tag (coin types are case-insensitive on the address part). */
 function normalizeCoinTypeLocal(coinType: string): string {
-  return String(coinType)
-    .trim()
-    .replace(/0x[0-9a-fA-F]+(?=::)/g, (m) =>
-      `0x${m.slice(2).toLowerCase().padStart(64, '0')}`,
-    );
+  // Strict proxy parser: malformed types throw, never read as false 0.
+  return normalizeCoinTypeStrict(coinType);
 }
 
 function toExpectedBigInt(expected: bigint | number | string): bigint {
@@ -308,6 +325,10 @@ function toExpectedBigInt(expected: bigint | number | string): bigint {
  * exposes listBalances): page through listBalances/getAllBalances on
  * fork.client (core first, then top-level). Missing entry means 0 — but
  * reads are seed-bounded on the fork: an unseeded address reads empty.
+ * Duplicate semantics match SDK fetchBalance / BalanceProxy exactly: a
+ * balance enumeration carries at most one entry per coin type (each is
+ * already that type's total), so a repeat of any normalized coin type —
+ * same page or later page, wanted or not — throws instead of summing.
  */
 async function expectBalanceViaClient(
   fork: any,
@@ -338,24 +359,96 @@ async function expectBalanceViaClient(
   }
   const wanted = normalizeCoinTypeLocal(coinType);
   let total = 0n;
+  const seenTypes = new Set<string>();
   let cursor: string | null = null;
-  for (let page = 0; page < 20; page++) {
-    const res: any = await fetchPage({ address, limit: 50, cursor });
-    const balances: any[] = Array.isArray(res)
-      ? res
-      : Array.isArray(res?.balances)
-        ? res.balances
-        : Array.isArray(res?.data)
-          ? res.data
-          : [];
-    for (const entry of balances) {
-      const entryType = entry?.coinType ?? entry?.coin_type ?? '';
-      if (normalizeCoinTypeLocal(String(entryType)) === wanted) {
-        total += BigInt(entry.balance ?? entry.totalBalance ?? 0);
+  const seenCursors = new Set<string>();  for (let page = 0; page < 20; page++) {
+    const res: any = await fetchPage({ address, owner: address, limit: 50, cursor });
+    // Strict page shape (mirrors SDK fetchBalance / BalanceProxy): a
+    // malformed page is never an empty/partial balance.
+    let balances: any[];
+    if (Array.isArray(res)) balances = res;
+    else if (Array.isArray(res?.balances)) balances = res.balances;
+    else if (Array.isArray(res?.data)) balances = res.data;
+    else {
+      throw new Error(
+        `SuiForge expectBalance: balance page for ${address} has no ` +
+          'balances/data array; refusing to return a partial result',
+      );
+    }    for (const entry of balances) {
+      const entryType = entry?.coinType ?? entry?.coin_type ?? entry?.type;
+      if (typeof entryType !== 'string' || !entryType) {
+        throw new Error(
+          `SuiForge expectBalance: balance entry for ${address} has no ` +
+            'coin type; refusing to skip it and under-report',
+        );
       }
+      const type = normalizeCoinTypeLocal(entryType);
+      const raw = entry.balance ?? entry.totalBalance ?? entry.amount;
+      if (raw === undefined || raw === null) {
+        throw new Error(
+          `SuiForge expectBalance: balance entry for ${type} has no ` +
+            'balance field; refusing to report it as 0',
+        );
+      }
+      let amount: bigint;
+      if (typeof raw === 'bigint') amount = raw;
+      else if (typeof raw === 'number' && Number.isSafeInteger(raw)) amount = BigInt(raw);
+      else if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) amount = BigInt(raw.trim());
+      else {
+        throw new Error(
+          `SuiForge expectBalance: balance for ${type} is not a ` +
+            `non-negative decimal integer (${JSON.stringify(String(raw))})`,
+        );      }
+      if (amount < 0n || amount > (1n << 64n) - 1n) {
+        throw new Error(`SuiForge expectBalance: balance for ${type} is outside u64`);
+      }
+      if (seenTypes.has(type)) {
+        throw new Error(
+          `SuiForge expectBalance: duplicate balance entry for ${type} ` +
+            `(${address}) in listBalances/getAllBalances enumeration; ` +
+            'refusing to double-count (a balance enumeration carries ' +
+            'at most one entry per coin type)',
+        );
+      }
+      seenTypes.add(type);
+      if (type === wanted) total = amount;
     }
-    cursor = res?.cursor ?? res?.nextCursor ?? null;
-    if (!res?.hasNextPage || !cursor) break;
+    if (res?.hasNextPage !== undefined && typeof res.hasNextPage !== 'boolean') {
+      throw new Error(
+        'SuiForge expectBalance: balance pagination hasNextPage is not a ' +
+          'boolean; refusing to guess whether the result is truncated',
+      );
+    }
+    const aliases = [res?.cursor, res?.nextCursor, res?.nextPageToken].filter(
+      (v) => v !== undefined && v !== null && v !== '',
+    );
+    if (new Set(aliases.map(String)).size > 1) {
+      throw new Error(
+        'SuiForge expectBalance: balance page carries conflicting cursors; ' +
+          'refusing to return a partial result',
+      );
+    }
+    const rawCursor = aliases[0] ?? res?.cursor ?? null;
+    const hasNext =
+      res?.hasNextPage === true ||
+      (res?.hasNextPage === undefined && rawCursor !== null && rawCursor !== '');
+    if (!hasNext) break;
+    if (typeof rawCursor !== 'string' || rawCursor === '') {
+      throw new Error(
+        'SuiForge expectBalance: balance pagination says hasNextPage but ' +
+          'gave no usable cursor; refusing to return a partial result',
+      );
+    }
+    if (seenCursors.has(rawCursor)) {
+      throw new Error('SuiForge expectBalance: balance pagination cursor loop');
+    }
+    seenCursors.add(rawCursor);
+    cursor = rawCursor;
+    if (page === 19) {
+      throw new Error(
+        'SuiForge expectBalance: balance enumeration truncated at 20 ' +
+          'pages; refusing to return a partial balance',
+      );    }
   }
   if (total !== expected) {
     throw new Error(
@@ -374,8 +467,8 @@ async function expectBalanceImpl(
   sdk: SdkHelpers | null | undefined,
 ): Promise<void> {
   const wanted = toExpectedBigInt(expected);
-  // A client that only speaks listBalances can't serve the SDK path
-  // (which needs getAllBalances) — go straight to the fallback.
+  // A listBalances-only client goes straight to the fallback below;
+  // both paths now enforce identical strict pagination semantics.
   const client = fork?.client ?? fork;
   const core = client?.core ?? client;
   const hasGetAll =
@@ -392,7 +485,7 @@ async function expectBalanceImpl(
     } catch (err) {
       // Only an unavailable balance surface falls back; a real mismatch
       // (or any other SDK error) must surface, never be masked.
-      if (!/getAllBalances is unavailable/.test(errorText(err))) throw err;
+      if (!/getAllBalances\/listBalances is unavailable|getAllBalances is unavailable/.test(errorText(err))) throw err;
     }
   }
   await expectBalanceViaClient(fork, address, coinType, wanted);
@@ -444,6 +537,21 @@ async function fetchObject(fork: any, id: string): Promise<any> {
       `expectObject: object ${id} not found on fork` +
         (res?.error ? `: ${errorText(res.error)}` : ''),
     );
+  }
+  // Identity: a predicate must never pass against a different object
+  // the client returned in this object's slot.
+  const declaredId = obj.id ?? obj.objectId;
+  if (typeof declaredId === 'string') {
+    const norm = (x: string) =>
+      /^0x[0-9a-fA-F]{1,64}$/.test(x.trim())
+        ? `0x${x.trim().slice(2).toLowerCase().padStart(64, '0')}`
+        : null;
+    if (norm(declaredId) !== norm(id)) {
+      throw new Error(
+        `expectObject: client returned ${declaredId} for requested ` +
+          `object ${id}; refusing to assert against the wrong object`,
+      );
+    }
   }
   return obj;
 }
@@ -700,10 +808,20 @@ function journalGasDelta(
 ): number | bigint | undefined {
   const journal = fork?.journal;
   if (!Array.isArray(journal)) return undefined;
-  const delta =
-    journal === journalRef
-      ? journal.slice(Math.min(startLength, journal.length))
-      : journal.slice();
+  // fork.journal is a fresh frozen snapshot per read on a real Fork,
+  // so array identity no longer proves "same log, appended to".
+  // Entry identity does: entries are frozen objects shared between
+  // snapshots. Same log iff the baseline's last entry is still at
+  // startLength-1 (or the baseline was empty); a replaced/shrunk
+  // journal falls back to counting the whole current array.
+  const sameLog =
+    journal === journalRef ||
+    (Array.isArray(journalRef) &&
+      journal.length >= startLength &&
+      (startLength === 0 || journal[startLength - 1] === journalRef[startLength - 1]));
+  const delta = sameLog
+    ? journal.slice(Math.min(startLength, journal.length))
+    : journal.slice();
   let total: bigint | null = null;
   for (const entry of delta) {
     const raw =
@@ -793,13 +911,49 @@ export async function runForkTests(
     );
   }
   const fork = opts.fork;
+  const attached = opts.attached === true;
   const isolationAvailable =
     typeof fork?.snapshot === 'function' && typeof fork?.revert === 'function';
-  const isolationWanted = opts.isolation ?? isolationAvailable;
+  // Attached forks default to isolation REQUESTED (Wave 9): snapshot/
+  // revert will fail (no owned engine) and that failure must warn and
+  // be disclosed per test, never silently disable isolation the way
+  // the CLI previously did with `&& !attached`.
+  const isolationWanted = opts.isolation ?? (isolationAvailable || attached);
   // Metrics need instrumentation to measure against; a plain-object fork
   // keeps the exact legacy result shape.
   const instrumented =
-    Array.isArray(fork?.journal) || isolationAvailable || opts.isolation !== undefined;
+    Array.isArray(fork?.journal) || isolationAvailable ||
+    opts.isolation !== undefined || attached;
+  let testOrdinal = 0;
+  const nextTestId = () => `test-${++testOrdinal}`;
+  // Failed-to-load / malformed modules are results too: give them
+  // provenance (empty slice at the current journal/taint position)
+  // so per-test stamps cover every recorded test.
+  const notRun = (name: string, detail: string): ForkTestResult => {
+    const result: ForkTestResult = { name, ok: false, detail };
+    if (instrumented) {
+      result.provenance = captureProvenance(fork, {
+        testId: nextTestId(),
+        testName: name,
+        snapshotId: null,
+        reverted: false,
+        attached,
+        isolation: {
+          requested: isolationWanted,
+          available: isolationAvailable && !attached,
+          achieved: false,
+          reason: 'test did not run (load/export failure)',
+        },
+        journalRef: fork?.journal,
+        journalStart: Array.isArray(fork?.journal) ? fork.journal.length : 0,
+        taintRef: fork?.taint,
+        taintStart: Array.isArray(fork?.taint) ? fork.taint.length : 0,
+      });
+    } else {
+      nextTestId();
+    }
+    return result;
+  };
   const sdk = await loadSdkHelpers();
   const t = createTestHelpers(fork, sdk);
   const results: ForkTestResult[] = [];
@@ -810,7 +964,7 @@ export async function runForkTests(
     try {
       mod = await loadModule(file);
     } catch (err) {
-      results.push({ name: base, ok: false, detail: errorText(err) });
+      results.push(notRun(base, errorText(err)));
       continue;
     }
 
@@ -818,13 +972,9 @@ export async function runForkTests(
     if (Array.isArray(mod.tests)) {
       const normalized = (mod.tests as ForkTestEntry[]).map(normalizeEntry);
       if (normalized.some((e) => e === null)) {
-        results.push({
-          name: base,
-          ok: false,
-          detail:
+        results.push(notRun(base,
             'named `tests` export contains an entry that is not a function, ' +
-            '[name, fn] pair, or { name, run } object',
-        });
+            '[name, fn] pair, or { name, run } object'));
         continue;
       }
       entries = normalized as { name: string; fn: ForkTestFn }[];
@@ -833,24 +983,17 @@ export async function runForkTests(
     } else if (Array.isArray(mod.default)) {
       const normalized = (mod.default as ForkTestEntry[]).map(normalizeEntry);
       if (normalized.some((e) => e === null)) {
-        results.push({
-          name: base,
-          ok: false,
-          detail: 'default-exported array contains an unrecognized test entry',
-        });
+        results.push(notRun(base,
+          'default-exported array contains an unrecognized test entry'));
         continue;
       }
       entries = normalized as { name: string; fn: ForkTestFn }[];
     }
 
     if (entries.length === 0) {
-      results.push({
-        name: base,
-        ok: false,
-        detail:
+      results.push(notRun(base,
           'no tests exported: default-export `async (fork, t) => {}` or ' +
-          'export a named `tests` array',
-      });
+          'export a named `tests` array'));
       continue;
     }
 
@@ -859,14 +1002,78 @@ export async function runForkTests(
       const name = multi ? `${base} › ${entry.name}` : entry.name;
       results.push(
         await runOne(entry.fn, name, fork, t, {
+          testId: nextTestId(),
           isolationWanted,
           isolationAvailable,
           instrumented,
+          attached,
         }),
       );
     }
   }
   return results;
+}
+
+
+function seqRangeOfSlice(entries: unknown[]): [number, number] | null {
+  let lo: number | null = null;
+  let hi: number | null = null;
+  for (const e of entries) {
+    const seq = e !== null && typeof e === 'object'
+      ? (e as Record<string, unknown>).seq : undefined;
+    if (typeof seq === 'number' && Number.isInteger(seq) && seq >= 0) {
+      lo = lo === null ? seq : Math.min(lo, seq);
+      hi = hi === null ? seq : Math.max(hi, seq);
+    }
+  }
+  return lo === null || hi === null ? null : [lo, hi];
+}
+
+/**
+ * Build one test's provenance from the journal/taint positions
+ * captured before its snapshot attempt and the arrays as they stand
+ * after its revert. If test code replaced fork.journal/fork.taint
+ * mid-test, the slice cannot be trusted: mark complete:false (the
+ * stamp fails closed on it) instead of fabricating ranges.
+ */
+function captureProvenance(
+  fork: any,
+  args: {
+    testId: string;
+    testName: string;
+    snapshotId: string | null;
+    reverted: boolean;
+    attached: boolean;
+    isolation: TestProvenance['isolation'];
+    journalRef: unknown;
+    journalStart: number;
+    taintRef: unknown;
+    taintStart: number;
+  },
+): TestProvenance {
+  const journalNow = fork?.journal;
+  const taintNow = fork?.taint;
+  const journalIntact = Array.isArray(journalNow) && journalNow === args.journalRef;
+  const taintIntact = Array.isArray(taintNow) && taintNow === args.taintRef;
+  const journalEnd = journalIntact ? journalNow.length : args.journalStart;
+  const taintEnd = taintIntact ? taintNow.length : args.taintStart;
+  const complete =
+    journalNow === args.journalRef && taintNow === args.taintRef;
+  return {
+    testId: args.testId,
+    testName: args.testName,
+    snapshotId: args.snapshotId,
+    journalIndexRange: [args.journalStart, Math.max(args.journalStart, journalEnd)],
+    taintIndexRange: [args.taintStart, Math.max(args.taintStart, taintEnd)],
+    journalSeqRange: journalIntact
+      ? seqRangeOfSlice(journalNow.slice(args.journalStart, journalEnd)) : null,
+    taintSeqRange: taintIntact
+      ? seqRangeOfSlice(taintNow.slice(args.taintStart, taintEnd)) : null,
+    reverted: args.reverted,
+    attached: args.attached,
+    isolation: args.isolation,
+    ...(complete ? {} : { complete: false }),
+  };
 }
 
 async function runOne(
@@ -875,28 +1082,58 @@ async function runOne(
   fork: any,
   t: TestHelpers,
   opts: {
+    testId: string;
     isolationWanted: boolean;
     isolationAvailable: boolean;
     instrumented: boolean;
+    attached: boolean;
   },
 ): Promise<ForkTestResult> {
   let warning: string | undefined;
   let snapshotId: unknown;
   let haveSnapshot = false;
+  let reverted = false;
+  let isolationReason: string | undefined;
+  // Attached: snapshot/revert exist on the Fork prototype but throw
+  // (no owned engine/dataDir). Available=false until a snapshot
+  // actually succeeds on a custom fork that supports it.
+  let available = opts.isolationAvailable && !opts.attached;
+
+  // Provenance slice starts BEFORE the snapshot attempt so the
+  // harness snapshot/revert entries belong to this test's slice.
+  const provJournalRef = fork?.journal;
+  const provJournalStart = Array.isArray(provJournalRef) ? provJournalRef.length : 0;
+  const provTaintRef = fork?.taint;
+  const provTaintStart = Array.isArray(provTaintRef) ? provTaintRef.length : 0;
 
   if (opts.isolationWanted && !opts.isolationAvailable) {
+    isolationReason = opts.attached
+      ? 'snapshot/revert unavailable on attached fork (no owned engine)'
+      : 'fork exposes no snapshot()/revert()';
     warning =
-      'isolation requested but fork exposes no snapshot()/revert(); ' +
-      'test ran WITHOUT isolation — state may leak into later tests';
+      `isolation requested but ${isolationReason}; ` +
+      'test ran WITHOUT isolation — state may leak into later tests' +
+      (opts.attached
+        ? ' and pre-attach state is not in this run\'s journal'
+        : '');
   } else if (opts.isolationWanted) {
     try {
       snapshotId = await fork.snapshot();
       haveSnapshot = true;
+      available = true;
     } catch (err) {
-      warning =
-        `isolation snapshot failed (${errorText(err)}); test ran WITHOUT ` +
-        'isolation — state may leak into later tests';
+      isolationReason = opts.attached
+        ? `snapshot/revert unavailable on attached fork (no owned engine): ${errorText(err)}`
+        : `isolation snapshot failed (${errorText(err)})`;
+      warning = opts.attached
+        ? `isolation requested but ${isolationReason}; test ran WITHOUT ` +
+          'isolation — state may leak into later tests and pre-attach ' +
+          'state is not in this run\'s journal'
+        : `isolation snapshot failed (${errorText(err)}); test ran WITHOUT ` +
+          'isolation — state may leak into later tests';
     }
+  } else {
+    isolationReason = 'isolation not requested (--no-isolation / isolation: false)';
   }
 
   // Journal baseline AFTER snapshot: snapshot/revert journal entries are
@@ -917,7 +1154,9 @@ async function runOne(
   if (haveSnapshot) {
     try {
       await fork.revert(snapshotId);
+      reverted = true;
     } catch (err) {
+      isolationReason = `isolation revert failed (${errorText(err)})`;
       const revertFailure =
         `isolation revert failed (${errorText(err)}); fork state may be ` +
         'polluted for later tests';
@@ -936,6 +1175,26 @@ async function runOne(
   if (opts.instrumented) {
     result.durationMs = durationMs;
     if (gasUsed !== undefined) result.gasUsed = gasUsed;
+    result.provenance = captureProvenance(fork, {
+      testId: opts.testId,
+      testName: name,
+      snapshotId:
+        typeof snapshotId === 'string' ? snapshotId
+        : snapshotId === undefined || snapshotId === null ? null
+        : safeString(snapshotId).slice(0, 200),
+      reverted,
+      attached: opts.attached,
+      isolation: {
+        requested: opts.isolationWanted,
+        available,
+        achieved: haveSnapshot && reverted,
+        ...(haveSnapshot && reverted ? {} : { reason: isolationReason }),
+      },
+      journalRef: provJournalRef,
+      journalStart: provJournalStart,
+      taintRef: provTaintRef,
+      taintStart: provTaintStart,
+    });
   }
   return result;
 }

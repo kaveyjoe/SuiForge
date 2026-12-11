@@ -15,9 +15,12 @@
  * fork.as(addr) -> publishPackage(fork, actor, dir). The package exists
  * only on the fork; the record goes to <cwd>/.suiforge/Pub.fork.toml.
  * The sui CLI is used by publishPackage as compiler only — never
- * `sui client publish` (see src/move/index.ts header).
+ * `sui client publish` (see src/move/index.ts header). A Move.toml
+ * git dependency makes the compile fetch network code: publishPackage
+ * warns on stderr + journals pre-build, and SUIFORGE_OFFLINE=1
+ * refuses (exit 2, nothing fetched/compiled/executed).
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 
 import { ConfigError, loadConfig, type LoadedConfig } from './config.js';
@@ -26,6 +29,10 @@ import {
   assertNotPublishedToml,
   assertSafeManagedPath,
 } from '../fs/safe-write.js';
+import {
+  actualSeedManifest,
+  attachIdentityMismatch,
+} from './seed-manifest.js';
 
 export const PUBLISH_USAGE =
   'usage: suiforge publish <dir> --as <address> [--json]\n' +
@@ -59,7 +66,13 @@ export interface PublishResultLike {
   upgradeCapId?: string;
   digest?: string;
   recordPath?: string;
-  built?: { suiVersion?: string | null; [key: string]: unknown };
+  /** Non-fatal post-execute problems (e.g. record append failed). */
+  warnings?: string[];
+  built?: {
+    suiVersion?: string | null;
+    gitDependencies?: { name: string; git: string | null; [key: string]: unknown }[];
+    [key: string]: unknown;
+  };
   [key: string]: unknown;
 }
 
@@ -173,7 +186,7 @@ export function parsePublishArgs(args: string[]): ParsedPublishArgs {
         `publisher to impersonate on the fork)\n\n${PUBLISH_USAGE}`,
     );
   }
-  if (!ADDRESS_RE.test(as)) {
+  if (!ADDRESS_RE.test(as) || /^0x0+$/.test(as)) {
     throw usageError(
       `suiforge publish: --as is not a Sui address (0x + up to 64 hex chars): ${as}`,
     );
@@ -268,6 +281,11 @@ function classify(err: unknown): { message: string; exitCode: number } {
   const e = err as Error;
   const message = e?.message ?? String(err);
   if (e?.name === 'ConfigError') return { message, exitCode: EXIT.USAGE };
+  // SUIFORGE_OFFLINE refusal: user configuration, not infra. Nothing
+  // was fetched, compiled or executed.
+  if ((e as { code?: string })?.code === 'SUIFORGE_GIT_DEPENDENCIES') {
+    return { message, exitCode: EXIT.USAGE };
+  }
   if (e?.name === 'MainnetRefusalError') {
     return { message, exitCode: EXIT.INFRA };
   }
@@ -350,6 +368,42 @@ export async function runPublishCommand(
       );
     }
     const rpcUrl = `http://127.0.0.1:${loaded.config.port}`;
+    // Attach seed-manifest verification: publishing impersonates an
+    // actor that must be seeded/funded on the RUNNING fork; a config
+    // edited after fork start must refuse, not silently mislead.
+    let state: Record<string, unknown> | null = null;
+    try {
+      state = JSON.parse(
+        readFileSync(join(loaded.stateDir, 'state.json'), 'utf8'),
+      ) as Record<string, unknown>;
+    } catch {
+      state = null;
+    }
+    const identity = {
+      rpcUrl,
+      dataDir: loaded.dataDir,
+      network: loaded.config.network,
+      checkpoint: loaded.config.checkpoint,
+    };
+    const actual = actualSeedManifest(state, identity);
+    const mismatch = attachIdentityMismatch(state, identity, {
+      seedAddresses: loaded.config.seedAddresses,
+      seedObjects: loaded.config.seedObjects,
+    });
+    if (mismatch) {
+      // Seed mismatch is exit 4 (seed/abort); checkpoint/network 3.
+      throw new PublishError(
+        mismatch.message,
+        mismatch.kind === 'seed' ? EXIT.SEED_ABORT : EXIT.INFRA,
+      );
+    }
+    if (!actual) {
+      (opts.stderr ?? ((m: string) => process.stderr.write(m)))(
+        'WARNING: could not verify the running fork\'s seed manifest ' +
+          'from .suiforge/state.json — the publisher actor may not be ' +
+          'seeded/funded on this fork.\n',
+      );
+    }
     const createFork = await resolveCreateFork(deps);
     // Attach mode only: publish never starts (or stops) a fork.
     // createFork asserts the loopback rpcUrl before any client exists.
@@ -357,8 +411,6 @@ export async function runPublishCommand(
       rpcUrl,
       network: loaded.config.network,
       whale: loaded.config.whale,
-      seedAddresses: loaded.config.seedAddresses,
-      seedObjects: loaded.config.seedObjects,
     });
     if (!fork || typeof fork.as !== 'function') {
       throw infraError(
@@ -379,6 +431,11 @@ export async function runPublishCommand(
     }
 
     const publisher = actor.address ?? parsed.as;
+    // Wave 8: publishPackage demotes post-execute record failures to
+    // warnings; the CLI dropped them, exiting 0 with no record and no
+    // explanation. Surface every warning (stderr + JSON).
+    const warnings = Array.isArray(result.warnings) ? result.warnings : [];
+    for (const w of warnings) errOut(`WARNING: ${w}`);
     if (json) {
       out(
         JSON.stringify(
@@ -391,7 +448,9 @@ export async function runPublishCommand(
             dir,
             rpcUrl: fork.rpcUrl ?? rpcUrl,
             recordPath: result.recordPath ?? null,
+            warnings,
             compilerVersion: result.built?.suiVersion ?? null,
+            gitDependencies: result.built?.gitDependencies ?? [],
             note: 'fork-local publish; not a mainnet deployment',
           },
           null,
@@ -407,6 +466,13 @@ export async function runPublishCommand(
       out(`rpc:          ${fork.rpcUrl ?? rpcUrl}`);
       if (result.built) {
         out(`compiler:     sui ${result.built.suiVersion ?? 'unknown'}`);
+        const gitDeps = result.built.gitDependencies ?? [];
+        if (gitDeps.length > 0) {
+          out(
+            `gitDeps:      ${gitDeps.length} declared in Move.toml ` +
+              `(build may have fetched network code; see warning above)`,
+          );
+        }
       }
       if (result.recordPath) out(`record:       ${result.recordPath}`);
     }

@@ -3,26 +3,33 @@
  *
  * SuiForge is an execution-and-state fork, not a network fork: exact state,
  * exact execution — not exact network, time, randomness, or economics
- * (DECISION.md §3). The fork keeps mainnet chain identity and Sui tx data
- * carries no chain-id, so a transaction built for the fork is replayable on
- * mainnet. The loopback-only guard in this module is therefore a hard safety
- * rail, not a convenience: the engine only ever binds 127.0.0.1 (or ::1 /
- * localhost when explicitly requested) and `assertLoopbackRpc` refuses every
- * non-loopback tx endpoint, mainnet included.
+ * (DECISION.md §3). The fork keeps the forked network's chain identity
+ * (mainnet by default; testnet/devnet via ForkConfig.network) and Sui tx
+ * data carries no chain-id, so a transaction built for the fork is
+ * replayable on that network. The loopback-only guard is a hard safety
+ * rail: the engine only ever binds a numeric loopback address
+ * (127.0.0.1, or ::1 when explicitly requested; `localhost` input is
+ * canonicalised to 127.0.0.1 so no DNS lookup decides where fork
+ * transactions go) and `assertLoopbackRpc` refuses every non-loopback
+ * tx endpoint, mainnet included.
  */
 import { spawn, execFile, type ChildProcess } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   accessSync,
   chmodSync,
   closeSync,
   constants as fsConstants,
+  fstatSync,
   lstatSync,
   openSync,
   readFileSync,
   readSync,
+  readlinkSync,
+  readdirSync,
   rmSync,
   statSync,
+  writeSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
@@ -34,6 +41,23 @@ import {
   safeOpenAppendSync,
   safeWriteFileSync,
 } from '../fs/safe-write.js';
+import {
+  assertNetwork,
+  graphqlUrlForNetwork,
+  explorerUrlForNetwork,
+  networkCaveat,
+  NETWORKS,
+  type Network,
+} from '../network.js';
+
+export {
+  assertNetwork,
+  graphqlUrlForNetwork,
+  explorerUrlForNetwork,
+  networkCaveat,
+  NETWORKS,
+  type Network,
+};
 
 export interface EnginePin {
   tag: string;
@@ -98,7 +122,7 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 /**
  * Thrown when a tx/RPC endpoint is not loopback. Named for the case that
  * matters most: pointing SuiForge at real mainnet, where impersonation
- * transactions (empty signatures, mainnet chain identity) must never be sent.
+ * transactions (empty signatures, the forked network's chain identity) must never be sent.
  */
 export class MainnetRefusalError extends Error {
   constructor(message: string) {
@@ -117,18 +141,37 @@ function normalizeHost(hostname: string): string {
 function refusal(what: string): MainnetRefusalError {
   return new MainnetRefusalError(
     `SuiForge refuses non-loopback RPC endpoint ${JSON.stringify(what)}: ` +
-      'only 127.0.0.1, localhost or ::1 are allowed. A fork keeps mainnet ' +
-      'chain identity and Sui transactions carry no chain-id, so fork ' +
+      'only 127.0.0.1, localhost or ::1 are allowed. A fork keeps the ' +
+      'chain identity of the forked network and Sui transactions carry ' +
+      'no chain-id, so fork ' +
       'transactions sent to a real network would be replayable there.',
   );
 }
 
 /**
- * Assert that `url` is a loopback http(s) RPC endpoint. Throws
- * MainnetRefusalError for anything else — mainnet fullnodes, LAN addresses,
- * 0.0.0.0, other 127.0.0.0/8 addresses, and unparseable input alike.
+ * Validate `url` as a loopback http(s) RPC endpoint AND return its
+ * canonical form — the only form downstream code may hand to a client.
+ *
+ * Why canonicalise instead of merely asserting (Wave 9 adversarial):
+ * the WHATWG URL parser normalises exotic loopback spellings
+ * (`2130706433`, `0x7f.0.0.1`, `127.1`, unicode-dot / IDNA forms of
+ * `localhost`, `[0:0::1]`) to a loopback hostname, but the gRPC/fetch
+ * stack, the sui-fork CLI, and log/state identity checks each parse the
+ * stored string again with their own rules. Storing the verbatim input
+ * therefore let the *checked* endpoint and the *used* endpoint differ
+ * in spelling, and `localhost` verbatim made the destination depend on
+ * DNS/hosts resolution at connect time (rebinding / poisoned hosts).
+ * The canonical form is numeric-only (`127.0.0.1` or `[::1]`), carries
+ * an explicit port, and never carries credentials, a query, or a
+ * fragment (a fork RPC needs none; userinfo in particular is a classic
+ * parser-differential and credential-leak vector). A non-root path
+ * prefix is preserved for loopback reverse proxies.
+ *
+ * Throws MainnetRefusalError for anything else — mainnet fullnodes, LAN
+ * addresses, 0.0.0.0, [::], other 127.0.0.0/8 addresses, port 0,
+ * non-http(s) schemes, and unparseable input alike.
  */
-export function assertLoopbackRpc(url: string): void {
+export function normalizeLoopbackRpcUrl(url: string): string {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -138,15 +181,49 @@ export function assertLoopbackRpc(url: string): void {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw refusal(url);
   }
-  if (!LOOPBACK_HOSTS.has(normalizeHost(parsed.hostname))) {
+  const host = normalizeHost(parsed.hostname);
+  if (!LOOPBACK_HOSTS.has(host)) throw refusal(url);
+  if (
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    parsed.search !== '' ||
+    parsed.hash !== ''
+  ) {
     throw refusal(url);
   }
+  const port =
+    parsed.port === ''
+      ? parsed.protocol === 'https:'
+        ? 443
+        : 80
+      : Number(parsed.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw refusal(url);
+  }
+  const canonicalHost = host === '::1' ? '[::1]' : '127.0.0.1';
+  const path = parsed.pathname === '/' ? '' : parsed.pathname;
+  return `${parsed.protocol}//${canonicalHost}:${port}${path}`;
+}
+
+/**
+ * Assert that `url` is a loopback http(s) RPC endpoint. Throws
+ * MainnetRefusalError for anything else. Callers that will actually
+ * connect must use {@link normalizeLoopbackRpcUrl} and connect to the
+ * canonical form, never to the verbatim input.
+ */
+export function assertLoopbackRpc(url: string): void {
+  normalizeLoopbackRpcUrl(url);
 }
 
 /**
  * Assert that a `host:port` rpc-addr (the sui-fork CLI shape) is loopback.
- * Returns the parsed parts. Throws MainnetRefusalError otherwise — this is
- * what stops the engine ever binding 0.0.0.0 or a LAN interface.
+ * Returns the parsed parts with a NUMERIC host: `localhost` (and its
+ * trailing-dot form) canonicalises to 127.0.0.1 so the engine binary
+ * never resolves a name to decide its bind address. Exotic numeric
+ * spellings (`2130706433`, `127.1`, `0x7f.0.0.1`) are refused outright
+ * in this form — the CLI shape has no WHATWG parser to normalise them
+ * identically on both sides. Throws MainnetRefusalError otherwise —
+ * this is what stops the engine ever binding 0.0.0.0 or a LAN interface.
  */
 export function assertLoopbackRpcAddr(rpcAddr: string): {
   host: string;
@@ -154,16 +231,19 @@ export function assertLoopbackRpcAddr(rpcAddr: string): {
 } {
   const match = /^(?:\[([^\]]+)\]|([^:\s]+)):(\d{1,5})$/.exec(rpcAddr.trim());
   if (!match) throw refusal(rpcAddr);
-  const host = normalizeHost(match[1] ?? match[2] ?? '');
+  const rawHost = normalizeHost(match[1] ?? match[2] ?? '');
   const port = Number(match[3]);
-  if (!LOOPBACK_HOSTS.has(host) || port < 1 || port > 65535) {
+  if (!LOOPBACK_HOSTS.has(rawHost) || port < 1 || port > 65535) {
     throw refusal(rpcAddr);
   }
-  return { host, port };
+  return { host: rawHost === '::1' ? '::1' : '127.0.0.1', port };
 }
 
 export interface ForkConfig {
-  network?: string;
+  /** Network to fork: 'mainnet' (default) | 'testnet' | 'devnet'.
+   *  Anything else (incl. upstream's custom-GraphQL-URL form) is
+   *  rejected in the constructor — see src/network.ts. */
+  network?: Network;
   checkpoint?: number;
   port?: number;
   dataDir: string;
@@ -183,8 +263,10 @@ export interface ForkConfig {
   binarySha256?: string;
   /**
    * Optional explicit `host:port` bind address. Must be loopback
-   * (127.0.0.1 / localhost / ::1); anything else is refused in the
-   * constructor. When set it takes precedence over `port`.
+   * (127.0.0.1 / localhost / ::1; localhost canonicalises to the
+   * numeric 127.0.0.1 so the engine never resolves a name to bind);
+   * anything else is refused in the constructor. When set it takes
+   * precedence over `port`.
    */
   rpcAddr?: string;
   /** How long start() waits for the engine to answer status. Default 180s. */
@@ -198,6 +280,13 @@ export interface ForkStatus {
   forkedAtCheckpoint: number;
   rpcUrl: string;
   pid?: number;
+  /**
+   * True when start() adopted an already-running fork or resumed
+   * existing dataDir state instead of booting a fresh fork. Boot-time
+   * checks (seeded-object presence) apply only to a fresh boot: a
+   * resumed fork may legitimately have consumed seeded objects.
+   */
+  resumed?: boolean;
 }
 
 function isExecutableFile(path: string): boolean {
@@ -297,35 +386,82 @@ function normalizeSha256(value: string): string | null {
   return /^[0-9a-f]{64}$/.test(hex) ? `sha256:${hex}` : null;
 }
 
-// Verification cache: the binary is ~98MB and status polls exec it every
-// 250ms during start. Keyed by (path, dev, ino, size, mtimeNs) so any
-// replacement re-hashes. Residual TOCTOU (swap between hash and exec by
-// someone who can already write the directory) is accepted and
-// documented in docs/security.md; the threat closed is the planted /
-// replaced-after-pull binary, not a live local attacker.
+// Verification cache: the binary is ~98MB and resolution is called on
+// every status poll during start. Keyed by the OPENED file's identity
+// (path, dev, ino, size, mtimeNs, ctimeNs from fstat of the same fd the
+// bytes are hashed from): the previous stat-by-path-then-open-by-path
+// shape let a swap between the two cache one file's digest under
+// another file's identity (cache poisoning), after which restoring the
+// first file served the second file's hash. ctime cannot be restored
+// with utimes, so a same-size in-place rewrite with a restored mtime
+// still re-hashes on any filesystem with sub-second ctime granularity.
+// The cache is a resolution-time optimisation only: execution never
+// trusts it — execVerifiedBinary/spawnVerifiedBinary re-hash the exact
+// fd they execute, bypassing the cache (Wave 9 TOCTOU).
 const hashCache = new Map<string, string>();
 
-/** sha256:<hex> of a file, chunked (never loads ~98MB whole). */
-export function hashBinaryFile(path: string): string {
-  const st = statSync(path, { bigint: true });
-  const key = `${resolve(path)}|${st.dev}|${st.ino}|${st.size}|${st.mtimeNs}`;
-  const cached = hashCache.get(key);
-  if (cached) return cached;
+interface OpenFileHash {
+  digest: string;
+  /** First bytes of the file (format sniff for the exec path). */
+  header: Buffer;
+}
+
+function hashOpenFile(
+  fd: number,
+  path: string,
+  useCache: boolean,
+): OpenFileHash {
+  const before = fstatSync(fd, { bigint: true });
+  if (!before.isFile()) {
+    throw new Error(`SuiForge: engine binary ${path} is not a regular file`);
+  }
+  const key = `${resolve(path)}|${before.dev}|${before.ino}|${before.size}|${before.mtimeNs}|${before.ctimeNs}`;
+  const header = Buffer.alloc(4);
+  const headerRead = readSync(fd, header, 0, 4, 0);
+  if (useCache) {
+    const cached = hashCache.get(key);
+    if (cached) return { digest: cached, header: header.subarray(0, headerRead) };
+  }
   const hash = createHash('sha256');
-  const fd = openSync(path, 'r');
-  try {
-    const buf = Buffer.alloc(1024 * 1024);
-    let read: number;
-    while ((read = readSync(fd, buf, 0, buf.length, null)) > 0) {
-      hash.update(buf.subarray(0, read));
-    }
-  } finally {
-    closeSync(fd);
+  const buf = Buffer.alloc(1024 * 1024);
+  let position = 0;
+  let read: number;
+  while ((read = readSync(fd, buf, 0, buf.length, position)) > 0) {
+    hash.update(buf.subarray(0, read));
+    position += read;
+  }
+  const after = fstatSync(fd, { bigint: true });
+  if (
+    after.dev !== before.dev ||
+    after.ino !== before.ino ||
+    after.size !== before.size ||
+    after.mtimeNs !== before.mtimeNs ||
+    after.ctimeNs !== before.ctimeNs ||
+    BigInt(position) !== before.size
+  ) {
+    // In-place modification mid-read: the digest is of no file that
+    // ever existed. Fail closed and never cache it.
+    throw new Error(
+      `SuiForge: engine binary ${path} changed while it was being hashed; ` +
+        'refusing to trust a digest of a moving target',
+    );
   }
   const digest = `sha256:${hash.digest('hex')}`;
   if (hashCache.size > 64) hashCache.clear();
   hashCache.set(key, digest);
-  return digest;
+  return { digest, header: header.subarray(0, headerRead) };
+}
+
+/** sha256:<hex> of a file, chunked (never loads ~98MB whole). The
+ *  digest and its cache identity come from one opened fd, so a path
+ *  swap during hashing cannot poison the cache (see above). */
+export function hashBinaryFile(path: string): string {
+  const fd = openSync(path, 'r');
+  try {
+    return hashOpenFile(fd, path, true).digest;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 interface BinaryCandidate {
@@ -364,7 +500,10 @@ function discoverCandidate(
     return { path, source, guardedDirs: guardedFor(path, source) };
   }
   const named = env.SUIFORGE_ENGINE;
-  if (named) {
+  if (named !== undefined) {
+    // Set-but-empty is a broken named binary, not "unset": falling
+    // through to an ambient binary would run a different engine than
+    // the environment named (and could launder a planted one).
     const path = resolve(opts.cwd ?? process.cwd(), named);
     const source = opts.source ?? 'env';
     return { path, source, guardedDirs: guardedFor(path, source) };
@@ -449,6 +588,16 @@ function checkAmbientHardening(candidate: BinaryCandidate): void {
     const st = lstatOrNull(dir);
     if (st?.isSymbolicLink()) fail(`${dir} is a symlink`);
     if (st && !st.isDirectory()) fail(`${dir} is not a directory`);
+    if (st && process.platform !== 'win32') {
+      // A group/other-writable ancestor lets another user rename the
+      // bin dir (and binary) out from under the digest check, even
+      // when bin/ itself is tight.
+      if (st.mode & 0o022) fail(`directory ${dir} is group/other-writable`);
+      const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+      if (uid !== null && st.uid !== uid && st.uid !== 0) {
+        fail(`${dir} is owned by uid ${st.uid}, not ${uid} or root`);
+      }
+    }
   }
   const st = lstatOrNull(path);
   if (!st) fail('it disappeared during resolution');
@@ -496,7 +645,15 @@ function checkSidecar(candidate: BinaryCandidate, pin: EnginePin): void {
   } catch {
     fail('is unreadable/corrupt');
   }
-  if (!parsed || typeof parsed !== 'object') fail('is not a JSON object');
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    fail('is not a JSON object');
+  }
+  if (parsed.schema !== undefined && parsed.schema !== 1) {
+    fail(`records schema=${JSON.stringify(parsed.schema)}, expected 1`);
+  }
+  if (parsed.image !== undefined && parsed.image !== ENGINE_IMAGE) {
+    fail(`records image=${JSON.stringify(parsed.image)}, expected ${ENGINE_IMAGE}`);
+  }
   const fields: [string, string][] = [
     ['tag', pin.tag],
     ['manifestDigest', pin.manifestDigest],
@@ -551,7 +708,16 @@ export function resolveBinary(
     );
   }
 
-  const sha256 = hashBinaryFile(path);
+  let sha256: string;
+  try {
+    sha256 = hashBinaryFile(path);
+  } catch (err) {
+    throw new EngineTrustError(
+      `SuiForge: refusing to execute engine binary ${path} ` +
+        `(source: ${source}): ${(err as Error).message}`,
+      { binaryPath: path, source },
+    );
+  }
   const pinned = pin !== null && sha256 === pin.binarySha256;
 
   if (ambient && pin && !pinned) {
@@ -566,7 +732,9 @@ export function resolveBinary(
   if (ambient && pin) checkSidecar(candidate, pin);
 
   const expectedRaw = opts.expectedSha256 ?? env.SUIFORGE_ENGINE_SHA256;
-  if (expectedRaw) {
+  if (expectedRaw !== undefined) {
+    // Set-but-empty/invalid must fail closed: treating '' as unset let
+    // an empty binarySha256 silently defeat $SUIFORGE_ENGINE_SHA256.
     const expected = normalizeSha256(expectedRaw);
     if (!expected) {
       throw new EngineTrustError(
@@ -630,6 +798,285 @@ export function engineEnv(
   return out;
 }
 
+export interface ExecVerifiedBinaryOptions {
+  timeoutMs?: number;
+  maxBuffer?: number;
+  env?: Record<string, string | undefined>;
+}
+
+export interface SpawnVerifiedBinaryOptions {
+  detached?: boolean;
+  stdio?: Parameters<typeof spawn>[2] extends { stdio?: infer S } ? S : never;
+  env?: Record<string, string | undefined>;
+}
+
+interface PreparedExec {
+  /** File argument for execve: /proc/self/fd/<fd> for a Linux ELF. */
+  file: string;
+  /** Kept open until the child spawns (fd-exec), else null. */
+  fd: number | null;
+}
+
+/**
+ * Re-verify a resolved binary immediately before execution and prepare
+ * the exec target (Wave 9 TOCTOU). resolveBinary's digest is a claim
+ * about a path at resolution time; health/CLI/SDK callers may exec
+ * seconds later, and a replaced file would otherwise run under the
+ * recorded sha256/pin. Here the file is opened once, hashed from that
+ * fd (cache bypassed), and refused unless the digest still equals the
+ * resolved claim. On Linux an ELF (the pinned ambient engine) is then
+ * executed via /proc/self/fd/<fd> with argv0 set to the real path:
+ * execve opens the already-verified inode, so renaming a different
+ * file over the path between verify and exec cannot substitute it.
+ * Scripts and non-Linux binaries cannot fd-exec portably (a shebang
+ * interpreter re-opens the path after CLOEXEC drops the fd), so they
+ * fall back to exec-by-path after a synchronous identity recheck
+ * (path still names the hashed inode) with no await between check and
+ * spawn. Residual window, stated honestly: for that fallback, and for
+ * in-place modification of the verified inode itself, a writer who can
+ * already write the binary/directory in the microseconds before
+ * execve can still win; the ambient gate's ownership/writability
+ * checks mean that writer is the same uid (or root), who could ptrace
+ * the process anyway. The planted-checkout, replaced-after-pull, and
+ * other-user replacement cases are closed.
+ */
+function prepareVerifiedExec(binary: ResolvedBinary): PreparedExec {
+  let fd: number;
+  try {
+    fd = openSync(binary.path, 'r');
+  } catch (err) {
+    throw new EngineTrustError(
+      `SuiForge: refusing to execute engine binary ${binary.path} ` +
+        `(source: ${binary.source}): it cannot be opened for ` +
+        `re-verification (${(err as Error).message}).`,
+      { binaryPath: binary.path, source: binary.source },
+    );
+  }
+  try {
+    const { digest, header } = hashOpenFile(fd, binary.path, false);
+    const expected = normalizeSha256(binary.sha256);
+    if (!expected || digest !== expected) {
+      throw new EngineTrustError(
+        `SuiForge: refusing to execute engine binary ${binary.path} ` +
+          `(source: ${binary.source}): it changed after verification ` +
+          `(sha256 ${digest} does not match the verified ${binary.sha256}). ` +
+          trustRemedies(binary.source),
+        {
+          binaryPath: binary.path,
+          source: binary.source,
+          expected: binary.sha256,
+          actual: digest,
+        },
+      );
+    }
+    const isElf =
+      header.length === 4 &&
+      header[0] === 0x7f &&
+      header.toString('latin1', 1, 4) === 'ELF';
+    if (process.platform === 'linux' && isElf) {
+      const fdPath = `/proc/self/fd/${fd}`;
+      try {
+        const viaFd = statSync(fdPath, { bigint: true });
+        const direct = fstatSync(fd, { bigint: true });
+        if (viaFd.dev === direct.dev && viaFd.ino === direct.ino) {
+          return { file: fdPath, fd };
+        }
+      } catch {
+        /* no usable /proc: fall through to exec-by-path */
+      }
+    }
+    // Exec-by-path fallback: the path must still name the hashed inode
+    // at this synchronous instant; callers spawn with no intervening
+    // await, so the remaining window is the execve path lookup itself.
+    const byPath = statSync(binary.path, { bigint: true });
+    const direct = fstatSync(fd, { bigint: true });
+    if (byPath.dev !== direct.dev || byPath.ino !== direct.ino) {
+      throw new EngineTrustError(
+        `SuiForge: refusing to execute engine binary ${binary.path} ` +
+          `(source: ${binary.source}): the path was replaced after ` +
+          'verification. ' +
+          trustRemedies(binary.source),
+        { binaryPath: binary.path, source: binary.source },
+      );
+    }
+    closeSync(fd);
+    return { file: binary.path, fd: null };
+  } catch (err) {
+    try {
+      closeSync(fd);
+    } catch {
+      /* already closed on the fallback path */
+    }
+    throw err;
+  }
+}
+
+function closePreparedFd(prepared: PreparedExec, child: ChildProcess): void {
+  if (prepared.fd === null) return;
+  const fd = prepared.fd;
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    try {
+      closeSync(fd);
+    } catch {
+      /* already closed */
+    }
+  };
+  // The child dup'd the fd at fork; once it has spawned (or failed),
+  // the parent copy is dead weight. Keeping it until 'spawn' avoids
+  // racing the fork on runtimes where spawn is not fully synchronous.
+  child.once('spawn', close);
+  child.once('error', close);
+  child.once('exit', close);
+}
+
+/**
+ * Execute a resolved engine binary to completion, re-verifying its
+ * digest from the executed fd immediately beforehand (see
+ * prepareVerifiedExec). Every short-lived engine execution
+ * (status/warp/advance/--version probes) must go through here, never
+ * execFile(binary.path) directly.
+ */
+export async function execVerifiedBinary(
+  binary: ResolvedBinary,
+  args: string[],
+  opts: ExecVerifiedBinaryOptions = {},
+): Promise<{ stdout: string; stderr: string }> {
+  const prepared = prepareVerifiedExec(binary);
+  const maxBuffer = opts.maxBuffer ?? 16 * 1024 * 1024;
+  return new Promise((resolvePromise, reject) => {
+    let child: ChildProcess;
+    try {
+      // spawn (not execFile) because only spawn's options carry argv0
+      // in the Node types: argv0 must be the real path, not the fd.
+      child = spawn(prepared.file, args, {
+        argv0: binary.path,
+        env: opts.env ?? engineEnv(),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      if (prepared.fd !== null) closeSync(prepared.fd);
+      throw err;
+    }
+    closePreparedFd(prepared, child);
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const fail = (err: Error & Record<string, unknown>) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      err.stdout = Buffer.concat(outChunks).toString('utf8');
+      err.stderr = Buffer.concat(errChunks).toString('utf8');
+      reject(err);
+    };
+    if (opts.timeoutMs !== undefined && opts.timeoutMs > 0) {
+      timer = setTimeout(() => {
+        const err = new Error(
+          `Command timed out after ${opts.timeoutMs}ms: ${binary.path} ${args.join(' ')}`,
+        ) as Error & Record<string, unknown>;
+        err.killed = true;
+        err.signal = 'SIGTERM';
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          /* already gone */
+        }
+        fail(err);
+      }, opts.timeoutMs);
+    }
+    child.stdout?.on('data', (chunk: Buffer) => {
+      outBytes += chunk.length;
+      if (outBytes > maxBuffer) {
+        const err = new Error(
+          `stdout maxBuffer length exceeded (${maxBuffer} bytes)`,
+        ) as Error & Record<string, unknown>;
+        err.code = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          /* already gone */
+        }
+        fail(err);
+        return;
+      }
+      outChunks.push(chunk);
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      errBytes += chunk.length;
+      if (errBytes > maxBuffer) {
+        const err = new Error(
+          `stderr maxBuffer length exceeded (${maxBuffer} bytes)`,
+        ) as Error & Record<string, unknown>;
+        err.code = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          /* already gone */
+        }
+        fail(err);
+        return;
+      }
+      errChunks.push(chunk);
+    });
+    child.once('error', (err) => fail(err as Error & Record<string, unknown>));
+    child.once('close', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      const stdout = Buffer.concat(outChunks).toString('utf8');
+      const stderr = Buffer.concat(errChunks).toString('utf8');
+      if (code === 0) {
+        resolvePromise({ stdout, stderr });
+      } else {
+        const err = new Error(
+          signal
+            ? `Command failed: ${binary.path} ${args.join(' ')} (signal ${signal})`
+            : `Command failed: ${binary.path} ${args.join(' ')} (exit ${code})`,
+        ) as Error & Record<string, unknown>;
+        err.code = code ?? undefined;
+        err.signal = signal ?? undefined;
+        err.stdout = stdout;
+        err.stderr = stderr;
+        reject(err);
+      }
+    });
+  });
+}
+
+/**
+ * Spawn a resolved engine binary (the detached fork process),
+ * re-verifying its digest from the executed fd immediately beforehand
+ * (see prepareVerifiedExec). argv0 is the real binary path so process
+ * identity checks (pidLooksLikeEngine) see the engine, not the fd.
+ */
+export function spawnVerifiedBinary(
+  binary: ResolvedBinary,
+  args: string[],
+  opts: SpawnVerifiedBinaryOptions = {},
+): ChildProcess {
+  const prepared = prepareVerifiedExec(binary);
+  let child: ChildProcess;
+  try {
+    child = spawn(prepared.file, args, {
+      argv0: binary.path,
+      detached: opts.detached,
+      stdio: opts.stdio,
+      env: opts.env ?? engineEnv(),
+    });
+  } catch (err) {
+    if (prepared.fd !== null) closeSync(prepared.fd);
+    throw err;
+  }
+  closePreparedFd(prepared, child);
+  return child;
+}
+
 /**
  * Read `.suiforge/state.json`. `stateDir` is the directory containing
  * state.json (conventionally `.suiforge/`); passing the state.json file path
@@ -641,8 +1088,19 @@ export function readState(stateDir: string): any | null {
       ? resolve(stateDir)
       : join(resolve(stateDir), 'state.json');
   try {
+    const st = lstatSync(path);
+    // A planted state.json symlink must not redirect state reads (its
+    // pid/manifest would be another project's), and an oversized file
+    // is not a state record.
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 1024 * 1024) {
+      return null;
+    }
     const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    return parsed !== null && typeof parsed === 'object' ? parsed : null;
+    return parsed !== null &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed)
+      ? parsed
+      : null;
   } catch {
     return null;
   }
@@ -656,13 +1114,15 @@ function validateSeedList(
   const seen = new Set<string>();
   const out: string[] = [];
   for (const value of values) {
-    const v = value.trim();
+    const v = typeof value === 'string' ? value.trim() : '';
     if (!/^0x[0-9a-fA-F]{1,64}$/.test(v)) {
       throw new Error(
         `SuiForge: invalid ${label} ${JSON.stringify(value)} (expected 0x-prefixed hex, <= 32 bytes)`,
       );
     }
-    const key = v.toLowerCase();
+    // Canonical dedupe: 0x6 and its padded spelling are one seed;
+    // passing both to the engine argv is a duplicate seed.
+    const key = `0x${v.slice(2).toLowerCase().padStart(64, '0')}`;
     if (!seen.has(key)) {
       seen.add(key);
       out.push(v);
@@ -672,7 +1132,7 @@ function validateSeedList(
 }
 
 interface NormalizedConfig extends ForkConfig {
-  network: string;
+  network: Network;
   port: number;
   seedAddresses: string[];
   seedObjects: string[];
@@ -696,15 +1156,25 @@ function normalizeConfig(cfg: ForkConfig): NormalizedConfig {
   }
   if (
     cfg.checkpoint !== undefined &&
-    (!Number.isInteger(cfg.checkpoint) || cfg.checkpoint <= 0)
+    (!Number.isSafeInteger(cfg.checkpoint) || cfg.checkpoint <= 0)
   ) {
     throw new Error(
       `SuiForge: invalid checkpoint ${JSON.stringify(cfg.checkpoint)} ` +
         '(checkpoint must be positive (> 0); omit it to fork the latest checkpoint)',
     );
   }
-  const network = (cfg.network ?? 'mainnet').trim();
-  if (network === '') throw new Error('SuiForge: network must not be empty');
+  const network = assertNetwork(cfg.network, 'ForkConfig.network');
+  const startTimeoutMs = cfg.startTimeoutMs ?? 180_000;
+  if (
+    !Number.isFinite(startTimeoutMs) ||
+    startTimeoutMs <= 0 ||
+    startTimeoutMs > 86_400_000
+  ) {
+    throw new Error(
+      `SuiForge: invalid startTimeoutMs ${JSON.stringify(cfg.startTimeoutMs)} ` +
+        '(expected a finite number of milliseconds, 1..86400000)',
+    );
+  }
   return {
     ...cfg,
     network,
@@ -713,7 +1183,7 @@ function normalizeConfig(cfg: ForkConfig): NormalizedConfig {
     dataDir: resolve(cfg.dataDir),
     seedAddresses: validateSeedList(cfg.seedAddresses, 'seed address'),
     seedObjects: validateSeedList(cfg.seedObjects, 'seed object id'),
-    startTimeoutMs: cfg.startTimeoutMs ?? 180_000,
+    startTimeoutMs,
   };
 }
 
@@ -721,7 +1191,24 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+/**
+ * A pid from state.json is untrusted input (stale, planted, corrupt).
+ * Only a plain integer > 1 that is not this process may ever be
+ * signalled: pid 0 / negative values address process *groups*
+ * (kill(-1, SIGTERM) signals everything the user can signal), pid 1 is
+ * init, and our own pid would be suicide, not engine stop.
+ */
+export function isValidEnginePid(pid: unknown): pid is number {
+  return (
+    typeof pid === 'number' &&
+    Number.isSafeInteger(pid) &&
+    pid > 1 &&
+    pid !== process.pid
+  );
+}
+
 function pidAlive(pid: number): boolean {
+  if (!isValidEnginePid(pid)) return false;
   try {
     process.kill(pid, 0);
     return true;
@@ -730,17 +1217,97 @@ function pidAlive(pid: number): boolean {
   }
 }
 
+export interface EnginePidIdentity {
+  binaryPath?: string;
+  rpcAddr?: string;
+  dataDir?: string;
+}
+
 /**
  * Best-effort identity check before signalling a pid from a state file: a
  * stale state.json must never cause us to kill an unrelated process that
- * reused the pid. Returns true when the process looks like sui-fork or when
- * identity cannot be determined on this platform.
+ * reused the pid. The recorded binary may have any name (an explicit
+ * SUIFORGE_ENGINE=/opt/custom-engine is legitimate), so identity is:
+ * argv[0] (or the script path for a shebang wrapper) matches the
+ * recorded binary path/basename or `sui-fork`, and any --rpc-addr /
+ * --data-dir arguments present match the recorded ones. A bare
+ * substring search for "sui-fork" anywhere in the command line is NOT
+ * identity (`grep sui-fork`, an editor, another project's fork).
+ * Returns true when identity cannot be determined on this platform.
  */
-async function pidLooksLikeEngine(pid: number): Promise<boolean> {
+async function pidLooksLikeEngine(
+  pid: number,
+  identity: EnginePidIdentity = {},
+): Promise<boolean> {
+  const expectedNames = new Set(['sui-fork', 'sui-fork.exe']);
+  if (identity.binaryPath) expectedNames.add(basename(identity.binaryPath));
+  const argValue = (args: string[], flag: string): string | undefined => {
+    const i = args.indexOf(flag);
+    if (i >= 0 && args[i + 1]) return args[i + 1];
+    const eq = args.find((a) => a.startsWith(`${flag}=`));
+    return eq?.slice(flag.length + 1);
+  };
+  const argsMatch = (args: string[]): boolean => {
+    if (args.length === 0) return false;
+    const argv0 = args[0] as string;
+    const script = args[1];
+    const named =
+      expectedNames.has(basename(argv0)) ||
+      (identity.binaryPath !== undefined &&
+        (argv0 === identity.binaryPath || script === identity.binaryPath)) ||
+      (script !== undefined && expectedNames.has(basename(script)));
+    if (!named) return false;
+    const rpc = argValue(args, '--rpc-addr');
+    if (rpc !== undefined && identity.rpcAddr && rpc !== identity.rpcAddr) {
+      return false;
+    }
+    const data = argValue(args, '--data-dir');
+    if (
+      data !== undefined &&
+      identity.dataDir &&
+      resolve(data) !== resolve(identity.dataDir)
+    ) {
+      return false;
+    }
+    return true;
+  };
   if (process.platform === 'linux') {
     try {
       const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
-      return cmdline.includes('sui-fork');
+      const args = cmdline.split('\0').filter((a) => a !== '');
+      if (!argsMatch(args)) return false;
+      // Kernel-recorded executable: when readable it must also name the
+      // engine (argv0 alone is attacker-controlled). A binary replaced
+      // after start shows as "<path> (deleted)"; strip that suffix. An
+      // unreadable exe link (hidepid/other uid) does not veto a cmdline
+      // match — stop must not be trapped by procfs policy.
+      try {
+        const exe = readlinkSync(`/proc/${pid}/exe`).replace(
+          / \(deleted\)$/,
+          '',
+        );
+        // Script wrappers: exe is the interpreter (sh/node/python…),
+        // identity is the script path in cmdline (already matched).
+        const scriptArg = args[1];
+        const scriptWrapper =
+          scriptArg !== undefined &&
+          (expectedNames.has(basename(scriptArg)) ||
+            scriptArg === identity.binaryPath) &&
+          /^(sh|bash|dash|ash|zsh|ksh|node|nodejs|python[\d.]*|perl|ruby|env)$/.test(
+            basename(exe),
+          );
+        if (
+          exe !== '' &&
+          !expectedNames.has(basename(exe)) &&
+          exe !== identity.binaryPath &&
+          !scriptWrapper
+        ) {
+          return false;
+        }
+      } catch {
+        /* exe link unreadable; cmdline identity stands */
+      }
+      return true;
     } catch {
       return !pidAlive(pid);
     }
@@ -754,10 +1321,54 @@ async function pidLooksLikeEngine(pid: number): Promise<boolean> {
         (err, stdout) => (err ? reject(err) : resolvePromise(stdout)),
       );
     });
-    return out.trim() === '' || out.includes('sui-fork');
+    const args = out.trim().split(/\s+/).filter(Boolean);
+    return args.length === 0 || argsMatch(args);
   } catch {
     return true;
   }
+}
+
+/**
+ * Translate upstream sui-fork's protocol-version panic into a named,
+ * actionable error. The pinned engine supports protocol versions up
+ * to a fixed maximum; testnet/devnet upgrade ahead of mainnet (and
+ * devnet resets onto the newest protocol), so their latest checkpoint
+ * can be unbootable with the pinned binary even though the network
+ * itself is supported. Measured 2026-12-12 with sui-fork 1.85.3
+ * (max protocol 145): mainnet protocol 145 boots; testnet epoch 1310
+ * protocol 146 panics at latest but a pin in epoch 1309 (protocol
+ * 144) boots; devnet's then-current incarnation was protocol 146
+ * from epoch 0, so no checkpoint in it booted. Returns null when the
+ * log tail is not this panic.
+ */
+export function explainProtocolVersionPanic(
+  logTail: string,
+  network: Network,
+  checkpoint?: number,
+): string | null {
+  const m =
+    /Network protocol version is ProtocolVersion\((\d+)\), but the maximum supported version by the binary is (\d+)/.exec(
+      logTail,
+    );
+  if (!m) return null;
+  const [, networkPv, binaryMax] = m;
+  const pinHint =
+    network === 'devnet'
+      ? 'Devnet resets onto the newest protocol, so an older pin may ' +
+        'not exist in the current incarnation (pre-reset checkpoints ' +
+        'are gone); devnet forks resume when the engine pin moves to ' +
+        `a build supporting protocol ${networkPv}.`
+      : `Pin a ${network} checkpoint from before the protocol-${networkPv} ` +
+        `upgrade (checkpoint numbers are network-specific), or wait ` +
+        `for an engine pin supporting protocol ${networkPv}.`;
+  return (
+    `SuiForge: cannot fork ${network}` +
+    (checkpoint !== undefined ? ` at checkpoint ${checkpoint}` : ' at the latest checkpoint') +
+    `: ${network} is at protocol version ${networkPv}, but the pinned ` +
+    `sui-fork engine supports at most ${binaryMax}. This is an upstream ` +
+    `engine limit, not a config error — ${network} support itself is ` +
+    `real, the binary is behind that network's protocol. ${pinHint}`
+  );
 }
 
 export class Engine {
@@ -776,6 +1387,7 @@ export class Engine {
     signal: string | null;
   }> | null = null;
   private startInFlight: Promise<ForkStatus> | null = null;
+  private lifecycleQueue: Promise<void> = Promise.resolve();
   private lastResolved: ResolvedBinary | null = null;
 
   constructor(cfg: ForkConfig) {
@@ -818,30 +1430,23 @@ export class Engine {
     return this.lastResolved;
   }
 
-  private runCli(
+  private async runCli(
     args: string[],
     timeoutMs = 15_000,
   ): Promise<{ stdout: string; stderr: string }> {
     const binary = this.binary();
-    return new Promise((resolvePromise, reject) => {
-      execFile(
-        binary.path,
-        args,
-        { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, env: engineEnv() },
-        (err, stdout, stderr) => {
-          if (err) {
-            const detail = (stderr || stdout || err.message).trim();
-            reject(
-              new Error(
-                `SuiForge: \`sui-fork ${args.join(' ')}\` failed: ${detail}`,
-              ),
-            );
-          } else {
-            resolvePromise({ stdout, stderr });
-          }
-        },
+    try {
+      // Re-verified from the executed fd immediately pre-exec: a binary
+      // swapped after resolveBinary is refused, never run (Wave 9).
+      return await execVerifiedBinary(binary, args, { timeoutMs });
+    } catch (err) {
+      if (err instanceof EngineTrustError) throw err;
+      const e = err as Error & { stdout?: string; stderr?: string };
+      const detail = (e.stderr || e.stdout || e.message).trim();
+      throw new Error(
+        `SuiForge: \`sui-fork ${args.join(' ')}\` failed: ${detail}`,
       );
-    });
+    }
   }
 
   private parseStatus(stdout: string): ForkStatus {
@@ -855,8 +1460,8 @@ export class Engine {
       for (const key of keys) {
         const v = raw[key];
         if (typeof v === 'number' && Number.isFinite(v)) return v;
-        if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)))
-          return Number(v);
+        if (typeof v === 'string' && /^\d+$/.test(v.trim()))
+          return Number(v.trim());
       }
       return NaN;
     };
@@ -868,9 +1473,12 @@ export class Engine {
       rpcUrl: this.rpcUrl,
     };
     if (
-      !Number.isFinite(status.epoch) ||
-      !Number.isFinite(status.checkpoint) ||
-      !Number.isFinite(status.forkedAtCheckpoint)
+      !Number.isSafeInteger(status.epoch) ||
+      status.epoch < 0 ||
+      !Number.isSafeInteger(status.checkpoint) ||
+      !Number.isSafeInteger(status.forkedAtCheckpoint) ||
+      status.forkedAtCheckpoint <= 0 ||
+      status.checkpoint < status.forkedAtCheckpoint
     ) {
       throw new Error(
         `SuiForge: unexpected sui-fork status shape: ${stdout.trim().slice(0, 500)}`,
@@ -891,7 +1499,7 @@ export class Engine {
     const state = readState(this.stateDir);
     if (
       state &&
-      typeof state.pid === 'number' &&
+      isValidEnginePid(state.pid) &&
       (state.rpcUrl === this.rpcUrl || state.dataDir === this.cfg.dataDir) &&
       pidAlive(state.pid)
     ) {
@@ -918,22 +1526,70 @@ export class Engine {
     }
   }
 
-  private writeState(status: ForkStatus, pid: number): void {
+  /**
+   * Rewrite state.json. `manifest` says what may be claimed about the
+   * seed manifest, which is a boot-time property:
+   *  - 'cfg': this process just spawned the fork with cfg seeds on a
+   *    fresh dataDir (or a verified same-config restart).
+   *  - 'preserve': adopt/warp/advance rewrite — keep the recorded
+   *    manifest only when the previous record demonstrably belongs to
+   *    this fork instance (same pid, same pin, rpc/data identity);
+   *    otherwise the manifest is UNKNOWN (null), never the merely
+   *    requested cfg seeds. Claiming cfg here laundered unapplied
+   *    seeds into a "verified" manifest; preserving on pin+dataDir
+   *    alone carried a previous fork's manifest into a fresh spawn
+   *    with changed seeds.
+   *  - 'unknown': spawned onto pre-existing data whose manifest could
+   *    not be verified.
+   */
+  private writeState(
+    status: ForkStatus,
+    pid: number,
+    manifest: 'cfg' | 'preserve' | 'unknown' = 'preserve',
+  ): void {
     ensureSafeDir(this.stateDir);
-    // Pin-time preservation (GAP 4): state.json is rewritten on adopt,
-    // warp and advance, all with the *current* (possibly warped) Clock.
-    // The pinned checkpoint's own timestamp must survive those rewrites
-    // or stale-pin judging loses its source. Keep the earliest valid
-    // candidate for the same forkedAtCheckpoint (staler wins — a warp
-    // only moves the Clock forward, so min() is the safe direction);
-    // legacy state without pinTimestampMs contributes its timestampMs.
     const prev = readState(this.stateDir);
+    const prevBelongs =
+      prev !== null &&
+      prev.pid === pid &&
+      prev.forkedAtCheckpoint === status.forkedAtCheckpoint &&
+      (prev.rpcUrl === this.rpcUrl || prev.dataDir === this.cfg.dataDir);
+    const stringArray = (v: unknown): string[] | null =>
+      Array.isArray(v) && v.every((x) => typeof x === 'string')
+        ? (v as string[])
+        : null;
+    const prevSeeds =
+      prevBelongs && prev
+        ? {
+            seedAddresses: stringArray(prev.seedAddresses),
+            seedObjects: stringArray(prev.seedObjects),
+          }
+        : null;
+    const seeds =
+      manifest === 'cfg'
+        ? {
+            seedAddresses: this.cfg.seedAddresses as string[] | null,
+            seedObjects: this.cfg.seedObjects as string[] | null,
+          }
+        : manifest === 'preserve' &&
+            prevSeeds &&
+            prevSeeds.seedAddresses !== null &&
+            prevSeeds.seedObjects !== null
+          ? prevSeeds
+          : { seedAddresses: null, seedObjects: null };
+    // Pin-time preservation (GAP 4): rewrites carry the *current*
+    // (possibly warped) Clock; the pinned checkpoint's own timestamp
+    // must survive. Only a previous record for this fork instance (or,
+    // on a fresh spawn, this dataDir+pin) may contribute, and min()
+    // is the safe direction (warp only moves the Clock forward).
     const pinCandidates: number[] = [];
     if (status.timestampMs > 0) pinCandidates.push(status.timestampMs);
-    if (
-      prev &&
-      prev.forkedAtCheckpoint === status.forkedAtCheckpoint
-    ) {
+    const prevPinEligible =
+      prev !== null &&
+      prev.forkedAtCheckpoint === status.forkedAtCheckpoint &&
+      (prevBelongs ||
+        (manifest === 'cfg' && prev.dataDir === this.cfg.dataDir));
+    if (prevPinEligible && prev) {
       const prevPin =
         typeof prev.pinTimestampMs === 'number' && prev.pinTimestampMs > 0
           ? prev.pinTimestampMs
@@ -954,20 +1610,18 @@ export class Engine {
       forkedAtCheckpoint: status.forkedAtCheckpoint,
       epoch: status.epoch,
       timestampMs: status.timestampMs,
-      // Timestamp of the pinned checkpoint itself (pre-warp), for
-      // stale-pin stamp judging. Null when the engine never reported one.
       pinTimestampMs,
       dataDir: this.cfg.dataDir,
       binaryPath: this.lastResolved?.path,
       binarySource: this.lastResolved?.source,
       binarySha256: this.lastResolved?.sha256,
       binaryPinned: this.lastResolved?.pinned,
-      seedAddresses: this.cfg.seedAddresses,
-      seedObjects: this.cfg.seedObjects,
-      // Original fork start, preserved across adopt/warp/advance
-      // rewrites for the same pid (not the rewrite time).
+      seedAddresses: seeds.seedAddresses,
+      seedObjects: seeds.seedObjects,
+      // Original fork start, preserved across rewrites for the same
+      // fork instance (not the rewrite time, not a previous fork's).
       startedAt:
-        prev && prev.pid === pid && typeof prev.startedAt === 'string'
+        prevBelongs && prev && typeof prev.startedAt === 'string'
           ? prev.startedAt
           : new Date().toISOString(),
       status,
@@ -982,12 +1636,167 @@ export class Engine {
     });
   }
 
+  /** Log tail plus, when the tail is the upstream protocol-version
+   *  panic, the named-network explanation (see below). */
+  private startFailureDetail(): string {
+    const tail = this.logTail();
+    const explained = explainProtocolVersionPanic(
+      tail,
+      this.cfg.network,
+      this.cfg.checkpoint,
+    );
+    return explained ? `${explained}\nEngine log tail:\n${tail}` : `Engine log tail:\n${tail}`;
+  }
+
   private logTail(lines = 40): string {
+    // Bounded tail read: engine.log appends across every start and is
+    // never rotated, so reading it whole on a start failure is an
+    // unbounded-memory footgun exactly when things are already wrong.
     try {
-      const log = readFileSync(join(this.stateDir, 'engine.log'), 'utf8');
-      return log.trimEnd().split('\n').slice(-lines).join('\n');
+      const path = join(this.stateDir, 'engine.log');
+      const size = statSync(path).size;
+      const want = Math.min(size, 64 * 1024);
+      const fd = openSync(path, 'r');
+      try {
+        const buf = Buffer.alloc(want);
+        const read = readSync(fd, buf, 0, want, size - want);
+        return buf
+          .subarray(0, read)
+          .toString('utf8')
+          .trimEnd()
+          .split('\n')
+          .slice(-lines)
+          .join('\n');
+      } finally {
+        closeSync(fd);
+      }
     } catch {
       return '';
+    }
+  }
+
+  /**
+   * Serialize lifecycle operations on this instance: warp/advance
+   * racing stop could resurrect state.json after stop removed it,
+   * and start racing stop could spawn onto a port/dataDir still
+   * being torn down.
+   */
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.lifecycleQueue.then(fn, fn);
+    this.lifecycleQueue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  /**
+   * Cross-process lifecycle lock (<stateDir>/.lifecycle.lock, O_EXCL):
+   * two `suiforge start` processes (or two Engine instances) on the
+   * same project must not both probe "not running" and both spawn on
+   * the same port/dataDir — the loser could adopt the winner's fork
+   * under its own dead pid, or corrupt shared data. The second waits,
+   * then adopts/stops the settled result. A lock whose owner pid is
+   * dead (or a corrupt lock older than 5s) is stolen; the token check
+   * on release prevents deleting a successor's lock. Scope is one
+   * stateDir: two different projects racing one port remain possible
+   * and the loser now fails on checkpoint/identity checks instead of
+   * silently adopting (see startOnce).
+   */
+  private async withLifecycleLock<T>(
+    createDir: boolean,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const dirStat = lstatOrNull(this.stateDir);
+    if (!dirStat && !createDir) return fn();
+    if (dirStat && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) {
+      // Planted stateDir: start/writeState refuse it via ensureSafeDir;
+      // stop must not be trapped by it, so run unlocked and let the
+      // pid-identity checks in stopInternal do the guarding.
+      if (!createDir) return fn();
+      ensureSafeDir(this.stateDir); // throws the precise refusal
+    }
+    ensureSafeDir(this.stateDir);
+    const lockPath = join(this.stateDir, '.lifecycle.lock');
+    const token = randomBytes(16).toString('hex');
+    const deadline =
+      Date.now() + Math.max(30_000, this.cfg.startTimeoutMs + 10_000);
+    for (;;) {
+      try {
+        const fd = openSync(lockPath, 'wx', 0o600);
+        try {
+          writeSync(
+            fd,
+            JSON.stringify({ pid: process.pid, token, at: Date.now() }),
+          );
+        } finally {
+          closeSync(fd);
+        }
+        break;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        let steal = false;
+        let ownerPid: unknown;
+        try {
+          const raw = readFileSync(lockPath, 'utf8');
+          const owner = JSON.parse(raw) as { pid?: unknown };
+          ownerPid = owner.pid;
+          // Our own pid means another Engine instance in this process:
+          // alive by definition, wait for it.
+          steal =
+            isValidEnginePid(ownerPid) && !pidAlive(ownerPid);
+          if (
+            typeof ownerPid !== 'number' ||
+            !Number.isSafeInteger(ownerPid) ||
+            ownerPid <= 1
+          ) {
+            // Parseable but nonsensical owner: same stale rule as a
+            // corrupt lock, never an indefinite trap.
+            if (Date.now() - statSync(lockPath).mtimeMs > 5_000) {
+              rmSync(lockPath, { force: true });
+              steal = true;
+            }
+          }
+          if (steal) {
+            // Only unlink the exact lock we judged stale.
+            if (readFileSync(lockPath, 'utf8') === raw) {
+              rmSync(lockPath, { force: true });
+            }
+          }
+        } catch {
+          // Corrupt/partial lock (owner between open and write, or a
+          // crashed writer): steal only once it is clearly not fresh.
+          try {
+            if (Date.now() - statSync(lockPath).mtimeMs > 5_000) {
+              rmSync(lockPath, { force: true });
+              steal = true;
+            }
+          } catch {
+            steal = true; // vanished; retry the O_EXCL create
+          }
+        }
+        if (steal) continue;
+        if (Date.now() > deadline) {
+          throw new Error(
+            `SuiForge: another suiforge lifecycle operation (pid ${String(ownerPid)}) ` +
+              `holds ${lockPath}; refusing to race it on the same port/dataDir. ` +
+              'Wait for it to finish, or remove the lock if that process is gone.',
+          );
+        }
+        await sleep(50);
+      }
+    }
+    try {
+      return await fn();
+    } finally {
+      try {
+        const owner = JSON.parse(readFileSync(lockPath, 'utf8')) as {
+          token?: unknown;
+        };
+        if (owner.token === token) rmSync(lockPath, { force: true });
+      } catch {
+        /* lock already gone/stolen; nothing to release */
+      }
     }
   }
 
@@ -1002,13 +1811,30 @@ export class Engine {
     // Coalesce concurrent starts (GAP 7): two racing calls must not both
     // spawn on the same port/dataDir and orphan the first child.
     if (this.startInFlight) return this.startInFlight;
-    this.startInFlight = this.startOnce().finally(() => {
+    this.startInFlight = this.enqueue(() =>
+      this.withLifecycleLock(true, () => this.startOnce()),
+    ).finally(() => {
       this.startInFlight = null;
     });
     return this.startInFlight;
   }
 
+  /** A planted state.json link/non-file refuses lifecycle writes
+   *  loudly instead of being silently treated as "no state" (which
+   *  let adopt succeed while the record pointed elsewhere). */
+  private assertStatePathSafe(): void {
+    const st = lstatOrNull(this.statePath);
+    if (st && (st.isSymbolicLink() || !st.isFile())) {
+      throw new Error(
+        `SuiForge: refusing to use ${this.statePath}: it is ` +
+          `${st.isSymbolicLink() ? 'a symlink' : 'not a regular file'}. ` +
+          'Remove the planted link and retry.',
+      );
+    }
+  }
+
   private async startOnce(): Promise<ForkStatus> {
+    this.assertStatePathSafe();
     // startTimeoutMs bounds the whole start, probe included: a hung
     // status CLI must not overshoot it by its own 15s timeout.
     const deadline = Date.now() + this.cfg.startTimeoutMs;
@@ -1031,8 +1857,140 @@ export class Engine {
             'Stop it first (`suiforge stop`) or choose another port.',
         );
       }
+      // Seeds/network are boot-time properties: adopting a fork that
+      // was started with a different manifest must refuse, not
+      // silently run/report the requested-but-unapplied config.
+      const prev = readState(this.stateDir);
+      const prevBelongs =
+        prev !== null &&
+        existing.pid !== undefined &&
+        prev.pid === existing.pid &&
+        prev.forkedAtCheckpoint === existing.forkedAtCheckpoint &&
+        (prev.rpcUrl === this.rpcUrl || prev.dataDir === this.cfg.dataDir);
+      if (
+        prevBelongs &&
+        prev &&
+        typeof prev.network === 'string' &&
+        prev.network !== this.cfg.network
+      ) {
+        throw new Error(
+          `SuiForge: a fork is already running at ${this.rpcUrl} on network ` +
+            `${prev.network}, not ${this.cfg.network}. Stop it first ` +
+            '(`suiforge stop`) or choose another port.',
+        );
+      }
+      const requestedSeeds =
+        this.cfg.seedAddresses.length + this.cfg.seedObjects.length;
+      if (requestedSeeds > 0) {
+        const stringArray = (v: unknown): string[] | null =>
+          Array.isArray(v) && v.every((x) => typeof x === 'string')
+            ? (v as string[])
+            : null;
+        const actualAddrs = prevBelongs && prev ? stringArray(prev.seedAddresses) : null;
+        const actualObjs = prevBelongs && prev ? stringArray(prev.seedObjects) : null;
+        if (actualAddrs === null || actualObjs === null) {
+          throw new Error(
+            `SuiForge: a fork is already running at ${this.rpcUrl} but its ` +
+              'seed manifest cannot be verified from state.json, so the ' +
+              'requested seeds cannot be shown to be applied. Stop it ' +
+              'first (`suiforge stop`) and start fresh, or omit the seeds ' +
+              'to adopt the running fork as-is.',
+          );
+        }
+        const eq = (a: string[], b: string[]): boolean => {
+          const sa = new Set(a.map((x) => x.toLowerCase()));
+          const sb = new Set(b.map((x) => x.toLowerCase()));
+          return sa.size === sb.size && [...sa].every((x) => sb.has(x));
+        };
+        if (
+          !eq(this.cfg.seedAddresses, actualAddrs) ||
+          !eq(this.cfg.seedObjects, actualObjs)
+        ) {
+          throw new Error(
+            `SuiForge: a fork is already running at ${this.rpcUrl} with a ` +
+              `different seed manifest (addresses [${actualAddrs.join(', ')}], ` +
+              `objects [${actualObjs.join(', ')}]) than requested ` +
+              `(addresses [${this.cfg.seedAddresses.join(', ')}], objects ` +
+              `[${this.cfg.seedObjects.join(', ')}]). Seeds are fixed at ` +
+              'fork start — stop it first (`suiforge stop`) to apply the ' +
+              'new manifest.',
+          );
+        }
+      }
+      existing.resumed = true;
       if (existing.pid !== undefined) this.writeState(existing, existing.pid);
       return existing;
+    }
+
+    // Fresh spawn onto existing data: the engine resumes the fork in
+    // dataDir, so a changed checkpoint/network/seed config does NOT
+    // re-fork in place. Refuse when the recorded manifest provably
+    // differs; when data exists but no manifest is recorded, spawn
+    // but record the manifest as unknown (below), never as cfg.
+    const prevState = readState(this.stateDir);
+    let dataNonEmpty = false;
+    try {
+      dataNonEmpty = readdirSync(this.cfg.dataDir).length > 0;
+    } catch {
+      dataNonEmpty = false;
+    }
+    let manifestClaim: 'cfg' | 'unknown' = dataNonEmpty ? 'unknown' : 'cfg';
+    if (prevState && prevState.dataDir === this.cfg.dataDir) {
+      if (
+        isValidEnginePid(prevState.pid) &&
+        pidAlive(prevState.pid) &&
+        (await pidLooksLikeEngine(prevState.pid, {
+          binaryPath:
+            typeof prevState.binaryPath === 'string'
+              ? prevState.binaryPath
+              : undefined,
+          rpcAddr:
+            typeof prevState.rpcAddr === 'string'
+              ? prevState.rpcAddr
+              : undefined,
+          dataDir: this.cfg.dataDir,
+        }))
+      ) {
+        throw new Error(
+          `SuiForge: engine pid ${prevState.pid} for ${this.cfg.dataDir} is ` +
+            'still alive but not answering status; refusing to spawn a ' +
+            'second engine on the same dataDir. Stop it first (`suiforge stop`).',
+        );
+      }
+      if (dataNonEmpty) {
+        const stringArray = (v: unknown): string[] | null =>
+          Array.isArray(v) && v.every((x) => typeof x === 'string')
+            ? (v as string[])
+            : null;
+        const prevAddrs = stringArray(prevState.seedAddresses);
+        const prevObjs = stringArray(prevState.seedObjects);
+        const eq = (a: string[], b: string[] | null): boolean =>
+          b !== null &&
+          new Set(a.map((x) => x.toLowerCase())).size ===
+            new Set(b.map((x) => x.toLowerCase())).size &&
+          a.every((x) =>
+            b.some((y) => y.toLowerCase() === x.toLowerCase()),
+          );
+        const differs =
+          (typeof prevState.network === 'string' &&
+            prevState.network !== this.cfg.network) ||
+          (this.cfg.checkpoint !== undefined &&
+            typeof prevState.forkedAtCheckpoint === 'number' &&
+            prevState.forkedAtCheckpoint !== this.cfg.checkpoint) ||
+          (prevAddrs !== null && !eq(this.cfg.seedAddresses, prevAddrs)) ||
+          (prevObjs !== null && !eq(this.cfg.seedObjects, prevObjs));
+        if (differs) {
+          throw new Error(
+            `SuiForge: ${this.cfg.dataDir} already holds a fork (network ` +
+              `${String(prevState.network ?? 'unknown')}, forked at ` +
+              `${String(prevState.forkedAtCheckpoint ?? 'unknown')}) whose ` +
+              'checkpoint/network/seed manifest differs from the requested ' +
+              'config; spawning would resume it, not re-fork. Move the ' +
+              'data directory aside (or restore the matching config) and retry.',
+          );
+        }
+        if (prevAddrs !== null && prevObjs !== null) manifestClaim = 'cfg';
+      }
     }
 
     const binary = this.binary();
@@ -1064,10 +2022,9 @@ export class Engine {
 
     let child: ChildProcess;
     try {
-      child = spawn(binary.path, args, {
+      child = spawnVerifiedBinary(binary, args, {
         detached: true,
         stdio: ['ignore', logFd, logFd],
-        env: engineEnv(),
       });
     } finally {
       // The child dup'd the fd during spawn; the parent copy is never
@@ -1100,12 +2057,14 @@ export class Engine {
     const pid = child.pid;
 
     let lastError: Error | null = null;
+    let probeAnswered = false;
+    try {
     while (Date.now() < deadline) {
       const spawnError = this.childError as Error | null;
       if (spawnError) {
         throw new Error(
           `SuiForge: failed to spawn engine binary ${binary.path}: ` +
-            `${spawnError.message}. Engine log tail:\n${this.logTail()}`,
+            `${spawnError.message}. ${this.startFailureDetail()}`,
         );
       }
       const exit = this.childExit as
@@ -1114,7 +2073,7 @@ export class Engine {
       if (exit) {
         throw new Error(
           `SuiForge: sui-fork exited during start (code ${exit.code}, ` +
-            `signal ${exit.signal}). Engine log tail:\n${this.logTail()}`,
+            `signal ${exit.signal}). ${this.startFailureDetail()}`,
         );
       }
       const remaining = deadline - Date.now();
@@ -1132,32 +2091,59 @@ export class Engine {
         if (spawnError) {
           throw new Error(
             `SuiForge: failed to spawn engine binary ${binary.path}: ` +
-              `${spawnError.message}. Engine log tail:\n${this.logTail()}`,
+              `${spawnError.message}. ${this.startFailureDetail()}`,
           );
         }
+        probeAnswered = true;
         if (!pid) {
           throw new Error(
             `SuiForge: failed to spawn engine binary ${binary.path}. ` +
-              `Engine log tail:\n${this.logTail()}`,
+              `${this.startFailureDetail()}`,
           );
         }
         if (Date.now() > deadline) break; // answered, but too late
+        if (
+          this.cfg.checkpoint !== undefined &&
+          status.forkedAtCheckpoint !== this.cfg.checkpoint
+        ) {
+          // Resumed existing data / lost a port race: this is not the
+          // fork that was requested. Cleanup below kills our child;
+          // never write state claiming the requested pin.
+          throw new Error(
+            `SuiForge: engine at ${this.rpcUrl} is forked at checkpoint ` +
+              `${status.forkedAtCheckpoint}, not the requested ` +
+              `${this.cfg.checkpoint} (existing dataDir resumed, or ` +
+              'another fork holds the port). Move the data directory ' +
+              'aside or choose another port.',
+          );
+        }
         status.pid = pid;
-        this.writeState(status, pid);
+        if (dataNonEmpty) status.resumed = true;
+        this.writeState(status, pid, manifestClaim);
         return status;
       } catch (err) {
         if (err instanceof EngineTrustError) throw err;
+        // Errors after a successful probe (checkpoint mismatch,
+        // writeState refusal) are terminal, not probe retries.
+        if (probeAnswered) throw err;
         if (this.childError || this.childExit) continue; // loop head throws precisely
         lastError = err as Error;
         const wait = Math.min(250, Math.max(0, deadline - Date.now()));
         if (wait > 0) await sleep(wait);
       }
     }
+    } catch (err) {
+      // Any post-spawn failure (trust refusal on a swapped binary,
+      // writeState refusal, wrong pin) must not orphan the detached
+      // child with no state.json to stop it by.
+      await this.stopInternal().catch(() => undefined);
+      throw err;
+    }
     await this.stopInternal().catch(() => undefined);
     throw new Error(
       `SuiForge: sui-fork did not answer status at ${this.rpcUrl} within ` +
         `${this.cfg.startTimeoutMs}ms (${lastError?.message ?? 'no response'}). ` +
-        `Engine log tail:\n${this.logTail()}`,
+        `${this.startFailureDetail()}`,
     );
   }
 
@@ -1167,11 +2153,11 @@ export class Engine {
    * nothing is running; removes state.json on success.
    */
   async stop(): Promise<void> {
-    // Never race a start in flight: let it settle, then stop what it made.
-    if (this.startInFlight) {
-      await this.startInFlight.catch(() => undefined);
-    }
-    return this.stopInternal();
+    // Queued behind any start/warp in flight on this instance, and
+    // lock-serialized against other processes on this stateDir.
+    return this.enqueue(() =>
+      this.withLifecycleLock(false, () => this.stopInternal()),
+    );
   }
 
   private async stopInternal(): Promise<void> {
@@ -1183,7 +2169,7 @@ export class Engine {
       pid = ownChild.pid;
     } else if (
       state &&
-      typeof state.pid === 'number' &&
+      isValidEnginePid(state.pid) &&
       (state.rpcUrl === this.rpcUrl || state.dataDir === this.cfg.dataDir)
     ) {
       pid = state.pid;
@@ -1202,18 +2188,61 @@ export class Engine {
       );
       if (running) {
         throw new Error(
-          `SuiForge: a fork answers at ${this.rpcUrl} but no pid is recorded ` +
-            `in ${this.statePath}; refusing to guess which process to kill.`,
+          `SuiForge: a fork answers at ${this.rpcUrl} but no valid pid is ` +
+            `recorded in ${this.statePath}; refusing to guess which ` +
+            'process to kill.',
         );
+      }
+      // Corrupt/stale state with no fork answering: clear it so the
+      // next start/doctor is not haunted by an invalid pid record.
+      if (
+        state &&
+        (state.rpcUrl === this.rpcUrl || state.dataDir === this.cfg.dataDir)
+      ) {
+        rmSync(this.statePath, { force: true });
       }
       return;
     }
 
     if (pidAlive(pid)) {
-      if (!(await pidLooksLikeEngine(pid))) {
-        // Stale state: pid was reused by an unrelated process. Never kill it.
+      const looksLikeEngine =
+        ownChild !== null ||
+        (await pidLooksLikeEngine(pid, {
+          binaryPath:
+            state && typeof state.binaryPath === 'string'
+              ? state.binaryPath
+              : this.lastResolved?.path,
+          rpcAddr:
+            state && typeof state.rpcAddr === 'string'
+              ? state.rpcAddr
+              : this.rpcAddr,
+          dataDir:
+            state && typeof state.dataDir === 'string'
+              ? state.dataDir
+              : this.cfg.dataDir,
+        }));
+      if (!looksLikeEngine) {
+        // Stale state: pid was reused by an unrelated process. Never
+        // kill it — but if a fork still answers, reporting "stopped"
+        // after deleting state would orphan it silently. Fail loud.
+        const running = await this.status().then(
+          () => true,
+          (err) => {
+            if (err instanceof EngineTrustError) throw err;
+            return false;
+          },
+        );
+        if (running) {
+          throw new Error(
+            `SuiForge: recorded pid ${pid} in ${this.statePath} is not the ` +
+              `engine process, but a fork still answers at ${this.rpcUrl}; ` +
+              'refusing to kill an unrelated process or claim the fork ' +
+              'stopped. Find the engine pid and stop it manually.',
+          );
+        }
         rmSync(this.statePath, { force: true });
         this.child = null;
+        this.childExit = null;
         this.childError = null;
         this.childExitPromise = null;
         return;
@@ -1277,12 +2306,28 @@ export class Engine {
    * advance the epoch, rotate validators, or distribute rewards.
    */
   async warp(seconds: number): Promise<{ digest?: string; status: ForkStatus }> {
+    return this.enqueue(() =>
+      this.withLifecycleLock(false, () => this.warpOnce(seconds)),
+    );
+  }
+
+  private async warpOnce(
+    seconds: number,
+  ): Promise<{ digest?: string; status: ForkStatus }> {
     if (!Number.isFinite(seconds) || seconds <= 0) {
       throw new Error(
         `SuiForge: warp seconds must be a positive number, got ${JSON.stringify(seconds)}`,
       );
     }
+    this.assertStatePathSafe();
     const durationMs = Math.max(1, Math.round(seconds * 1000));
+    if (!Number.isSafeInteger(durationMs)) {
+      // 1e308s used to pass --duration-ms Infinity to the engine CLI.
+      throw new Error(
+        `SuiForge: warp seconds ${JSON.stringify(seconds)} is too large ` +
+          '(duration must fit in a safe integer number of milliseconds)',
+      );
+    }
     const { stdout } = await this.runCli(
       [
         '--json',
@@ -1302,13 +2347,18 @@ export class Engine {
 
   /** Seal a new local checkpoint without advancing the Clock. */
   async advanceCheckpoint(): Promise<ForkStatus> {
-    await this.runCli(
-      ['--json', 'advance-checkpoint', '--rpc-addr', this.rpcAddr],
-      60_000,
+    return this.enqueue(() =>
+      this.withLifecycleLock(false, async () => {
+        this.assertStatePathSafe();
+        await this.runCli(
+          ['--json', 'advance-checkpoint', '--rpc-addr', this.rpcAddr],
+          60_000,
+        );
+        const status = await this.status();
+        if (status.pid !== undefined) this.writeState(status, status.pid);
+        return status;
+      }),
     );
-    const status = await this.status();
-    if (status.pid !== undefined) this.writeState(status, status.pid);
-    return status;
   }
 }
 
@@ -1545,6 +2595,35 @@ export async function pullEngine(
           `exceeds the ${maxBytes}-byte cap.`,
       );
     }
+    // Stream with a hard cap: arrayBuffer() would buffer an unbounded
+    // chunked body whole before the size check could refuse it.
+    const body = (response as { body?: unknown }).body as
+      | { getReader?: () => unknown }
+      | undefined;
+    if (body && typeof body.getReader === 'function') {
+      const reader = body.getReader() as {
+        read(): Promise<{ done: boolean; value?: Uint8Array }>;
+        cancel(): Promise<void>;
+      };
+      const chunks: Buffer[] = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.length;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new Error(
+              `SuiForge: engine pull refused ${what}: body exceeds the ` +
+                `${maxBytes}-byte cap.`,
+            );
+          }
+          chunks.push(Buffer.from(value));
+        }
+      }
+      return Buffer.concat(chunks);
+    }
     const bytes = Buffer.from(await response.arrayBuffer());
     if (bytes.length > maxBytes) {
       throw new Error(
@@ -1658,8 +2737,19 @@ export async function pullEngine(
   if (process.platform !== 'win32') {
     // The ambient gate refuses group/other-writable bin dirs; a lax
     // umask (or a pre-existing 0770 dir) must not make pull install a
-    // binary SuiForge then refuses to execute.
-    chmodSync(dest, 0o755);
+    // binary SuiForge then refuses to execute. Clear only the write
+    // bits — never loosen a deliberately restrictive 0700 dest to 0755.
+    for (const dir of [dest, dirname(dest)]) {
+      // Parent only when it is the managed .suiforge dir: the ambient
+      // gate checks it too, and pull must not install a binary it
+      // then refuses. Never chmod an arbitrary parent.
+      if (dir !== dest && basename(dir) !== '.suiforge') continue;
+      const st = lstatOrNull(dir);
+      if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
+      const mode = st.mode & 0o777;
+      const tightened = mode & ~0o022;
+      if (tightened !== mode) chmodSync(dir, tightened);
+    }
   }
   // Unpredictable O_EXCL tmp + fchmod on the fd + rename (GAP 6): a
   // pre-planted predictable `sui-fork.tmp-<pid>` symlink can no longer
@@ -1685,14 +2775,13 @@ export async function pullEngine(
   let version = tag.replace(/^mainnet-v?/, '').replace(/-arm64$/, '');
   if (platform === process.platform && arch === process.arch) {
     try {
-      const out = await new Promise<string>((resolvePromise, reject) => {
-        execFile(
-          path,
-          ['--version'],
-          { timeout: 10_000, env: engineEnv() },
-          (err, stdout) => (err ? reject(err) : resolvePromise(stdout)),
-        );
-      });
+      // Probe only the bytes just verified+installed: re-hash from the
+      // executed fd so a swap between install and probe cannot run.
+      const { stdout: out } = await execVerifiedBinary(
+        { path, source: 'project', sha256: binarySha256, pinned: true },
+        ['--version'],
+        { timeoutMs: 10_000 },
+      );
       const match = /(\d+\.\d+\.\d+(?:-[0-9a-f]+)?)/.exec(out);
       if (match) version = match[1] as string;
     } catch {

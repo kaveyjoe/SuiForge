@@ -28,14 +28,13 @@
 import { Transaction } from '@mysten/sui/transactions';
 import {
   addMoveCall,
-  encodeArgs,
   formatMoveTarget,
   normalizeAddress,
   validateTypeArgument,
   type MoveCallTxSpec,
-  type PtbArg,
 } from '../move/ptb-helpers.js';
 import type { TransactionResult } from '@mysten/sui/transactions';
+import { normalizeCoinType } from '../proxy/index.js';
 
 // ---------------------------------------------------------------------------
 // Constants + errors
@@ -125,6 +124,11 @@ export function normalizeTimestampMs(
   if (!Number.isFinite(numeric) || numeric < 0) {
     throw inputError(`${what} must be finite and >= 0; got ${String(value)}.`);
   }
+  if (opts.unit !== undefined && opts.unit !== 's' && opts.unit !== 'ms') {
+    throw inputError(
+      `${what} unit ${JSON.stringify(opts.unit)} is not 'ms' or 's' — refusing to guess a unit.`,
+    );
+  }
   if (opts.unit === 's') return Math.round(numeric * 1000);
   if (opts.unit === 'ms') return numeric;
   if (opts.inferUnit !== false && opts.referenceMs !== undefined && looksLikeEpochSeconds(numeric, opts.referenceMs)) {
@@ -165,6 +169,14 @@ export interface PriceReading {
   timestampUnit?: TimestampUnit;
   /** Where the reading came from (object id, keeper API, …) for reports. */
   source?: string;
+  /**
+   * Epoch the price was recorded in, when the feed carries one.
+   * Checked only when the caller also passes `forkEpoch`: the fork
+   * epoch is frozen at the pin (warp does not advance it), so a
+   * price fresh by timestamp but recorded in another epoch is not
+   * usable by epoch-checking protocols (Wave 9 c14).
+   */
+  epoch?: number | bigint | string;
 }
 
 /** A reading whose timestamp may still be bigint/string chain state. */
@@ -173,7 +185,12 @@ export type PriceReadingInput = Omit<PriceReading, 'updatedAtMs' | 'price'> & {
   price: string | number | bigint;
 };
 
-export type StalenessStatus = 'fresh' | 'stale' | 'future-dated' | 'invalid-price';
+export type StalenessStatus =
+  | 'fresh'
+  | 'stale'
+  | 'future-dated'
+  | 'invalid-price'
+  | 'epoch-mismatch';
 
 export interface StalenessVerdict {
   asset: string;
@@ -199,6 +216,10 @@ export interface StalenessVerdict {
   /** Set when the timestamp was inferred to be epoch-seconds. */
   timestampUnitInferred?: TimestampUnit;
   source?: string;
+  /** Reading epoch, when supplied. */
+  epoch?: number;
+  /** Fork epoch the reading was judged against, when supplied. */
+  forkEpoch?: number;
 }
 
 export interface CheckStalenessOptions {
@@ -219,6 +240,13 @@ export interface CheckStalenessOptions {
    * aborts 1502 for it just as for staleness). Default true.
    */
   requirePositivePrice?: boolean;
+  /**
+   * Fork epoch at the pin (fork.status().epoch). When set, readings
+   * carrying an `epoch` from a different epoch are `epoch-mismatch`
+   * even if fresh by timestamp. Readings without an epoch are
+   * judged by timestamp only.
+   */
+  forkEpoch?: number | bigint | string;
 }
 
 function validateValidityMs(value: unknown, what: string): number {
@@ -229,6 +257,21 @@ function validateValidityMs(value: unknown, what: string): number {
     );
   }
   return value;
+}
+
+function parseEpoch(value: unknown, what: string): number {
+  let numeric: number;
+  if (typeof value === 'bigint') numeric = Number(value);
+  else if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    numeric = Number(value.trim());
+  } else if (typeof value === 'number') numeric = value;
+  else {
+    throw inputError(`${what} must be a non-negative integer epoch; got ${JSON.stringify(value)}.`);
+  }
+  if (!Number.isSafeInteger(numeric) || numeric < 0) {
+    throw inputError(`${what} must be a non-negative integer epoch; got ${JSON.stringify(value)}.`);
+  }
+  return numeric;
 }
 
 function priceIsPositive(price: string): boolean {
@@ -267,6 +310,10 @@ export function checkStaleness(
     throw inputError(`futureSkewMs must be finite and >= 0; got ${String(options.futureSkewMs)}.`);
   }
   const requirePositivePrice = options.requirePositivePrice !== false;
+  const forkEpoch =
+    options.forkEpoch === undefined
+      ? undefined
+      : parseEpoch(options.forkEpoch, 'forkEpoch');
 
   const seen = new Set<string>();
   return readings.map((reading, index) => {
@@ -300,6 +347,10 @@ export function checkStaleness(
       what: `updatedAtMs for asset ${asset}`,
     });
     const price = String(reading.price ?? '').trim();
+    const epoch =
+      reading.epoch === undefined
+        ? undefined
+        : parseEpoch(reading.epoch, `epoch for asset ${asset}`);
     const ageMs = forkMs - updatedAtMs;
     const remainingMs = validityMs - ageMs;
 
@@ -315,6 +366,17 @@ export function checkStaleness(
       reason =
         `price is dated ${formatDuration(-ageMs)} ahead of the fork Clock — usually a ` +
         'seconds-vs-ms unit mistake or a warp/clock mismatch; refreshing will not fix it';
+    } else if (
+      forkEpoch !== undefined &&
+      epoch !== undefined &&
+      epoch !== forkEpoch
+    ) {
+      status = 'epoch-mismatch';
+      reason =
+        `price was recorded in epoch ${epoch} but the fork epoch is ` +
+        `${forkEpoch} (frozen at the pin; warp does not advance it) — ` +
+        'fresh by timestamp is not usable for epoch-checking protocols; ' +
+        're-pin or refresh in the setup phase';
     } else if (ageMs > validityMs) {
       status = 'stale';
       reason = `price is ${formatDuration(ageMs)} old, past the ${formatDuration(validityMs)} validity window by ${formatDuration(ageMs - validityMs)}`;
@@ -344,6 +406,8 @@ export function checkStaleness(
       reason,
       ...(inferred ? { timestampUnitInferred: 's' as const } : {}),
       ...(reading.source ? { source: reading.source } : {}),
+      ...(epoch !== undefined ? { epoch } : {}),
+      ...(forkEpoch !== undefined ? { forkEpoch } : {}),
     };
   });
 }
@@ -354,6 +418,7 @@ export interface StalenessSummary {
   stale: number;
   futureDated: number;
   invalidPrice: number;
+  epochMismatch: number;
   allUsable: boolean;
   /** Assets that are not usable, in reading order. */
   unusableAssets: string[];
@@ -364,7 +429,46 @@ export interface StalenessSummary {
   minRemainingMs: number | null;
 }
 
+const STALENESS_STATUSES = new Set([
+  'fresh', 'stale', 'future-dated', 'invalid-price', 'epoch-mismatch',
+]);
+
+/**
+ * Verdicts are inputs to plan/assert, possibly deserialized or
+ * hand-built: a verdict claiming status 'stale' with usable=true
+ * previously planned as none-needed and passed assertVerdictsFresh
+ * (Wave 9 c14). Consistency is checked, never assumed.
+ */
+function validateVerdicts(verdicts: readonly StalenessVerdict[]): void {
+  if (!Array.isArray(verdicts)) {
+    throw inputError('verdicts must be an array from checkStaleness.');
+  }
+  const seen = new Set<string>();
+  for (const [index, v] of verdicts.entries()) {
+    if (!v || typeof v !== 'object' || typeof v.asset !== 'string' || !v.asset) {
+      throw inputError(`verdict #${index} has no asset id.`);
+    }
+    if (seen.has(v.asset)) {
+      throw inputError(`duplicate verdict for asset ${JSON.stringify(v.asset)}.`);
+    }
+    seen.add(v.asset);
+    if (!STALENESS_STATUSES.has(v.status)) {
+      throw inputError(
+        `verdict for asset ${v.asset} has unknown status ${JSON.stringify(v.status)}.`,
+      );
+    }
+    if (v.usable !== (v.status === 'fresh') || v.stale !== !v.usable) {
+      throw inputError(
+        `verdict for asset ${v.asset} is inconsistent (status ` +
+          `${v.status}, usable=${String(v.usable)}, stale=${String(v.stale)}); ` +
+          're-run checkStaleness instead of hand-building verdicts',
+      );
+    }
+  }
+}
+
 export function summarizeStaleness(verdicts: readonly StalenessVerdict[]): StalenessSummary {
+  validateVerdicts(verdicts);
   const count = (status: StalenessStatus) => verdicts.filter((v) => v.status === status).length;
   const worst = verdicts.reduce<StalenessVerdict | null>(
     (acc, v) => (acc === null || v.ageMs > acc.ageMs ? v : acc),
@@ -376,6 +480,7 @@ export function summarizeStaleness(verdicts: readonly StalenessVerdict[]): Stale
     stale: count('stale'),
     futureDated: count('future-dated'),
     invalidPrice: count('invalid-price'),
+    epochMismatch: count('epoch-mismatch'),
     allUsable: verdicts.every((v) => v.usable),
     unusableAssets: verdicts.filter((v) => !v.usable).map((v) => v.asset),
     worstAsset: worst?.asset ?? null,
@@ -439,9 +544,13 @@ function collectErrorText(err: unknown, depth: number, seen: Set<object>, out: s
   // Structured abort fields, rendered in a form the patterns below match.
   for (const key of ['abortCode', 'abort_code', 'moveAbortCode']) {
     const value = record[key];
-    if (typeof value === 'number' || typeof value === 'bigint' || typeof value === 'string') {
-      out.push(`abort code ${String(value)}`);
-    }
+    // Only a genuine non-negative integer is an abort code: 1502.5 or
+    // -1502 rendered as text would otherwise extract as 1502.
+    const isCode =
+      (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) ||
+      (typeof value === 'bigint' && value >= 0n) ||
+      (typeof value === 'string' && /^\d+$/.test(value.trim()));
+    if (isCode) out.push(`abort code ${String(value).trim()}`);
   }
   if (typeof record.code === 'number' || typeof record.code === 'bigint') {
     // A bare numeric `code` is only an abort code when the surrounding
@@ -468,9 +577,9 @@ export function extractMoveAbortCode(err: unknown): number | null {
   const text = parts.join('\n');
   const patterns = [
     /MoveAbort\s*\([^)]*?,\s*([0-9]+)\s*\)/i,
-    /abort(?:ed)?\s*(?:with\s*)?(?:code\s*)?[:#]?\s*([0-9]+)\b/i,
-    /\bcode\s*[:=]\s*([0-9]+)\b[^\n]*(?:abort|invalid_price)/i,
-    /(?:abort|invalid_price)[^\n]*\bcode\s*[:=]?\s*([0-9]+)\b/i,
+    /abort(?:ed)?\s*(?:with\s*)?(?:code\s*)?[:#]?\s*([0-9]+)(?![0-9.])/i,
+    /\bcode\s*[:=]\s*([0-9]+)(?![0-9.])[^\n]*(?:abort|invalid_price)/i,
+    /(?:abort|invalid_price)[^\n]*\bcode\s*[:=]?\s*([0-9]+)(?![0-9.])/i,
   ];
   for (const pattern of patterns) {
     const match = pattern.exec(text);
@@ -591,6 +700,18 @@ export function planOracleRefresh(
       warnings.push('warping backwards to un-stale a price is a setup cheatcode at best; it does not make the PoC permissionless');
     }
   }
+  if (summary.futureDated > 0 && summary.futureDated < staleAssets.length) {
+    warnings.push(
+      'at least one price is future-dated alongside stale prices — a ' +
+        'refresh fixes the stale ones only; investigate the future-dated ' +
+        'reading (units/clock) or assertPricesFresh will still refuse',
+    );
+  }
+  if (summary.epochMismatch > 0 && summary.epochMismatch < staleAssets.length) {
+    warnings.push(
+      'at least one price is from a different epoch than the fork pin — a refresh fixes stale prices only; the epoch-mismatched reading needs a re-pin or a setup-phase refresh that rewrites its epoch',
+    );
+  }
   if (summary.invalidPrice > 0) {
     warnings.push(
       'at least one price is zero/invalid, not merely old — verify the feed and seed closure before refreshing over it',
@@ -613,13 +734,16 @@ export function planOracleRefresh(
       warnings,
     };
   }
-  if (summary.futureDated === staleAssets.length) {
+  if (
+    summary.futureDated + summary.epochMismatch === staleAssets.length &&
+    staleAssets.length > 0
+  ) {
     return {
       staleAssets,
       strategy: 'investigate-clock',
       steps: [
-        'Prices are future-dated against the fork Clock: check seconds-vs-ms units and the pin/warp arithmetic first.',
-        'Re-read the Clock (0x6) timestamp and each price timestamp from the same checkpoint.',
+        'Prices are future-dated against the fork Clock or recorded in a different epoch than the fork pin: check seconds-vs-ms units, the pin/warp arithmetic, and the reading epoch vs fork.status().epoch first.',
+        'Re-read the Clock (0x6) timestamp and each price timestamp/epoch from the same checkpoint.',
         'Do not refresh or warp to paper over it — fix the reading, then re-check staleness.',
       ],
       stampImpact: 'none once the reading is fixed; a refresh here would be faking state',
@@ -672,6 +796,14 @@ export function assertVerdictsFresh(
   verdicts: readonly StalenessVerdict[],
   planOpts: PlanOracleRefreshOptions = {},
 ): StalenessVerdict[] {
+  if (!Array.isArray(verdicts) || verdicts.length === 0) {
+    // Vacuous truth is not freshness: zero readings checked proves
+    // nothing about the feeds the price-dependent leg will read.
+    throw inputError(
+      'assertVerdictsFresh/assertPricesFresh needs at least one price ' +
+        'reading — an empty check proves nothing and must not pass as fresh.',
+    );
+  }
   const plan = planOracleRefresh(verdicts, planOpts);
   if (plan.staleAssets.length > 0) {
     throw new StaleOracleError(
@@ -710,6 +842,25 @@ export interface OracleRefreshCallSpec extends Omit<MoveCallTxSpec, 'tx' | 'send
   priceSource?: string;
 }
 
+/** Primitives/vector/struct type argument, nested args fully parsed. */
+function validateOracleTypeArgument(typeArg: string): string {
+  const t = typeArg.trim();
+  const PRIMITIVES = new Set(['bool', 'u8', 'u16', 'u32', 'u64', 'u128', 'u256', 'address', 'signer']);
+  if (PRIMITIVES.has(t)) return t;
+  if (/^vector\s*</.test(t) && t.endsWith('>')) {
+    const inner = t.slice(t.indexOf('<') + 1, -1);
+    return `vector<${validateOracleTypeArgument(inner)}>`;
+  }
+  try {
+    return normalizeCoinType(t);
+  } catch {
+    throw inputError(
+      `malformed refresh type argument ${JSON.stringify(typeArg)} — nested ` +
+        'type arguments must be real types, not garbage that only fails on chain.',
+    );
+  }
+}
+
 /**
  * Validate and normalize one refresh call. The target must be a real
  * function on the live package version: Gate 0's
@@ -723,7 +874,15 @@ export function oracleRefreshCall(spec: OracleRefreshCallSpec): OracleRefreshCal
     throw inputError('oracleRefreshCall needs { packageId, module, function, args?, asset?, priceSource? }.');
   }
   const target = formatMoveTarget(spec); // throws InvalidMoveTargetError
-  const typeArguments = (spec.typeArguments ?? []).map(validateTypeArgument);
+  const typeArguments = (spec.typeArguments ?? []).map((t) =>
+    validateOracleTypeArgument(validateTypeArgument(t)),
+  );
+  if (spec.asset !== undefined && typeof spec.asset !== 'string') {
+    throw inputError(`oracle refresh asset must be a string, got ${typeof spec.asset}.`);
+  }
+  if (spec.priceSource !== undefined && typeof spec.priceSource !== 'string') {
+    throw inputError('oracle refresh priceSource must be a string.');
+  }
   return {
     ...spec,
     packageId: target.packageId,
@@ -774,12 +933,22 @@ function validateRefreshCalls(
     );
   }
   const normalized = calls.map(oracleRefreshCall);
-  // Pre-encode descriptor args against a scratch tx so a malformed call
-  // fails before the caller's transaction is mutated (no half-built PTB).
-  const scratch = new Transaction();
   for (const call of normalized) {
-    if (Array.isArray(call.args)) encodeArgs(scratch, call.args as readonly PtbArg[]);
+    if (typeof call.args === 'function') {
+      // A callback receives the caller's tx and can add commands before
+      // throwing; there is no way to preflight it atomically. Descriptor
+      // / raw-argument arrays only, so no half-built refresh PTB.
+      throw inputError(
+        'oracle refresh calls take descriptor/raw argument arrays, not ' +
+          'args callbacks — a callback mutating the caller tx before ' +
+          'throwing would leave a partial refresh behind.',
+      );
+    }
   }
+  // Dry-run every call against a scratch tx so a malformed call fails
+  // before the caller's transaction is mutated (no half-built PTB).
+  const scratch = new Transaction();
+  for (const call of normalized) addMoveCall(scratch, call);
   return normalized;
 }
 
@@ -828,6 +997,18 @@ export function buildOracleRefreshTx(options: BuildOracleRefreshTxOptions): Orac
       `oracle refresh phase must be "setup", got ${JSON.stringify(options.phase)} — ` +
         'refreshing inside the exploit phase and calling it permissionless misstates the PoC; ' +
         'refresh in setup (YELLOW if impersonated), then tag the exploit phase.',
+    );
+  }
+  if (
+    options.strategy !== undefined &&
+    options.strategy !== 'keeper-ptb-replication' &&
+    options.strategy !== 'feeder-impersonation'
+  ) {
+    throw inputError(
+      `oracle refresh strategy ${JSON.stringify(options.strategy)} does not ` +
+        'build a refresh PTB — only keeper-ptb-replication / ' +
+        'feeder-impersonation refresh; none-needed/repin/investigate-clock ' +
+        'must not be stamped onto a refresh.',
     );
   }
   const calls = validateRefreshCalls(options.calls);
@@ -885,12 +1066,28 @@ export function verifyOracleRefresh(
   const afterByAsset = new Map(verdicts.map((v) => [v.asset, v]));
   const stillUnusable: string[] = [];
   const notAdvanced: string[] = [];
+  if (before.length === 0) {
+    return {
+      ok: false,
+      verdicts,
+      stillUnusable: verdicts.filter((v) => !v.usable).map((v) => v.asset),
+      notAdvanced,
+      message:
+        'SuiForge oracle: refresh NOT verified — no pre-refresh readings ' +
+        'were supplied, so an empty verification proves nothing.',
+    };
+  }
   for (const prior of before) {
     const after = afterByAsset.get(prior.asset);
     if (!after || !after.usable) stillUnusable.push(prior.asset);
     if (!prior.usable && after && after.updatedAtMs <= prior.updatedAtMs) {
       notAdvanced.push(prior.asset);
     }
+  }
+  // Assets present after but absent before are part of the verified
+  // state too: a stale extra feed must not ride along unnoticed.
+  for (const v of verdicts) {
+    if (!v.usable && !stillUnusable.includes(v.asset)) stillUnusable.push(v.asset);
   }
   const ok = stillUnusable.length === 0 && notAdvanced.length === 0;
   return {
@@ -1043,10 +1240,10 @@ export function validateOracleSeedClosure(
   const missing: string[] = [];
   const missingOptional: string[] = [];
   for (const item of ORACLE_SEED_CLOSURE_ITEMS) {
+    // Exact id or full label only: a substring like 'price' or 'oracle'
+    // must not mark several distinct closure items as seeded.
     const seeded =
-      providedKeys.has(item.id) ||
-      providedKeys.has(item.label.toLowerCase()) ||
-      [...providedKeys].some((key) => key.length >= 4 && item.label.toLowerCase().includes(key));
+      providedKeys.has(item.id) || providedKeys.has(item.label.toLowerCase());
     if (seeded) present.push(item.id);
     else if (item.required) missing.push(item.id);
     else missingOptional.push(item.id);

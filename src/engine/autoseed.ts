@@ -218,6 +218,9 @@ function collectStrict(
  * Order is first-seen. PTB object ids merge into `seedObjects`.
  */
 export function suggestSeeds(input: SeedInput = {}): SeedSuggestion {
+  // Materialise once: a generator input consumed by collect() would
+  // read empty on the warning check below.
+  const ptbEntries = toEntries(input.ptbObjectIds);
   const addresses = collect(
     [{ field: 'addresses', kind: 'address', input: input.addresses }],
     new Set(),
@@ -225,7 +228,7 @@ export function suggestSeeds(input: SeedInput = {}): SeedSuggestion {
   const objects = collect(
     [
       { field: 'objects', kind: 'object', input: input.objects },
-      { field: 'ptbObjectIds', kind: 'object', input: input.ptbObjectIds },
+      { field: 'ptbObjectIds', kind: 'object', input: ptbEntries as string[] },
     ],
     new Set(),
   );
@@ -246,7 +249,7 @@ export function suggestSeeds(input: SeedInput = {}): SeedSuggestion {
         'really needs address enumeration and that object.',
     );
   }
-  if (toEntries(input.ptbObjectIds).some((e) => isValidSeedId(e))) {
+  if (ptbEntries.some((e) => isValidSeedId(e))) {
     warnings.push(
       'PTB object IDs merged into seed_objects. Referencing an object by ' +
         'ID lazy-fetches it without seeding; seeding it pins it in the ' +
@@ -444,7 +447,7 @@ export function classifyMissingSeedError(
   // Collect every id the fix should seed, but stop at a "Seeded
   // addresses:" listing — those ids are already seeded (the balance
   // proxy's loud error names the unseeded address, then lists seeds).
-  const seedableText = message.split(/seeded addresses:/i)[0] ?? message;
+  const seedableText = message.split(/seeded (?:addresses|objects):/i)[0] ?? message;
   const ids = [
     ...new Set(
       [...seedableText.matchAll(ID_IN_MESSAGE_RE_G)].map((m) =>
@@ -714,6 +717,56 @@ function referencedInputs(commands: unknown): Set<number> {
   return used;
 }
 
+/**
+ * Package ids inside a type argument, in every spelling PTBs carry:
+ * string form (`0x..::coin::Coin<0x..::sui::SUI>`, nested generics
+ * included) and BCS/JSON type-tag form
+ * (`{Struct:{address,module,name,typeParams:[...]}}`, `{Vector:...}`).
+ * Non-string type args were previously skipped silently, shrinking
+ * the closure while ok=true.
+ */
+function extractTypeArgPackages(
+  typeArg: unknown,
+  sink: RefSink,
+  depth: number,
+): void {
+  if (depth > 16 || typeArg === null || typeArg === undefined) return;
+  if (typeof typeArg === 'string') {
+    for (const m of typeArg.matchAll(/(0x[0-9a-fA-F]{1,64})::/g)) {
+      sink.add('object', 'type-argument-package', m[1], 'ptb.commands');
+    }
+    return;
+  }
+  if (Array.isArray(typeArg)) {
+    for (const entry of typeArg) extractTypeArgPackages(entry, sink, depth + 1);
+    return;
+  }
+  const obj = asObj(typeArg);
+  if (!obj) return;
+  const struct = asObj(obj.Struct) ?? asObj(obj.struct);
+  if (struct) {
+    if (struct.address !== undefined) {
+      sink.add(
+        'object',
+        'type-argument-package',
+        struct.address,
+        'ptb.commands',
+      );
+    }
+    extractTypeArgPackages(
+      struct.typeParams ?? struct.type_params ?? struct.typeArguments,
+      sink,
+      depth + 1,
+    );
+    return;
+  }
+  // Vector / other wrappers: recurse into values; primitive tags
+  // ({U64:null}, {Bool:null}, {TypeParameter:n}) carry no package.
+  for (const value of Object.values(obj)) {
+    extractTypeArgPackages(value, sink, depth + 1);
+  }
+}
+
 function extractFromData(data: Obj, sink: RefSink): number {
   let pureInputsIgnored = 0;
   const commands = data.commands ?? data.transactions;
@@ -723,12 +776,19 @@ function extractFromData(data: Obj, sink: RefSink): number {
   const inputs = Array.isArray(data.inputs) ? data.inputs : [];
   inputs.forEach((rawInput, index) => {
     const input = asObj(rawInput);
-    if (!input) return;
+    if (!input) {
+      // A non-object input entry is not a pure input to ignore: the
+      // closure cannot see what it references, so say so (ok=false)
+      // instead of silently shrinking the seed set (Wave 9).
+      sink.add('object', 'object', undefined, 'ptb.inputs');
+      return;
+    }
     const used = hasCommands ? usedInputs.has(index) : undefined;
     const extra = used !== undefined ? { used } : undefined;
 
     // SDK getData() shapes.
-    const unresolved = asObj(input.UnresolvedObject);
+    const unresolved =
+      asObj(input.UnresolvedObject) ?? asObj(input.unresolvedObject);
     if (unresolved) {
       sink.add('object', 'object', unresolved.objectId, 'ptb.inputs', {
         ...extra,
@@ -738,12 +798,15 @@ function extractFromData(data: Obj, sink: RefSink): number {
       });
       return;
     }
-    const objectArg = asObj(input.Object);
+    const objectArg = asObj(input.Object) ?? asObj(input.object);
     if (objectArg) {
       const variants: [string, PtbRefRole][] = [
         ['ImmOrOwnedObject', 'object'],
+        ['immOrOwnedObject', 'object'],
         ['SharedObject', 'shared-object'],
+        ['sharedObject', 'shared-object'],
         ['Receiving', 'receiving'],
+        ['receiving', 'receiving'],
       ];
       for (const [variant, role] of variants) {
         const ref = asObj(objectArg[variant]);
@@ -757,16 +820,26 @@ function extractFromData(data: Obj, sink: RefSink): number {
           return;
         }
       }
+      // Unknown Object variant: dropping it would silently shrink the
+      // closure — collect it as invalid so ok=false says incomplete.
+      sink.add('object', 'object', undefined, 'ptb.inputs');
       return;
     }
-    if (input.Pure !== undefined || input.UnresolvedPure !== undefined) {
+    if (
+      input.Pure !== undefined ||
+      input.UnresolvedPure !== undefined ||
+      input.pure !== undefined ||
+      input.unresolvedPure !== undefined ||
+      input.$kind === 'Pure' ||
+      input.$kind === 'UnresolvedPure'
+    ) {
       // A pure address/u64/vector argument is data, not a seed: seeding
       // a recipient address would enumerate a stranger's objects.
       pureInputsIgnored++;
       return;
     }
     // Legacy JSON-RPC shape: {type:'object', objectType, objectId}.
-    if (input.type === 'object' && typeof input.objectId === 'string') {
+    if (input.type === 'object') {
       const role: PtbRefRole =
         input.objectType === 'sharedObject'
           ? 'shared-object'
@@ -786,7 +859,7 @@ function extractFromData(data: Obj, sink: RefSink): number {
       return;
     }
     // ptb-helpers shape: {kind:'object', objectId, ref?}.
-    if (input.kind === 'object' && typeof input.objectId === 'string') {
+    if (input.kind === 'object') {
       const ref = asObj(input.ref);
       const role: PtbRefRole =
         ref?.initialSharedVersion !== undefined ? 'shared-object' : 'object';
@@ -796,7 +869,36 @@ function extractFromData(data: Obj, sink: RefSink): number {
       });
       return;
     }
-    if (input.kind === 'pure') pureInputsIgnored++;
+    if (input.kind === 'pure') {
+      pureInputsIgnored++;
+      return;
+    }
+    if (
+      input.kind === 'sharedObject' ||
+      input.kind === 'receiving' ||
+      input.kind === 'immOrOwnedObject'
+    ) {
+      sink.add(
+        'object',
+        input.kind === 'sharedObject'
+          ? 'shared-object'
+          : input.kind === 'receiving'
+            ? 'receiving'
+            : 'object',
+        input.objectId,
+        'ptb.inputs',
+        {
+          ...extra,
+          ...(typeof input.mutable === 'boolean'
+            ? { mutable: input.mutable }
+            : {}),
+        },
+      );
+      return;
+    }
+    // Unrecognised input shape: dropping it would silently shrink the
+    // closure while ok=true claimed completeness. Collect as invalid.
+    sink.add('object', 'object', undefined, 'ptb.inputs');
   });
 
   // Commands: MoveCall package + type-argument packages; Publish/Upgrade
@@ -813,9 +915,24 @@ function extractFromData(data: Obj, sink: RefSink): number {
           ? command
           : null,
       ].filter((b): b is Obj => b !== null);
+      // MakeMoveVec carries its element type (and thus package refs)
+      // outside MoveCall typeArguments: `Coin<0x..::sui::SUI>` vectors
+      // silently dropped those packages before (Wave 9).
+      const makeVec = asObj(command.MakeMoveVec) ?? asObj(command.makeMoveVec);
+      if (makeVec && makeVec.type !== undefined && makeVec.type !== null) {
+        extractTypeArgPackages(makeVec.type, sink, 0);
+      }
       for (const body of bodies) {
-        if (typeof body.package === 'string') {
+        if (body.package !== undefined) {
           sink.add('object', 'package', body.package, 'ptb.commands');
+        }
+        // Legacy JSON-RPC MoveCall: {kind:'MoveCall', target:'0x..::m::f'}
+        // carries the package only inside target — missing it silently
+        // shrank the closure.
+        if (typeof body.target === 'string') {
+          const m = /^(0x[0-9a-fA-F]{1,64})::/.exec(body.target.trim());
+          if (m) sink.add('object', 'package', m[1], 'ptb.commands');
+          else sink.add('object', 'package', body.target, 'ptb.commands');
         }
         if (Array.isArray(body.dependencies)) {
           for (const dep of body.dependencies) {
@@ -825,15 +942,7 @@ function extractFromData(data: Obj, sink: RefSink): number {
         const typeArgs = body.typeArguments ?? body.type_arguments;
         if (Array.isArray(typeArgs)) {
           for (const typeArg of typeArgs) {
-            if (typeof typeArg !== 'string') continue;
-            for (const m of typeArg.matchAll(/(0x[0-9a-fA-F]{1,64})::/g)) {
-              sink.add(
-                'object',
-                'type-argument-package',
-                m[1],
-                'ptb.commands',
-              );
-            }
+            extractTypeArgPackages(typeArg, sink, 0);
           }
         }
       }
@@ -842,20 +951,31 @@ function extractFromData(data: Obj, sink: RefSink): number {
 
   // Sender + gas: sender/gas-owner are address seeds (their gas coins
   // must enumerate); explicit gas payment coins are object seeds.
-  if (typeof data.sender === 'string') {
+  if (data.sender !== undefined && data.sender !== null) {
     sink.add('address', 'sender', data.sender, 'ptb.sender');
   }
   const gasData = asObj(data.gasData) ?? asObj(data.gas_data);
   if (gasData) {
-    if (typeof gasData.owner === 'string') {
+    if (gasData.owner !== undefined && gasData.owner !== null) {
       sink.add('address', 'gas-owner', gasData.owner, 'ptb.gasData.owner');
+    }
+    if (gasData.payment !== undefined && gasData.payment !== null && !Array.isArray(gasData.payment)) {
+      sink.add('object', 'gas-payment', gasData.payment, 'ptb.gasData.payment');
     }
     if (Array.isArray(gasData.payment)) {
       for (const payment of gasData.payment) {
-        const ref = asObj(payment);
-        if (ref) {
-          sink.add('object', 'gas-payment', ref.objectId, 'ptb.gasData.payment');
+        if (typeof payment === 'string') {
+          sink.add('object', 'gas-payment', payment, 'ptb.gasData.payment');
+          continue;
         }
+        const ref = asObj(payment);
+        // Missing objectId / non-object entry: invalid, never dropped.
+        sink.add(
+          'object',
+          'gas-payment',
+          ref ? ref.objectId : payment,
+          'ptb.gasData.payment',
+        );
       }
     }
   }
@@ -947,19 +1067,32 @@ export function suggestSeedClosure(
     ...(input.ptbs ?? []),
   ];
   const extraction = extractPtbObjectRefs(ptbs);
-  const hasGasPayment = extraction.refs.some((r) =>
-    r.roles.includes('gas-payment'),
-  );
-  const includeSender =
-    input.includeSenderAddress ?? !hasGasPayment;
   const includePackages = input.includePackages ?? true;
   const includeGasPayment = input.includeGasPayment ?? true;
+  // Wave 8 Track 6: the sender decision is per-PTB. One PTB pinning a
+  // gas coin must not unseed another PTB's sender, whose gas coins
+  // still have to enumerate.
+  const senderAddressesToSeed = new Set<string>();
+  let anySenderSkippedForGas = false;
+  for (const one of ptbs) {
+    const per = extractPtbObjectRefs([one]);
+    const perHasGas = per.refs.some((r) => r.roles.includes('gas-payment'));
+    const includeThis =
+      input.includeSenderAddress ?? !perHasGas;
+    for (const ref of per.refs) {
+      if (ref.kind !== 'address') continue;
+      if (includeThis) senderAddressesToSeed.add(ref.id);
+      else if (perHasGas && input.includeSenderAddress === undefined) {
+        anySenderSkippedForGas = true;
+      }
+    }
+  }
 
   const ptbAddresses: string[] = [];
   const ptbObjects: string[] = [];
   for (const ref of extraction.refs) {
     if (ref.kind === 'address') {
-      if (includeSender) ptbAddresses.push(ref.id);
+      if (senderAddressesToSeed.has(ref.id)) ptbAddresses.push(ref.id);
       continue;
     }
     const isPackage = ref.roles.every(
@@ -988,9 +1121,13 @@ export function suggestSeedClosure(
         'seed those object IDs (preferred) or the owning address too.',
     );
   }
-  if (!includeSender && extraction.refs.some((r) => r.kind === 'address')) {
+  if (
+    extraction.refs.some(
+      (r) => r.kind === 'address' && !senderAddressesToSeed.has(r.id),
+    )
+  ) {
     warnings.push(
-      hasGasPayment && input.includeSenderAddress === undefined
+      anySenderSkippedForGas && input.includeSenderAddress === undefined
         ? 'Sender not seeded as an address: the PTB pins an explicit gas ' +
             'payment coin, so sender enumeration is not needed for gas. ' +
             'Seed the sender only if the test enumerates its objects.'

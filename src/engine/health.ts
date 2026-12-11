@@ -9,7 +9,6 @@
  * taken, asking the local binary for `sui-fork --json status` on loopback
  * to decide whether the occupant is our own fork.
  */
-import { execFile } from 'node:child_process';
 import { accessSync, constants as fsConstants, openSync, readSync, closeSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
@@ -17,7 +16,8 @@ import {
   DEFAULT_PORT,
   ENGINE_PIN,
   EngineTrustError,
-  engineEnv,
+  enginePinFor,
+  execVerifiedBinary,
   resolveBinary,
   type BinarySource,
   type ResolvedBinary,
@@ -67,38 +67,44 @@ interface RunResult {
   error?: string;
 }
 
-function runBinary(
-  binary: string,
+async function runBinary(
+  binary: ResolvedBinary,
   args: string[],
   timeoutMs: number,
 ): Promise<RunResult> {
-  return new Promise((resolvePromise) => {
-    execFile(
-      binary,
-      args,
-      { timeout: timeoutMs, maxBuffer: 1024 * 1024, env: engineEnv() },
-      (err, stdout, stderr) => {
-        const output = `${stdout ?? ''}${stderr ? `\n${stderr}` : ''}`.trim();
-        if (err) {
-          const e = err as NodeJS.ErrnoException & {
-            code?: string | number;
-            killed?: boolean;
-            signal?: string;
-          };
-          const why = e.killed
-            ? `timed out after ${timeoutMs}ms`
-            : e.signal
-              ? `killed by signal ${e.signal}`
-              : typeof e.code === 'number'
-                ? `exited with code ${e.code}`
-                : (e.code ?? e.message);
-          resolvePromise({ ok: false, output, error: String(why) });
-        } else {
-          resolvePromise({ ok: true, output });
-        }
-      },
-    );
-  });
+  try {
+    // Re-verified from the executed fd immediately pre-exec: a binary
+    // swapped after resolveBinary (doctor resolves, then probes) is
+    // refused here and reported, never run (Wave 9 TOCTOU).
+    const { stdout, stderr } = await execVerifiedBinary(binary, args, {
+      timeoutMs,
+      maxBuffer: 1024 * 1024,
+    });
+    return {
+      ok: true,
+      output: `${stdout ?? ''}${stderr ? `\n${stderr}` : ''}`.trim(),
+    };
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException & {
+      code?: string | number;
+      killed?: boolean;
+      signal?: string;
+      stdout?: string;
+      stderr?: string;
+    };
+    const output = `${e.stdout ?? ''}${e.stderr ? `\n${e.stderr}` : ''}`.trim();
+    const why =
+      err instanceof EngineTrustError
+        ? err.message
+        : e.killed
+          ? `timed out after ${timeoutMs}ms`
+          : e.signal
+            ? `killed by signal ${e.signal}`
+            : typeof e.code === 'number'
+              ? `exited with code ${e.code}`
+              : (e.code ?? e.message);
+    return { ok: false, output, error: String(why) };
+  }
 }
 
 /** ELF e_machine values we care about. */
@@ -281,7 +287,7 @@ function probePort(port: number): Promise<PortProbe> {
  * other process holds the port.
  */
 async function forkOwnsPort(
-  binaryPath: string | null,
+  binaryPath: ResolvedBinary | null,
   port: number,
   timeoutMs: number,
 ): Promise<{ owned: boolean; detail: string }> {
@@ -316,8 +322,8 @@ async function forkOwnsPort(
       for (const key of keys) {
         const v = raw[key];
         if (typeof v === 'number' && Number.isFinite(v)) return v;
-        if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)))
-          return Number(v);
+        if (typeof v === 'string' && /^\d+$/.test(v.trim()))
+          return Number(v.trim());
       }
       return NaN;
     };
@@ -327,7 +333,17 @@ async function forkOwnsPort(
       'checkpoint',
       'checkpointSequenceNumber',
     );
-    if (Number.isFinite(epoch) && Number.isFinite(checkpoint)) {
+    const forked = num('forked_at_checkpoint', 'forkedAtCheckpoint');
+    if (
+      Number.isSafeInteger(epoch) &&
+      epoch >= 0 &&
+      Number.isSafeInteger(checkpoint) &&
+      checkpoint > 0 &&
+      (!Number.isFinite(forked) ||
+        (Number.isSafeInteger(forked) &&
+          forked > 0 &&
+          checkpoint >= forked))
+    ) {
       return {
         owned: true,
         detail: `sui-fork status answered (epoch ${epoch}, checkpoint ${checkpoint})`,
@@ -343,7 +359,7 @@ async function forkOwnsPort(
 }
 
 async function portCheck(
-  binaryPath: string | null,
+  binaryPath: ResolvedBinary | null,
   port: number,
   timeoutMs: number,
 ): Promise<EngineHealthCheck> {
@@ -402,7 +418,13 @@ export async function checkEngineHealth(
   opts: EngineHealthOptions = {},
 ): Promise<EngineHealthCheck[]> {
   const port = opts.port ?? DEFAULT_PORT;
-  const timeoutMs = opts.timeoutMs ?? 10_000;
+  const timeoutMs =
+    opts.timeoutMs !== undefined &&
+    Number.isFinite(opts.timeoutMs) &&
+    opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : 10_000;
+  const hostPin = enginePinFor() ?? ENGINE_PIN;
   const env = opts.env ?? process.env;
   const named = opts.binaryPath ?? env.SUIFORGE_ENGINE;
 
@@ -486,7 +508,7 @@ export async function checkEngineHealth(
     detail: resolved
       ? `${resolved.path} source=${resolved.source} sha256=${resolved.sha256} ` +
         (resolved.pinned
-          ? `matches the pinned ${ENGINE_PIN.tag} binary`
+          ? `matches the pinned ${hostPin.tag} binary`
           : 'user-named binary, not the pinned build (digest recorded, not pin-checked)')
       : trustError
         ? trustError.message
@@ -499,7 +521,7 @@ export async function checkEngineHealth(
   let versionOutput = '';
   let versionRan = false;
   if (mayExecute && binaryPath) {
-    const run = await runBinary(binaryPath, ['--version'], timeoutMs);
+    const run = await runBinary(resolved as ResolvedBinary, ['--version'], timeoutMs);
     versionRan = run.ok;
     versionOutput = run.output;
     checks.push({
@@ -530,7 +552,7 @@ export async function checkEngineHealth(
         detail:
           `could not parse a version from \`--version\` output ` +
           `${JSON.stringify(firstLine(versionOutput))}; pinned engine is ` +
-          `${ENGINE_PIN.tag} (version ${expected})`,
+          `${hostPin.tag} (version ${expected})`,
       });
     } else {
       const actual = match[1] as string;
@@ -540,8 +562,8 @@ export async function checkEngineHealth(
         warn: actual === expected && Boolean(match[2]) && !resolved?.pinned,
         detail:
           actual === expected
-            ? `engine version ${actual}${match[2] ? `-${match[2]}` : ''} matches pin ${ENGINE_PIN.tag}`
-            : `engine version ${actual} does not match pin ${ENGINE_PIN.tag} ` +
+            ? `engine version ${actual}${match[2] ? `-${match[2]}` : ''} matches pin ${hostPin.tag}`
+            : `engine version ${actual} does not match pin ${hostPin.tag} ` +
               `(expected ${expected}); re-run \`suiforge engine pull\` — ` +
               'fork fidelity is only claimed against the pinned engine',
       });
@@ -550,14 +572,14 @@ export async function checkEngineHealth(
     checks.push({
       name: 'version-matches-pin',
       ok: false,
-      detail: `skipped: --version did not run; pinned engine is ${ENGINE_PIN.tag} (version ${expected})`,
+      detail: `skipped: --version did not run; pinned engine is ${hostPin.tag} (version ${expected})`,
     });
   }
 
   // --- port + platform --------------------------------------------------
   // Port-ownership probe executes the binary: verified binaries only.
   checks.push(
-    await portCheck(mayExecute ? binaryPath : null, port, timeoutMs),
+    await portCheck(mayExecute ? resolved : null, port, timeoutMs),
   );
   checks.push(platformCheck(binaryPath && isFile ? binaryPath : null));
 

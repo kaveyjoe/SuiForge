@@ -586,17 +586,22 @@ function extractAbortCode(error: any, message?: string): bigint | undefined {
   for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth++) {
     const code =
       coerceAbortCode(current.abortCode) ??
+      coerceAbortCode(current.abort_code) ??
+      coerceAbortCode(current.moveAbortCode) ??
       coerceAbortCode(current.errorDetails?.abort?.abortCode) ??
+      coerceAbortCode(current.errorDetails?.abort?.abort_code) ??
       coerceAbortCode(current.error?.abortCode) ??
+      coerceAbortCode(current.error?.abort_code) ??
       coerceAbortCode(current.error?.errorDetails?.abort?.abortCode);
     if (code !== undefined) return code;
     current = current.cause;
   }
   if (message) {
     const patterns = [
-      /abort(?:ed)?(?:\s+with)?\s+code[:\s]+(\d+)\b/i,
-      /abort_code[:=\s]+(\d+)\b/i,
       /MoveAbort\([^)]*?,\s*(\d+)\s*\)/,
+      /abort(?:ed)?(?:\s+with)?\s+code[:\s#]+(\d+)(?![\d.])/i,
+      /abort_code[:=\s]+(\d+)(?![\d.])/i,
+      /\babort(?:ed)?\s+(\d+)(?![\d.])/i,
     ];
     for (const pattern of patterns) {
       const found = pattern.exec(message);
@@ -622,7 +627,8 @@ function abortInfoOf(result: any): { message: string; abortCode?: bigint } | nul
     const failed =
       status.success === false ||
       status.status === 'failure' ||
-      status.status === 'failed';
+      status.status === 'failed' ||
+      (status.error !== undefined && status.error !== null);
     if (!failed) continue;
     const error = status.error;
     const description =
@@ -631,7 +637,8 @@ function abortInfoOf(result: any): { message: string; abortCode?: bigint } | nul
       'transaction aborted';
     const abortCode =
       extractAbortCode(error, typeof description === 'string' ? description : undefined) ??
-      coerceAbortCode(status.abortCode);
+      coerceAbortCode(status.abortCode) ??
+      coerceAbortCode(status.abort_code);
     return {
       message:
         `transaction aborted${abortCode !== undefined ? ` with abort code ${abortCode}` : ''}` +
@@ -986,7 +993,9 @@ export interface MeasureDeltaResult<T = any> {
  *   );
  *
  * If `fn` throws, the error propagates and no delta is reported — the
- * post-state is unknown, so a number would be a guess.
+ * post-state is unknown, so a number would be a guess. A resolved
+ * aborted-transaction result likewise throws: gas-only movement from a
+ * failed action is not impact.
  */
 export async function measureDelta<T = any>(
   readBalance: () => Promise<BalanceLike> | BalanceLike,
@@ -999,6 +1008,17 @@ export async function measureDelta<T = any>(
   }
   const before = toBalance(await readBalance(), 'before balance');
   const result = await fn();
+  const abort = abortInfoOf(result);
+  if (abort) {
+    // A resolved-but-aborted tx (gas-only balance movement) must not
+    // satisfy a drain/loss/gain claim as if the action had landed.
+    throw new ImpactAssertionError(
+      'delta',
+      `SuiForge measureDelta: action aborted, so no impact delta is ` +
+        `reported: ${abort.message}`,
+      { before, abortCode: abort.abortCode, message: abort.message },
+    );
+  }
   const after = toBalance(await readBalance(), 'after balance');
   return { before, after, delta: after - before, result };
 }
