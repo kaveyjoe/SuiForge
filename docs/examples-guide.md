@@ -2,8 +2,10 @@
 
 A walkthrough of the shipped examples, in the order you should run them,
 plus an honest account of "acceptance": what exists, what it proves, and
-what is still only a scaffold plan. Start with
-[quickstart.md](quickstart.md) if you do not yet have a running fork.
+what is still only a guarded scaffold. Start with
+[quickstart.md](quickstart.md) if you do not yet have a running fork, or
+[walkthrough.md](walkthrough.md) for the full guided run with verbatim
+expected output.
 
 > **Exact state, exact execution — not exact network, time, randomness, or economics.**
 
@@ -19,20 +21,33 @@ with the fence named.
 | `examples/impersonate-warp.fork.js` (no whale) | No | No | 🟡 YELLOW | Fork is live; impersonation leg **skipped**, not passed |
 | `examples/impersonate-warp.fork.js` (whale seeded) | Yes — whale | No | 🔴 RED | Impersonation, `deal`, warp mechanics — deliberately privileged in exploit phase |
 | `examples/move-counter/` | Yes — funded actor | Yes — compiler only | 🟡 YELLOW | Move publish/call/abort/Clock/real-SUI deposit on forked mainnet state |
-| Acceptance (Navi L-1 / Haedal S2) | Yes — protocol objects | Depends | Target: 🟡→🟢 | **Not shipped yet** — see §5 |
+| Acceptance (Navi L-1 / Haedal S2) | Yes — protocol objects | Depends | Target: 🟡 YELLOW | Scaffolds shipped in `tests/acceptance/`, guarded, **not yet executed** — see §5 |
 
-Run order, from the product root:
+Run order, from the product root (0.1.0 is not on npm yet — install
+from source; on macOS the pulled engine is a Linux ELF, see the
+[walkthrough prerequisites](walkthrough.md#prerequisites)):
 
 ```bash
 npm install && npm run build
 node bin/forksui engine pull
 node bin/forksui init --checkpoint 354795672
+# forksui.toml: seed the move-counter actor (§4) before starting
 node bin/forksui start
-node bin/forksui test examples            # basic + impersonate-warp (skip leg)
-node bin/forksui test examples/move-counter   # after seeding the actor, §4
+node bin/forksui test examples/basic.fork.js          # smoke, no seeding needed
+node bin/forksui test examples/impersonate-warp.fork.js   # skip leg without a whale
+node bin/forksui test examples/move-counter           # seeded actor + sui compiler, §4
 node bin/forksui report --out report.md
 node bin/forksui stop
 ```
+
+Test discovery is **recursive**: `node bin/forksui test examples` runs
+all three examples in one go, including `move-counter` — convenient
+once the actor is seeded, surprising before that. Run single files when
+you want single tests. Note also that fork state persists and the
+actor's coin objects are spent down by publish/test gas: re-running
+`move-counter` on the same fork can fail its preflight (`found 1
+coin(s), 988000 MIST` in verification) until you reset to fresh fork
+data (stop, remove `.forksui/data/`, start) or switch actor.
 
 `354795672` is the Gate 0 pin the examples were verified at. If you
 re-pin, re-verify every seeded address is seeded and funded at the new
@@ -226,10 +241,14 @@ every step is taint-logged setup and nothing permissionless is claimed.
    (`tx.publish({ modules, dependencies })` + `UpgradeCap` transfer to
    the actor, empty signatures). Asserts `packageId` and `upgradeCapId`
    look like IDs; the publish is recorded in `.forksui/Pub.fork.toml`.
-   Note the import path in the example —
-   `../../dist/move/index.js` — because in 0.1.0 the Move subsystem is
-   not yet a package export. Check `package.json` `exports` in your
-   build before copying imports into your own project.
+   Note the import path in the example — `../../dist/move/index.js` —
+   so it runs from a bare checkout; in your own project import the
+   same surface from the `forksui/move` package export (likewise
+   `forksui/stamp`, `forksui/proxy`, `forksui/oracle`,
+   `forksui/engine`, `forksui/test`). You can also publish without a
+   test file: `node bin/forksui publish examples/move-counter --as
+   <seeded-addr>` prints the fork-local `packageId`/`upgradeCapId` and
+   records it in `.forksui/Pub.fork.toml`.
 2. **Create.** `moveCall(actor, { packageId, module: 'counter',
    function: 'create' })`; asserts the `::counter::CounterCreated`
    event, finds the created shared `Counter` object from effects, and
@@ -279,11 +298,10 @@ revision, and state all move).
 (plus a stale-pin reason if pin age is supplied at the Gate 0
 checkpoint). Never GREEN — that would falsely claim a permissionless
 proof. Not RED — no cheatcode sits inside an exploit phase; RED here
-means phase tagging broke, so investigate. Until stamp integration
-lands in CLI output / run record / report header, compute it from the
-run record's `taint` (command in quickstart §6) and paste the output
-verbatim; absence from CLI output alone is an integration gap to note,
-not an example failure.
+means phase tagging broke, so investigate. The stamp is printed by
+`forksui test`, stored in the run record (`record.stamp`), and shown
+at the top of the report; quote it verbatim (recompute command in
+quickstart §6).
 
 **Acceptance:** `examples/move-counter/ACCEPTANCE.md` is the full
 verification checklist — preconditions, `Published.toml` hash
@@ -298,11 +316,10 @@ a pass.
 `templates/attacker-package/` is the copy-me starting point for exploit
 packages (flash-loan receiver, fake-coin minter, callback wrapper): a
 placeholder module you replace with real entry points, published the
-same way as the counter. Its README still says publish is "not yet a
-first-class subsystem" — that predates the Move subsystem the counter
-exercises; treat the template as a shape, the counter as the working
-publish flow, and the safety warning in both as fully current: never
-`sui client publish` against a fork.
+same way as the counter — `forksui publish <dir> --as <seeded-addr>` or
+`publishPackage` from `forksui/move`. Treat the template as a shape,
+the counter as the working publish flow, and the safety warning in
+both as fully current: never `sui client publish` against a fork.
 
 ## 5. Acceptance — Navi L-1 / Haedal S2 (honest status)
 
@@ -327,14 +344,21 @@ Two legs were chosen:
   not proven — never faked with warp.
 
 **What exists in the product tree today:** the move-counter acceptance
-checklist (§4) and the stamp/taint machinery to judge these runs. The
-Navi/Haedal acceptance scaffolds (`tests/acceptance/navi-l1.fork.js`,
-`tests/acceptance/haedal-s2.fork.js` with seed lists) were dispatched
-to other engineers and were **not present in the tree when this guide
-was written** — check for them in your build before assuming either
-direction. Do not cite this guide as evidence that either acceptance
-PoC passes; the evidence is a run record + report + stamp, or it does
-not exist.
+checklist (§4), the stamp/taint machinery to judge these runs, and the
+Navi/Haedal acceptance scaffolds — `tests/acceptance/navi-l1.fork.js`
+and `tests/acceptance/haedal-s2.fork.js`, each with a README carrying
+its seed list, pass/fail criteria and fidelity fence. Both are
+**guarded scaffolds, not executed passes**: Navi throws a SKIP unless
+`FORKSUI_ACCEPTANCE=1` plus its fetch-at-pin config are supplied
+(surfacing as `[FAIL]` with a SKIP detail, deliberately never a fake
+pass — prior Navi evidence is an executed Move test suite on pinned
+source, not real mainnet objects; on the fork, Navi deposits executed
+but the borrow/liquidation leg is fenced by a stale oracle at the pin).
+Haedal likewise requires `FORKSUI_E2E=1` plus actor env (prior evidence
+is mainnet-state simulation; the stake leg was fork-executed in Gate 0,
+the epoch/rewards leg remains unmeasured). Do not cite this guide as
+evidence that either acceptance PoC passes; the evidence is a run
+record + report + stamp, or it does not exist.
 
 When you write or run an acceptance PoC, hold it to the same bar as a
 bounty submission:
@@ -375,18 +399,19 @@ bounty submission:
 - **Skips look like passes in the runner summary.** `impersonate-warp`
   without a whale and the exact-balance check inside it both skip by
   logging. Read console output; a tick plus a skip message is a skip.
-- **Stamp/report/CLI integration was pending** when this guide was
-  written: stamp computation exists (`src/stamp/`), report generation
-  exists (`src/report/`), but the stamp in CLI output, run-record JSON
-  and report header, a wired `forksui publish` command, and package
-  exports for `./move` / `./stamp` were coordinator integration items.
-  Verify against `forksui --help` and `package.json` in your build;
-  where a surface is missing, this guide gives the manual equivalent
-  instead of pretending.
-- **README/template wording lags the code** on Move publish (README
-  known-gaps and the attacker template still call publish a
-  placeholder). The counter example and `src/move/` are the current
-  truth; the safety warnings in the older text remain correct.
+- **Integration surfaces have landed; upgrade has not, fully.** The
+  stamp appears in CLI output, run-record JSON and the report header;
+  `forksui publish` is wired; `forksui/move`, `forksui/stamp`,
+  `forksui/proxy`, `forksui/oracle`, `forksui/engine` and
+  `forksui/test` are package exports. Package **upgrade** helpers are
+  unit-tested only, with no live fork e2e yet and no custom upgrade
+  policies — treat them as experimental. Verify any surface against
+  `forksui --help` and `package.json` in your build before relying on
+  it.
+- **Templates are shapes, not subsystems.** `templates/` packages carry
+  placeholder modules to replace; publish itself is real and
+  fork-verified via the counter example. The safety warnings in the
+  templates remain fully current.
 - **Examples pin an old checkpoint** (354795672) so seeded actors are
   known-good. That makes them reproducible and stale at the same time:
   they prove mechanics, not today's mainnet state. Your PoC should pin
@@ -400,7 +425,10 @@ bounty submission:
 
 - [quickstart.md](quickstart.md) — zero to fork, first test, Move
   publish, report, stamp rules, troubleshooting.
-- `examples/move-counter/README.md` / `ACCEPTANCE.md` — worked example
-  summary and verification checklist with evidence format.
-- `README.md` — fidelity contract, seeding warning, cheatcode table,
+- [walkthrough.md](walkthrough.md) — the full guided run with verbatim
+  expected output.
+- [index.md](index.md) — the full documentation map.
+- `../examples/move-counter/README.md` / `ACCEPTANCE.md` — worked
+  example summary and verification checklist with evidence format.
+- `../README.md` — fidelity contract, seeding warning, cheatcode table,
   engine pin, known gaps.

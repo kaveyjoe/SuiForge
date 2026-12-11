@@ -79,6 +79,75 @@ export interface SeedManifestResult {
   counts: { addresses: number; objects: number; total: number };
 }
 
+export interface SeedGuardOptions {
+  /** Total-seed warning threshold. Default SEED_WARN_THRESHOLD. */
+  warnThreshold?: number;
+  /** Total-seed error threshold. Default SEED_ERROR_THRESHOLD. */
+  errorThreshold?: number;
+  /**
+   * Hard cap on seeded addresses (each expands to all owned objects, so
+   * address count is the real boot-cost driver). Exceeding it is an
+   * error. Unset = no per-kind cap beyond the total thresholds.
+   */
+  maxAddresses?: number;
+  /** Hard cap on seeded objects. Exceeding it is an error. */
+  maxObjects?: number;
+  /** Suppress the empty-manifest warning (seedless fork on purpose). */
+  allowEmpty?: boolean;
+}
+
+/** Thrown by the assert* guardrails; carries the structured verdict. */
+export class SeedGuardError extends Error {
+  readonly code = 'SEED_GUARD';
+  readonly errors: string[];
+  readonly warnings: string[];
+  readonly counts: { addresses: number; objects: number; total: number };
+
+  constructor(
+    message: string,
+    details: {
+      errors?: string[];
+      warnings?: string[];
+      counts?: { addresses: number; objects: number; total: number };
+    } = {},
+  ) {
+    super(message);
+    this.name = 'SeedGuardError';
+    this.errors = details.errors ?? [];
+    this.warnings = details.warnings ?? [];
+    this.counts = details.counts ?? { addresses: 0, objects: 0, total: 0 };
+  }
+}
+
+function resolveThresholds(opts?: SeedGuardOptions): {
+  warn: number;
+  error: number;
+} {
+  const warn = opts?.warnThreshold ?? SEED_WARN_THRESHOLD;
+  const error = opts?.errorThreshold ?? SEED_ERROR_THRESHOLD;
+  for (const [label, value] of [
+    ['warnThreshold', warn],
+    ['errorThreshold', error],
+    ['maxAddresses', opts?.maxAddresses],
+    ['maxObjects', opts?.maxObjects],
+  ] as const) {
+    if (
+      value !== undefined &&
+      (!Number.isSafeInteger(value) || value < 0)
+    ) {
+      throw new TypeError(
+        `seed guard: ${label} must be a non-negative integer, got ${show(value)}`,
+      );
+    }
+  }
+  if (warn >= error) {
+    throw new TypeError(
+      `seed guard: warnThreshold (${warn}) must be below errorThreshold (${error})`,
+    );
+  }
+  return { warn, error };
+}
+
 /** JSON.stringify that cannot throw on BigInt/circular malformed input. */
 function show(value: unknown): string {
   try {
@@ -178,7 +247,10 @@ function checkList(
  */
 export function validateSeedManifest(
   input: SeedManifestInput | null | undefined,
+  opts: SeedGuardOptions = {},
 ): SeedManifestResult {
+  const { warn: warnThreshold, error: errorThreshold } =
+    resolveThresholds(opts);
   const warnings: string[] = [];
   const errors: string[] = [];
   const manifest: SeedManifestInput =
@@ -189,35 +261,61 @@ export function validateSeedManifest(
     );
   }
 
+  // Both spellings present: merge, never silently drop one list (a
+  // dropped alias list is a seed the user believes is seeded).
+  const mergeLists = (
+    a: readonly unknown[] | null | undefined,
+    b: readonly unknown[] | null | undefined,
+  ): readonly unknown[] | null | undefined => {
+    if (a === undefined || a === null) return b;
+    if (b === undefined || b === null) return a;
+    if (Array.isArray(a) && Array.isArray(b)) return [...a, ...b];
+    return Array.isArray(a) ? b : a; // surface the malformed list as error
+  };
   const addresses = checkList(
-    manifest.addresses ?? manifest.seedAddresses,
+    mergeLists(manifest.addresses, manifest.seedAddresses),
     'address',
     warnings,
     errors,
   );
   const objects = checkList(
-    manifest.objects ?? manifest.seedObjects,
+    mergeLists(manifest.objects, manifest.seedObjects),
     'object',
     warnings,
     errors,
   );
   const total = addresses + objects;
 
-  if (total > SEED_ERROR_THRESHOLD) {
-    const cost = estimateSeedCost({ addresses, objects });
+  if (opts.maxAddresses !== undefined && addresses > opts.maxAddresses) {
+    errors.push(
+      `too many seed addresses: ${addresses} exceeds the ${opts.maxAddresses} cap. ` +
+        'Each seeded address expands to every object it owns at boot; ' +
+        'seed specific object IDs instead of addresses where possible.',
+    );
+  }
+  if (opts.maxObjects !== undefined && objects > opts.maxObjects) {
+    errors.push(
+      `too many seed objects: ${objects} exceeds the ${opts.maxObjects} cap. ` +
+        'Seed narrower — the specific objects under test — or split the run.',
+    );
+  }
+
+  if (total > errorThreshold) {
+    const cost = estimateSeedCost({ addresses, objects }, opts);
     errors.push(
       `too many seeds: ${total} total (${addresses} addresses + ${objects} objects) ` +
-        `exceeds the ${SEED_ERROR_THRESHOLD} limit (${cost.summary}). ` +
+        `exceeds the ${errorThreshold} limit (${cost.summary}; ` +
+        `~${estimateSeedArgvBytes({ addresses, objects })} bytes of engine argv). ` +
         `Seed narrower — the specific addresses/objects under test — ` +
         `or split the run.`,
     );
-  } else if (total > SEED_WARN_THRESHOLD) {
-    const cost = estimateSeedCost({ addresses, objects });
+  } else if (total > warnThreshold) {
+    const cost = estimateSeedCost({ addresses, objects }, opts);
     warnings.push(
       `large seed manifest: ${total} total (${addresses} addresses + ${objects} objects) ` +
-        `exceeds ${SEED_WARN_THRESHOLD}; expect a slow fork start (${cost.summary})`,
+        `exceeds ${warnThreshold}; expect a slow fork start (${cost.summary})`,
     );
-  } else if (total === 0 && errors.length === 0) {
+  } else if (total === 0 && errors.length === 0 && !opts.allowEmpty) {
     warnings.push(
       'no seeds: enumeration and balances on the fork are seed-bounded, ' +
         'so unseeded addresses/objects read silently empty (not zero). ' +
@@ -369,15 +467,25 @@ function formatBytes(bytes: number): string {
  * because a seeded address expands to all its owned objects and real
  * cost is dominated by that unknown.
  */
-export function estimateSeedCost(counts: SeedCounts | null | undefined): SeedCostEstimate {
+export function estimateSeedCost(
+  counts: SeedCounts | null | undefined,
+  opts: SeedGuardOptions = {},
+): SeedCostEstimate {
+  const { warn: warnThreshold, error: errorThreshold } =
+    resolveThresholds(opts);
   const input: SeedCounts = counts && typeof counts === 'object' ? counts : {};
   if (counts !== undefined && counts !== null && typeof counts !== 'object') {
     throw new TypeError(
       `estimateSeedCost: counts must be an object {addresses, objects}, got ${typeof counts}`,
     );
   }
-  const addresses = countOf(input.addresses ?? input.seedAddresses, 'addresses');
-  const objects = countOf(input.objects ?? input.seedObjects, 'objects');
+  // Both spellings present: sum, mirroring validateSeedManifest's merge.
+  const addresses =
+    countOf(input.addresses, 'addresses') +
+    countOf(input.seedAddresses, 'seedAddresses');
+  const objects =
+    countOf(input.objects, 'objects') +
+    countOf(input.seedObjects, 'seedObjects');
   const total = addresses + objects;
 
   const m = SEED_COST_MODEL;
@@ -390,7 +498,7 @@ export function estimateSeedCost(counts: SeedCounts | null | undefined): SeedCos
         ) / 100;
   const estimatedBytes = addresses * m.bytesPerAddress + objects * m.bytesPerObject;
   const level: SeedCostEstimate['level'] =
-    total > SEED_ERROR_THRESHOLD ? 'error' : total > SEED_WARN_THRESHOLD ? 'warn' : 'ok';
+    total > errorThreshold ? 'error' : total > warnThreshold ? 'warn' : 'ok';
 
   const summary =
     total === 0
@@ -400,4 +508,210 @@ export function estimateSeedCost(counts: SeedCounts | null | undefined): SeedCos
         `whale/exchange addresses cost far more)`;
 
   return { addresses, objects, total, estimatedSeconds, estimatedBytes, level, summary };
+}
+
+/**
+ * Bytes one seed costs on the engine command line: `--address ` (10) or
+ * `--object ` (9) plus a full 66-char id. Short ids cost less; this is
+ * the worst case a manifest author should budget for. At the 10k error
+ * threshold that is ~760 KB of argv — well inside Linux ARG_MAX, but
+ * already past comfortable spawn limits on some platforms, which is
+ * why the count guardrail fires before the OS does.
+ */
+export const SEED_ARGV_BYTES = {
+  perAddress: '--address '.length + 66,
+  perObject: '--object '.length + 66,
+} as const;
+
+/** Worst-case engine argv bytes for a seed set (counts or arrays). */
+export function estimateSeedArgvBytes(
+  counts: SeedCounts | null | undefined,
+): number {
+  const { addresses, objects } = estimateSeedCost(counts);
+  return (
+    addresses * SEED_ARGV_BYTES.perAddress +
+    objects * SEED_ARGV_BYTES.perObject
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Loud guardrail asserts
+// ---------------------------------------------------------------------------
+
+/**
+ * Validate and throw a loud SeedGuardError when the manifest has errors
+ * (warnings pass through in the returned result). Use at boot so an
+ * invalid/oversized manifest fails as a config error with the fix,
+ * not as an opaque engine spawn failure minutes later.
+ */
+export function assertSeedManifest(
+  input: SeedManifestInput | null | undefined,
+  opts: SeedGuardOptions = {},
+): SeedManifestResult {
+  const result = validateSeedManifest(input, opts);
+  if (result.ok) return result;
+  const lines = [
+    `ForkSUI: INVALID SEED MANIFEST — refusing to boot the fork ` +
+      `(${result.counts.addresses} addresses + ${result.counts.objects} objects).`,
+    ...result.errors.map((e) => `Error: ${e}`),
+    ...result.warnings.map((w) => `Warning: ${w}`),
+  ];
+  throw new SeedGuardError(lines.join('\n'), {
+    errors: result.errors,
+    warnings: result.warnings,
+    counts: result.counts,
+  });
+}
+
+function manifestIds(
+  input: SeedManifestInput | null | undefined,
+  kind: 'address' | 'object',
+): Set<string> {
+  const manifest: SeedManifestInput =
+    input && typeof input === 'object' ? input : {};
+  const lists =
+    kind === 'address'
+      ? [manifest.addresses, manifest.seedAddresses]
+      : [manifest.objects, manifest.seedObjects];
+  const ids = new Set<string>();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      const canonical = normalizeSeedId(entry);
+      if (canonical !== null) ids.add(canonical);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Is `id` seeded under `kind` in this manifest? Comparison is canonical
+ * (0x6 == padded form, case-insensitive) and kind-exact: an id seeded
+ * as an object does NOT make its address enumerate, and vice versa.
+ * Throws TypeError on a malformed `id` (programmer error — a silent
+ * false would read as "not seeded" and send the user chasing config).
+ */
+export function isSeeded(
+  input: SeedManifestInput | null | undefined,
+  kind: 'address' | 'object',
+  id: string,
+): boolean {
+  const canonical = normalizeSeedId(id);
+  if (canonical === null) {
+    throw new TypeError(
+      `isSeeded: invalid ${kind} id ${show(id)} (expected 0x-prefixed hex, <= 32 bytes)`,
+    );
+  }
+  return manifestIds(input, kind).has(canonical);
+}
+
+/**
+ * Loud single-id gate for seed-bounded reads: return the canonical id
+ * when seeded, otherwise throw SeedGuardError naming the id, the kind,
+ * the cross-kind near-miss when present, and the forksui.toml line.
+ * This is what stops an unseeded read returning a silent empty/zero.
+ */
+export function assertSeededId(
+  input: SeedManifestInput | null | undefined,
+  kind: 'address' | 'object',
+  id: string,
+  context?: string,
+): string {
+  const canonical = normalizeSeedId(id);
+  if (canonical === null) {
+    throw new TypeError(
+      `assertSeededId: invalid ${kind} id ${show(id)} (expected 0x-prefixed hex, <= 32 bytes)`,
+    );
+  }
+  if (manifestIds(input, kind).has(canonical)) return canonical;
+  const otherKind = kind === 'address' ? 'object' : 'address';
+  const crossKind = manifestIds(input, otherKind).has(canonical);
+  const tomlKey = kind === 'address' ? 'seed_addresses' : 'seed_objects';
+  const lines = [
+    `ForkSUI: NOT SEEDED — ${kind} ${canonical} is not in the boot seed ` +
+      `manifest${context ? ` (${context})` : ''}. Enumeration/balances on ` +
+      'the fork are seed-bounded: an unseeded read returns silently ' +
+      'empty, which is "not seeded", not "holds nothing". Refusing.',
+  ];
+  if (crossKind) {
+    lines.push(
+      `Note: ${canonical} IS seeded as an ${otherKind}, but that does not ` +
+        (kind === 'address'
+          ? 'make the address enumerate — seed it as an address too.'
+          : 'pin this object — seed it as an object too.'),
+    );
+  }
+  lines.push(
+    `Fix: add "${canonical}" to ${tomlKey} in forksui.toml (merge into ` +
+      'the existing array), then restart the fork on a fresh data dir.',
+  );
+  throw new SeedGuardError(lines.join('\n'), {
+    errors: [`unseeded ${kind} ${canonical}`],
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Whale coin guardrails
+// ---------------------------------------------------------------------------
+
+export interface WhaleCoinSummary<T extends WhaleCoinLike = WhaleCoinLike> {
+  count: number;
+  /** Sum across coins — NOT spendable as one coin (see pickWhaleCoin). */
+  totalBalance: bigint;
+  /** Largest single coin, or null when no usable coin exists. */
+  largest: T | null;
+  largestBalance: bigint;
+}
+
+/** Summarise a coin set for loud diagnostics (total vs largest single). */
+export function summarizeWhaleCoins<T extends WhaleCoinLike>(
+  coins: readonly T[] | null | undefined,
+): WhaleCoinSummary<T> {
+  const list = coins ?? [];
+  let totalBalance = 0n;
+  for (let i = 0; i < list.length; i += 1) {
+    totalBalance += coinBalance(list[i] as T, i);
+  }
+  const largest = pickWhaleCoin(list);
+  return {
+    count: list.length,
+    totalBalance,
+    largest,
+    largestBalance: largest ? coinBalance(largest, list.indexOf(largest)) : 0n,
+  };
+}
+
+/**
+ * Pick the whale coin or throw loudly: no usable coin, or the largest
+ * single coin below `minBalance`. The message distinguishes the two
+ * classic traps — whale address not seeded (empty enumeration) and
+ * dust fragmentation (big total, no single spendable coin).
+ */
+export function assertWhaleCoin<T extends WhaleCoinLike>(
+  coins: readonly T[] | null | undefined,
+  opts: { minBalance?: bigint; whaleAddress?: string } = {},
+): T {
+  const summary = summarizeWhaleCoins(coins);
+  const min = opts.minBalance ?? 1n;
+  if (summary.largest && summary.largestBalance >= min) {
+    return summary.largest;
+  }
+  const where = opts.whaleAddress ? ` for whale ${opts.whaleAddress}` : '';
+  const detail =
+    summary.count === 0
+      ? 'enumeration returned no coins at all — on the fork that usually ' +
+        'means the whale address was not seeded at boot (unseeded reads ' +
+        'are silently empty), not that the whale holds nothing. Seed ' +
+        'the whale address (seed_addresses) and restart on a fresh data dir.'
+      : summary.largest === null
+        ? `${summary.count} coin(s) enumerated but every balance is zero.`
+        : `largest single coin is ${summary.largestBalance} across ` +
+          `${summary.count} coin(s) totalling ${summary.totalBalance}; ` +
+          'total balance is not spendable via splitCoins/gas — only a ' +
+          'single coin counts, so a dust-fragmented whale cannot fund ' +
+          'this. Pick a whale holding one large coin, or lower the amount.';
+  throw new SeedGuardError(
+    `ForkSUI: NO USABLE WHALE COIN${where} (need a single coin >= ${min}): ${detail}`,
+    { errors: [`no usable whale coin${where}`] },
+  );
 }

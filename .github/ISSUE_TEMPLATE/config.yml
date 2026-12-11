@@ -1,0 +1,20 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability (private)
+    url: https://github.com/kaveyjoe/ForkSUI/security/advisories/new
+    about: >-
+      Loopback-guard bypass, real-key exposure, publish writing outside the
+      fork, fail-open GREEN stamp, or any other vulnerability. Report
+      privately — see SECURITY.md. Never include real keys or mnemonics.
+  - name: Questions and usage help
+    url: https://github.com/kaveyjoe/ForkSUI/blob/main/docs/quickstart.md
+    about: >-
+      Start with the quickstart, README non-guarantees, and docs/ first.
+      Empty enumeration usually means "not seeded", warp does not advance
+      the epoch, and randomness/validator economics are not forkable.
+  - name: Upstream sui-fork / @mysten/sui bugs
+    url: https://github.com/MystenLabs/sui/issues
+    about: >-
+      ForkSUI wraps Mysten's sui-fork engine and @mysten/sui SDK (see
+      NOTICE.md). Engine/SDK bugs belong upstream; ForkSUI-layer bugs
+      belong here.

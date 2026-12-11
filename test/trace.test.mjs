@@ -4,11 +4,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  buildTrace,
+  commandTraces,
   decodeStatus,
+  formatAbortLocation,
   formatTrace,
+  formatTraceJson,
   gasBreakdown,
   groupDigits,
   mistToSui,
+  summarizeBalances,
 } from '../dist/cli/trace.js';
 
 const SENDER = '0x' + 'aa'.repeat(32);
@@ -316,4 +321,188 @@ test('gasBreakdown + formatting helpers are exact', () => {
   assert.equal(mistToSui(1_500_000_000n), '1.5');
   assert.equal(mistToSui(-1n), '-0.000000001');
   assert.equal(mistToSui(0n), '0');
+});
+
+// --- Engineer 22: per-command effects, abort location, JSON mode -----------
+
+// PTB: [0] split gas, [1] vault::deposit, [2] vault::withdraw (aborts), [3] transfer
+const ptbCommands = [
+  { $kind: 'SplitCoins', SplitCoins: { coin: { $kind: 'GasCoin' }, amounts: [{ $kind: 'Input', Input: 0 }] } },
+  {
+    $kind: 'MoveCall',
+    MoveCall: {
+      package: PKG, module: 'vault', function: 'deposit',
+      typeArguments: ['0x2::sui::SUI'],
+      arguments: [{ $kind: 'NestedResult', NestedResult: [0, 0] }, { $kind: 'Input', Input: 1 }],
+    },
+  },
+  {
+    MoveCall: {
+      package: PKG, module: 'vault', function: 'withdraw', typeArguments: [],
+      arguments: [{ Result: 1 }, { Input: 2 }],
+    },
+  },
+  { TransferObjects: [[{ Result: 2 }], { Input: 3 }] },
+];
+
+const abortedWithCommands = {
+  digest: 'AbortCmdDigest',
+  effects: {
+    status: {
+      success: false,
+      error: {
+        description: 'MoveAbort in vault::withdraw', command: 2n, kind: 13,
+        errorDetails: {
+          oneofKind: 'abort',
+          abort: {
+            abortCode: 7n,
+            location: { package: PKG, module: 'vault', function: 3, instruction: 10, functionName: 'withdraw' },
+            cleverError: { errorCode: 7n, lineNumber: 42n, constantName: 'EInsufficientBalance' },
+          },
+        },
+      },
+    },
+    gasUsed: { computationCost: '750000', storageCost: '0', storageRebate: '0' },
+    changedObjects: [],
+  },
+  balanceChanges: [
+    { address: SENDER, coinType: '0x2::sui::SUI', amount: '-750000' },
+    { address: SENDER, coinType: '0x2::sui::SUI', amount: '200000' },
+    { address: VICTIM, coinType: '0x2::sui::SUI', amount: '550000' },
+  ],
+  events: { events: [] },
+};
+
+test('per-command: abort marks rolled-back / aborted / not-reached', () => {
+  const rows = commandTraces(abortedWithCommands, { commands: ptbCommands });
+  assert.equal(rows.length, 4);
+  assert.deepEqual(rows.map((r) => r.status),
+    ['rolled-back', 'rolled-back', 'aborted', 'not-reached']);
+  assert.deepEqual(rows.map((r) => r.kind),
+    ['SplitCoins', 'MoveCall', 'MoveCall', 'TransferObjects']);
+  assert.equal(rows[1].moveCall.function, 'deposit');
+  assert.deepEqual(rows[1].moveCall.typeArguments, ['0x2::sui::SUI']);
+  assert.deepEqual(rows[1].arguments, ['NestedResult(0, 0)', 'Input(1)']);
+  assert.match(rows[0].label, /SplitCoins GasCoin \[Input\(0\)\]/);
+  assert.match(rows[3].label, /TransferObjects \[Result\(2\)\] -> Input\(3\)/);
+
+  const out = formatTrace(abortedWithCommands, { commands: ptbCommands });
+  assert.match(out, /Commands \(4\):/);
+  assert.match(out, /\[0\] SplitCoins GasCoin \[Input\(0\)\]\s+\(executed, rolled back\)/);
+  assert.match(out, /\[2\] MoveCall 0xcccccc…cccccc::vault::withdraw \(Result\(1\), Input\(2\)\)\s+<- ABORTED HERE/);
+  assert.match(out, /\[3\] TransferObjects .*\(not reached\)/);
+  assert.match(out, /transaction-level; Sui effects carry no per-command attribution/);
+  // structured abort line
+  assert.match(out, /abort:\s+code 7 {2}at 0xcccccc…cccccc::vault::withdraw \(instruction 10, line 42, constant EInsufficientBalance\) {2}command 2/);
+});
+
+test('per-command: success marks all executed; embedded tx data + gRPC shapes', () => {
+  const grpcCmds = {
+    transaction: {
+      kind: {
+        programmableTransaction: {
+          commands: [
+            { command: { oneofKind: 'moveCall', moveCall: {
+              package: PKG, module: 'vault', function: 'deposit',
+              typeArguments: [], arguments: [{ kind: 1 }, { kind: 2, input: 0 }, { kind: 3, result: 0, subresult: 1 }],
+            } } },
+            { command: { oneofKind: 'publish', publish: { modules: [new Uint8Array(3)], dependencies: ['0x2'] } } },
+          ],
+        },
+      },
+    },
+    effects: { status: { success: true } },
+  };
+  const rows = commandTraces(grpcCmds);
+  assert.deepEqual(rows.map((r) => r.status), ['executed', 'executed']);
+  assert.deepEqual(rows[0].arguments, ['GasCoin', 'Input(0)', 'NestedResult(0, 1)']);
+  assert.match(rows[1].label, /Publish 1 module\(s\) deps \[0x2\]/);
+  // JSON-RPC embedded shape
+  const rpc = { transaction: { data: { sender: SENDER, transaction: { commands: ptbCommands } } },
+    effects: { status: { status: 'success' } } };
+  assert.equal(commandTraces(rpc).length, 4);
+  assert.match(formatTrace(rpc), new RegExp(`sender ${SENDER.slice(0, 8)}`));
+});
+
+test('per-command: not reported is explicit, never invented; showCommands off', () => {
+  assert.equal(commandTraces(grpcSuccess), null);
+  assert.match(formatTrace(grpcSuccess), /Commands: not reported \(effects carry no PTB command list/);
+  assert.match(formatTrace(abortedWithCommands), /Commands: not reported \(abort at command 2;/);
+  assert.ok(!formatTrace(abortedWithCommands, { commands: ptbCommands, showCommands: false }).includes('Commands'));
+  assert.equal(buildTrace(grpcSuccess).commands, null);
+});
+
+test('per-command: explicit commandEffects surfaced verbatim', () => {
+  const withFx = { ...grpcSuccess, commandEffects: [{ command: 0, gasUsed: '100', note: 'split' }] };
+  const rows = commandTraces(withFx, { commands: ptbCommands.slice(0, 1) });
+  assert.deepEqual(rows[0].effects, { command: 0, gasUsed: '100', note: 'split' });
+  assert.match(formatTrace(withFx, { commands: ptbCommands.slice(0, 1) }), /effects: \{"command":0/);
+});
+
+test('abort location: structured decode + formatter (gRPC and JSON-RPC string)', () => {
+  const st = decodeStatus(abortedWithCommands);
+  assert.deepEqual(st.location, {
+    package: PKG, module: 'vault', functionName: 'withdraw',
+    functionIndex: 3n, instruction: 10n, line: 42n, constantName: 'EInsufficientBalance',
+  });
+  assert.equal(st.locationText,
+    '0xcccccc…cccccc::vault::withdraw (instruction 10, line 42, constant EInsufficientBalance)');
+  assert.equal(formatAbortLocation(st.location, { fullIds: true }),
+    `${PKG}::vault::withdraw (instruction 10, line 42, constant EInsufficientBalance)`);
+  assert.equal(formatAbortLocation(null), '');
+  assert.equal(formatAbortLocation({ module: 'm', functionIndex: 2n }), 'm::function #2');
+  const rpc = decodeStatus({ effects: { status: { status: 'failure', error:
+    `MoveAbort(MoveLocation { module: ModuleId { address: ${PKG}, name: Identifier("vault") }, ` +
+    'function: 3, instruction: 10, function_name: Some("withdraw") }, 7) in command 2' } } });
+  assert.equal(rpc.location.package, PKG);
+  assert.equal(rpc.location.instruction, 10n);
+  assert.equal(rpc.command, 2n);
+});
+
+test('balance summary: net by address/coin, exact, first-seen order', () => {
+  const summary = summarizeBalances([
+    { address: SENDER, coinType: '0x2::sui::SUI', amount: -750000n },
+    { address: SENDER, coinType: '0x2::sui::SUI', amount: 200000n },
+    { address: VICTIM, coinType: '0x2::sui::SUI', amount: 550000n },
+    { address: SENDER, coinType: '0x2::sui::SUI', amount: null },
+  ]);
+  assert.deepEqual(summary, [
+    { address: SENDER, coinType: '0x2::sui::SUI', net: -550000n, entries: 2 },
+    { address: VICTIM, coinType: '0x2::sui::SUI', net: 550000n, entries: 1 },
+  ]);
+  const out = formatTrace(abortedWithCommands);
+  assert.match(out, /net by address\/coin:/);
+  assert.match(out, /-550,000\s+\(2 entries\)\s+\(-0\.00055 SUI\)/);
+});
+
+test('JSON mode: buildTrace model, bigint-safe, full ids, absent vs empty', () => {
+  const report = buildTrace(abortedWithCommands, { commands: ptbCommands });
+  assert.equal(report.schemaVersion, 1);
+  assert.equal(report.attribution, 'transaction');
+  assert.equal(report.status.success, false);
+  assert.equal(report.status.abortCode, '7');
+  assert.equal(report.status.command, '2');
+  assert.equal(report.status.location.package, PKG); // full, not shortened
+  assert.equal(report.status.location.line, '42');
+  assert.equal(report.commands[2].status, 'aborted');
+  assert.equal(report.gas.net, '750000');
+  assert.equal(report.gas.netSui, '0.00075');
+  assert.deepEqual(report.balanceSummary[0],
+    { address: SENDER, coinType: '0x2::sui::SUI', net: '-550000', netSui: '-0.00055', entries: 2 });
+  assert.deepEqual(report.events, []); // empty, not null
+  assert.deepEqual(report.changedObjects, []);
+
+  const parsed = JSON.parse(formatTrace(abortedWithCommands, { format: 'json', commands: ptbCommands }));
+  assert.equal(parsed.digest, 'AbortCmdDigest');
+  assert.equal(JSON.parse(formatTraceJson(grpcSuccess)).balanceChanges[1].amount,
+    '123456789012345678901234567890'); // >2^53 exact string
+  assert.equal(JSON.parse(formatTrace(grpcSuccess, { json: true })).status.success, true);
+
+  const sparse = buildTrace({ digest: 'x', effects: { status: { success: true }, eventsDigest: 'Ev1' } });
+  assert.equal(sparse.balanceChanges, null);
+  assert.equal(sparse.events, null);
+  assert.equal(sparse.eventsDigest, 'Ev1');
+  assert.equal(sparse.gas, null);
+  assert.equal(buildTrace(null).status.success, null);
+  assert.doesNotThrow(() => JSON.parse(formatTraceJson({ effects: { status: 7 } })));
 });

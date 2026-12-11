@@ -72,10 +72,16 @@ export interface ClassifyOptions {
 // ------------------------------------------------------------------ helpers
 
 interface FlatError {
+  /** Outermost error name ('' when none). Prefer `names` for matching. */
   name: string;
+  /** Every error name in the cause chain, outermost first. A wrapper's
+   *  generic `Error` must not hide a wrapped AssertionError/ConfigError/… */
+  names: string[];
   message: string;
   /** Node errno-style code (ENOENT, EADDRINUSE, …) when present. */
   errno?: string;
+  /** Every string `code` in the chain (errno, DealError code, …). */
+  codes: string[];
   /** CliError-style pre-assigned exit code, when present. */
   exitCode?: number;
   /** Every message in the cause chain, outermost first. */
@@ -84,51 +90,109 @@ interface FlatError {
   raw: any;
 }
 
+/** Property read that cannot throw (hostile getters/proxies included):
+ *  classifyError/decodeMoveAbort promise never to throw. */
+function safeGet(obj: any, key: string): any {
+  try {
+    return obj?.[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function describeUnknown(err: unknown): string {
+  if (err === null) return 'null';
+  if (err === undefined) return 'undefined';
+  if (typeof err === 'object') {
+    try {
+      const json = JSON.stringify(err);
+      if (json && json !== '{}') return json;
+    } catch {
+      /* circular / BigInt — fall through */
+    }
+    const name = safeGet(err, 'name');
+    if (typeof name === 'string' && name) return name;
+  }
+  try {
+    return String(err);
+  } catch {
+    return 'unknown error';
+  }
+}
+
+const MAX_CHAIN = 32;
+
 function flatten(err: unknown): FlatError {
   const chain: string[] = [];
-  let name = '';
+  const names: string[] = [];
+  const codes: string[] = [];
   let errno: string | undefined;
   let exitCode: number | undefined;
   let cur: any = err;
   const seen = new Set<any>();
-  while (cur !== null && cur !== undefined && !seen.has(cur)) {
+  while (
+    cur !== null &&
+    cur !== undefined &&
+    !seen.has(cur) &&
+    seen.size < MAX_CHAIN
+  ) {
     seen.add(cur);
-    if (typeof cur === 'object') {
-      if (!name && typeof cur.name === 'string') name = cur.name;
-      if (typeof cur.message === 'string' && cur.message) chain.push(cur.message);
-      if (!errno && typeof cur.code === 'string' && /^[A-Z][A-Z0-9_]+$/.test(cur.code)) {
-        errno = cur.code;
+    if (typeof cur === 'object' || typeof cur === 'function') {
+      const name = safeGet(cur, 'name');
+      if (typeof name === 'string' && name) names.push(name);
+      const message = safeGet(cur, 'message');
+      if (typeof message === 'string' && message) chain.push(message);
+      const code = safeGet(cur, 'code');
+      if (typeof code === 'string' && code) {
+        codes.push(code);
+        if (!errno && /^[A-Z][A-Z0-9_]+$/.test(code)) errno = code;
       }
-      if (
-        exitCode === undefined &&
-        typeof cur.exitCode === 'number' &&
-        Number.isInteger(cur.exitCode)
-      ) {
-        exitCode = cur.exitCode;
+      const ec = safeGet(cur, 'exitCode');
+      if (exitCode === undefined && typeof ec === 'number' && Number.isInteger(ec)) {
+        exitCode = ec;
       }
-      cur = cur.cause;
+      cur = safeGet(cur, 'cause');
     } else {
-      chain.push(String(cur));
+      chain.push(describeUnknown(cur));
       break;
     }
   }
-  if (chain.length === 0) chain.push(String(err));
-  return { name, message: chain[0] as string, errno, exitCode, chain, raw: err };
+  if (chain.length === 0) chain.push(describeUnknown(err));
+  return {
+    name: names[0] ?? '',
+    names,
+    message: chain[0] as string,
+    errno,
+    codes,
+    exitCode,
+    chain,
+    raw: err,
+  };
 }
 
-/** All text worth pattern-matching: names, messages, errno, abort description. */
+/** All text worth pattern-matching: names, messages, codes, abort description. */
 function haystack(f: FlatError): string {
-  const parts = [f.name, f.errno ?? '', ...f.chain];
+  const parts = [...f.names, ...f.codes, ...f.chain];
   const raw = f.raw;
   if (raw && typeof raw === 'object') {
-    if (typeof raw.description === 'string') parts.push(raw.description);
-    const statusError = raw.result?.effects?.status?.error;
+    const description = safeGet(raw, 'description');
+    if (typeof description === 'string') parts.push(description);
+    const statusError = safeGet(
+      safeGet(safeGet(safeGet(raw, 'result'), 'effects'), 'status'),
+      'error',
+    );
     if (typeof statusError === 'string') parts.push(statusError);
-    else if (typeof statusError?.description === 'string') {
-      parts.push(statusError.description);
+    else {
+      const d = safeGet(statusError, 'description');
+      if (typeof d === 'string') parts.push(d);
     }
   }
-  return parts.join('\n');
+  // Cap each part: a multi-MB engine-log tail must not make every regex
+  // scan the whole log. Head+tail keeps both the headline and a trailing
+  // abort/seed line matchable.
+  return parts
+    .map((p) => (p.length <= 20_000 ? p : `${p.slice(0, 10_000)}\n${p.slice(-10_000)}`))
+    .join('\n');
 }
 
 const MAX_MESSAGE = 2000;
@@ -160,7 +224,11 @@ function firstId(text: string): string | undefined {
 }
 
 function seedSnippet(ids: { addresses?: string[]; objects?: string[]; whale?: string }): string {
-  const lines: string[] = ['# forksui.toml — seeds are fixed at fork start; add, then restart:'];
+  const lines: string[] = [
+    '# forksui.toml — seeds are fixed at fork start; add, then restart.',
+    '# If the key already exists, MERGE into its array — a second key line',
+    '# is a duplicate-key config error:',
+  ];
   if (ids.addresses?.length) {
     lines.push(`seed_addresses = [${ids.addresses.map((a) => `"${a}"`).join(', ')}]`);
   }
@@ -192,12 +260,22 @@ export function decodeMoveAbort(err: unknown): DecodedAbort | null {
   const raw: any = f.raw && typeof f.raw === 'object' ? f.raw : {};
   const out: DecodedAbort = {};
 
-  // Structured fields first — they beat regexes.
-  const statusError = raw.result?.effects?.status?.error;
+  // Structured fields first — they beat regexes. All reads via safeGet:
+  // a hostile getter on result/effects must not make decoding throw.
+  const result = safeGet(raw, 'result');
+  const statusError = safeGet(
+    safeGet(safeGet(result, 'effects'), 'status'),
+    'error',
+  );
   const abortDetails =
-    statusError?.errorDetails?.abort ?? raw.errorDetails?.abort ?? undefined;
+    safeGet(safeGet(statusError, 'errorDetails'), 'abort') ??
+    safeGet(safeGet(raw, 'errorDetails'), 'abort') ??
+    undefined;
   const rawCode =
-    raw.abortCode ?? abortDetails?.abortCode ?? statusError?.abortCode ?? undefined;
+    safeGet(raw, 'abortCode') ??
+    safeGet(abortDetails, 'abortCode') ??
+    safeGet(statusError, 'abortCode') ??
+    undefined;
   if (rawCode !== undefined && rawCode !== null) {
     try {
       out.code = BigInt(rawCode).toString();
@@ -205,21 +283,24 @@ export function decodeMoveAbort(err: unknown): DecodedAbort | null {
       /* leave for the text patterns */
     }
   }
-  if (typeof raw.digest === 'string') out.digest = raw.digest;
-  else if (typeof raw.result?.digest === 'string') out.digest = raw.result.digest;
+  const digest = safeGet(raw, 'digest');
+  const resultDigest = safeGet(result, 'digest');
+  if (typeof digest === 'string') out.digest = digest;
+  else if (typeof resultDigest === 'string') out.digest = resultDigest;
 
-  const location = abortDetails?.location;
+  const location = safeGet(abortDetails, 'location');
   if (location && typeof location === 'object') {
-    const mod = location.module ?? location.moduleId;
+    const mod = safeGet(location, 'module') ?? safeGet(location, 'moduleId');
     if (typeof mod === 'string') out.module = mod;
     else if (mod && typeof mod === 'object') {
-      const addr = mod.address ?? mod.package;
-      const modName = mod.name?.name ?? mod.name;
+      const addr = safeGet(mod, 'address') ?? safeGet(mod, 'package');
+      const modName = safeGet(safeGet(mod, 'name'), 'name') ?? safeGet(mod, 'name');
       if (addr && modName) out.module = `${addr}::${modName}`;
     }
-    const fn = location.functionName ?? location.function_name;
+    const fn = safeGet(location, 'functionName') ?? safeGet(location, 'function_name');
     if (typeof fn === 'string') out.function = fn;
-    if (typeof location.instruction === 'number') out.instruction = location.instruction;
+    const instruction = safeGet(location, 'instruction');
+    if (typeof instruction === 'number') out.instruction = instruction;
   }
 
   // Text patterns.
@@ -262,12 +343,26 @@ export function decodeMoveAbort(err: unknown): DecodedAbort | null {
     const m = /\bin command\s+(\d+)/i.exec(text);
     if (m) out.command = Number(m[1]);
   }
-  const named = /\b(E[A-Z][A-Za-z0-9_]{2,})\b/.exec(text);
-  if (named) out.errorName = named[1];
+  // Named Move constant — but Node errnos (ENOENT, EADDRINUSE, …) match
+  // the same shape and are never Move constants; skip them.
+  const ERRNO_WORDS = new Set([
+    'ENOENT', 'EACCES', 'EPERM', 'EADDRINUSE', 'ECONNREFUSED', 'ECONNRESET',
+    'ENOTFOUND', 'ETIMEDOUT', 'ENOSPC', 'EPIPE', 'EEXIST', 'ENOTDIR',
+    'EISDIR', 'EINVAL', 'EAGAIN', 'EAI_AGAIN',
+  ]);
+  for (const m of text.matchAll(/\b(E[A-Z][A-Za-z0-9_]{2,})\b/g)) {
+    if (!ERRNO_WORDS.has(m[1] as string)) {
+      out.errorName = m[1];
+      break;
+    }
+  }
 
   const looksLikeAbort =
-    f.name === 'TransactionAbortError' ||
-    /\bMoveAbort\b/.test(text) ||
+    f.names.includes('TransactionAbortError') ||
+    // Bare "MoveAbort" mentions (docs/unsupported-mode errors) are not
+    // aborts; require the tuple form or the SDK description shape.
+    /\bMoveAbort\(/.test(text) ||
+    /\bMove abort in 0x[0-9a-fA-F]+::/.test(text) ||
     /\btransaction aborted\b/i.test(text) ||
     /\babort(?:ed)?\s+(?:with\s+)?code\b/i.test(text) ||
     abortDetails !== undefined;
@@ -328,11 +423,12 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
   const f = flatten(err);
   const text = haystack(f);
   const msg = f.message;
+  const hasName = (...names: string[]) => names.some((n) => f.names.includes(n));
 
   // 1. Mainnet refusal — safety boundary, checked before everything else so
   //    no other pattern (seed/abort words in its text) can reclassify it.
   if (
-    f.name === 'MainnetRefusalError' ||
+    hasName('MainnetRefusalError') ||
     /refuses non-loopback|non-loopback RPC/i.test(text)
   ) {
     return make(
@@ -350,6 +446,80 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
         '// …or omit rpcUrl and let createFork start/own the fork itself.',
       ].join('\n'),
     );
+  }
+
+  // 1b. Pre-classified CLI errors: the thrower already assigned the exit
+  //     code, so message patterns below must not reclassify it (a usage
+  //     error mentioning a busy port is still usage). Restricted to the
+  //     CLI error names — a stray `exitCode` field (child process, …)
+  //     is not a classification. Exit 4 is seed-or-abort; the category
+  //     follows the message so the fix is not a seed snippet for an abort.
+  if (
+    hasName('CliError', 'PublishError') &&
+    f.exitCode !== undefined &&
+    f.exitCode >= 1 &&
+    f.exitCode <= 4
+  ) {
+    const category: ErrorCategory =
+      f.exitCode === 4
+        ? /abort/i.test(text)
+          ? 'abort'
+          : 'seed'
+        : ((Object.keys(CATEGORY_EXIT_CODE) as ErrorCategory[]).find(
+            (c) => CATEGORY_EXIT_CODE[c] === f.exitCode,
+          ) as ErrorCategory);
+    return make(category, msg, defaultFix(category));
+  }
+
+  // 1c. Typed validation errors: the class name is structured truth and
+  //     beats message patterns (their text may mention seeds/aborts).
+  if (
+    hasName(
+      'InvalidSeedError',
+      'InvalidMoveTargetError',
+      'InvalidPtbArgumentError',
+      'SupersededPackageError',
+    ) ||
+    (hasName('DealError') && f.codes.some((c) => c.startsWith('invalid-')))
+  ) {
+    return make(
+      'usage',
+      msg,
+      [
+        'The value named in the message is malformed for the fork API — fix it',
+        'at the call site (the message gives the expected shape), then re-run.',
+        'forksui --help',
+      ].join('\n'),
+    );
+  }
+  if (hasName('UnseededAddressError') || f.codes.includes('UNSEEDED_ADDRESS')) {
+    const id = firstId(text);
+    return make(
+      'seed',
+      msg,
+      [
+        'Balance reads are seed-bounded: an unseeded address would read empty,',
+        'so the proxy refuses instead of reporting a false zero.',
+        '',
+        seedSnippet({ addresses: [id ?? '0x<address>'] }),
+      ].join('\n'),
+    );
+  }
+  if (hasName('DealError')) {
+    // Remaining DealError code is no-viable-strategy: funding/seed scope.
+    return make(
+      'seed',
+      msg,
+      [
+        'deal() could not fund from any strategy — seed a funded whale (or a',
+        'TreasuryCap owner for minting) at fork start:',
+        '',
+        seedSnippet({ addresses: ['0x<funded-address>'], whale: '0x<funded-address>' }),
+      ].join('\n'),
+    );
+  }
+  if (hasName('BalanceProxyUnavailableError')) {
+    return make('infra', msg, defaultFix('infra'));
   }
 
   // 2. Missing / unusable engine binary.
@@ -372,16 +542,46 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
       ].join('\n'),
     );
   }
-  if (f.errno === 'EACCES' || /permission denied/i.test(text)) {
-    const path = /(?:^|\s)(\/[^\s:'"]*sui-fork[^\s:'"]*)/.exec(text)?.[1];
+  if (f.errno === 'EACCES' || f.errno === 'EPERM' || /permission denied/i.test(text)) {
+    // Only blame the engine binary when the error actually names it —
+    // a permission failure writing forksui.toml / .forksui/data / a report
+    // must not send the user to chmod the binary.
+    if (/sui-fork|engine binary|spawn/i.test(text)) {
+      const path = /(?:^|\s)(\/[^\s:'"]*sui-fork[^\s:'"]*)/.exec(text)?.[1];
+      return make(
+        'infra',
+        msg,
+        [
+          '# The engine binary exists but is not executable. Fix the bit, or re-pull:',
+          path ? `chmod +x ${path}` : 'chmod +x .forksui/bin/sui-fork',
+          'forksui engine pull',
+          'forksui doctor',
+        ].join('\n'),
+      );
+    }
     return make(
       'infra',
       msg,
       [
-        '# The engine binary exists but is not executable. Fix the bit, or re-pull:',
-        path ? `chmod +x ${path}` : 'chmod +x .forksui/bin/sui-fork',
-        'forksui engine pull',
+        '# Permission denied on the path named above (not the engine binary).',
+        '# Check ownership/mode of that path and its parent directory:',
+        'ls -ld . .forksui forksui.toml 2>/dev/null',
+        '# Fix ownership (sudo chown -R "$(whoami)" .forksui) or run from a',
+        '# directory you own, then retry. Do not chmod the engine binary.',
         'forksui doctor',
+      ].join('\n'),
+    );
+  }
+  if (f.errno === 'ENOSPC' || /no space left on device/i.test(text)) {
+    return make(
+      'infra',
+      msg,
+      [
+        '# Disk full — the fork data dir grows with every checkpoint/write.',
+        'df -h .',
+        'du -sh .forksui/data 2>/dev/null',
+        '# Free space, or move the data dir aside and start fresh:',
+        'forksui stop && mv .forksui/data .forksui/data.bak && forksui start',
       ].join('\n'),
     );
   }
@@ -391,12 +591,15 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
     f.errno === 'EADDRINUSE' ||
     /address already in use|port .* (?:is )?in use|\b\d{1,5} is in use by another process/i.test(text)
   ) {
-    const port =
+    const rawPort =
       /127\.0\.0\.1:(\d{1,5})/.exec(text)?.[1] ??
       /\bport[:\s]+(\d{1,5})\b/i.exec(text)?.[1] ??
       /\b(\d{1,5}) is in use by another process/i.exec(text)?.[1] ??
       '9000';
-    const nextPort = Math.min(Number(port) + 1, 65535);
+    const portNum = Number(rawPort);
+    const port = portNum >= 1 && portNum <= 65535 ? rawPort : '9000';
+    // Never suggest the taken port itself (65535 + 1 must wrap, not clamp).
+    const nextPort = Number(port) >= 65535 ? 9000 : Number(port) + 1;
     return make(
       'infra',
       msg,
@@ -404,9 +607,10 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
         `# Port ${port} is taken — either a fork is already running there, or another process is.`,
         'forksui status        # if this is your fork, just use it',
         'forksui stop          # stop the fork holding the port, then retry',
-        `lsof -nP -iTCP:${port} -sTCP:LISTEN   # who else holds it (ss -ltnp on Linux)`,
+        `lsof -nP -iTCP:${port} -sTCP:LISTEN   # who else holds it (ss -ltnp on Linux, netstat -ano on Windows)`,
         '',
-        '# …or move this fork to a free port in forksui.toml:',
+        '# …or move this fork to a free port in forksui.toml',
+        '# (replace the existing port line — a second one is a duplicate-key error):',
         `port = ${nextPort}`,
       ].join('\n'),
     );
@@ -439,11 +643,12 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
     );
   }
   if (
-    f.name === 'AssertionError' ||
+    hasName('AssertionError', 'ImpactAssertionError') ||
     // expectObject "not found on fork" is a seed-scope failure (branch 6),
     // not an assertion mismatch — let it fall through.
-    (/\bexpect(?:Balance|Event|Object):/.test(text) &&
+    (/\bexpect(?:Balance|Event|Object|Emit|Drain|Bricked|Frozen|Works)[A-Za-z]*:/.test(text) &&
       !/object .* not found on fork/i.test(text)) ||
+    /\bassertEqual failed\b/.test(text) ||
     /\bassertion failed\b/i.test(text)
   ) {
     return make(
@@ -520,7 +725,7 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
 
   // 7. Usage: config, CLI parsing, bad values, missing paths.
   if (
-    f.name === 'ConfigError' ||
+    hasName('ConfigError') ||
     /^forksui\.toml:/m.test(text) ||
     /unknown (?:option|command)|needs a value|takes no value|must be an integer/i.test(text) ||
     /no such (?:file|directory)/i.test(text) ||
@@ -536,7 +741,7 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
         'forksui test tests/        # directory of *.fork.js tests',
         'forksui run <file.fork.js>',
       );
-    } else if (/forksui\.toml|ConfigError/.test(`${f.name} ${text}`)) {
+    } else if (/forksui\.toml|ConfigError/.test(text)) {
       lines.push(
         '# forksui.toml is flat — only these keys, no [sections]:',
         'network = "mainnet"',
@@ -555,7 +760,8 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
     return make('usage', msg, lines.join('\n'));
   }
 
-  // 8. Fork not running / connection refused.
+  // 8. Fork not running / connection refused / network failure. The errno
+  //    usually hides in the cause chain of a bare `fetch failed`.
   if (
     f.errno === 'ECONNREFUSED' ||
     /fork is not running|not running — run|connection refused/i.test(text)
@@ -569,6 +775,43 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
         'forksui status',
         '',
         '# Still failing? Diagnose binary, config and port in one pass:',
+        'forksui doctor',
+      ].join('\n'),
+    );
+  }
+  if (
+    f.codes.some((c) =>
+      ['ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'].includes(c),
+    ) ||
+    /fetch failed|socket hang up|network (?:error|unreachable)/i.test(text)
+  ) {
+    return make(
+      'infra',
+      msg,
+      [
+        '# Network failure reaching the fork or an upstream checkpoint source.',
+        '# If the target was the local fork, it is probably down or on another port:',
+        'forksui status',
+        'forksui start',
+        '# If it was an upstream fetch (engine pull / checkpoint), check DNS/proxy',
+        '# connectivity and retry — do not point the SDK at a mainnet fullnode.',
+        'forksui doctor',
+      ].join('\n'),
+    );
+  }
+  if (
+    f.codes.some((c) => c === 'ERR_MODULE_NOT_FOUND' || c === 'MODULE_NOT_FOUND') ||
+    /cannot find module/i.test(text)
+  ) {
+    return make(
+      'infra',
+      msg,
+      [
+        '# A module failed to load. If the missing path is under dist/, the',
+        '# package is unbuilt or partially built — rebuild it:',
+        'npm run build',
+        '# If it is an import in your own test/script, fix that import path or',
+        '# install the dependency, then re-run.',
         'forksui doctor',
       ].join('\n'),
     );
@@ -623,11 +866,18 @@ export function classifyError(err: unknown, opts: ClassifyOptions = {}): Classif
     );
   }
 
-  // 11. Pre-classified CliError-style exit code: trust it, still give a fix.
+  // 11. Pre-classified exit code from an unnamed thrower: trust the code,
+  //     still give a fix. Exit 4 is seed-or-abort — pick by message so an
+  //     abort does not get a seed snippet (or vice versa).
   if (f.exitCode !== undefined && f.exitCode >= 1 && f.exitCode <= 4) {
-    const category = (Object.keys(CATEGORY_EXIT_CODE) as ErrorCategory[]).find(
-      (c) => CATEGORY_EXIT_CODE[c] === f.exitCode,
-    ) as ErrorCategory;
+    const category: ErrorCategory =
+      f.exitCode === 4
+        ? /abort/i.test(text)
+          ? 'abort'
+          : 'seed'
+        : ((Object.keys(CATEGORY_EXIT_CODE) as ErrorCategory[]).find(
+            (c) => CATEGORY_EXIT_CODE[c] === f.exitCode,
+          ) as ErrorCategory);
     return make(category, msg, defaultFix(category));
   }
 
@@ -654,8 +904,14 @@ function defaultFix(category: ErrorCategory): string {
     case 'test':
       return 'forksui status   # confirm pin/seeds, then re-run the single failing test';
     case 'seed':
-    case 'abort':
       return seedSnippet({ addresses: ['0x<address>'] });
+    case 'abort':
+      return [
+        'The transaction aborted on the fork. Resolve the abort code against',
+        'the aborting module (codes are module-local), check seeded state and',
+        'inputs at the pinned checkpoint, or assert it with t.expectAbort(...).',
+        'forksui status',
+      ].join('\n');
     default:
       return [
         'forksui doctor',

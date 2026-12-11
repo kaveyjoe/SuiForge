@@ -1,19 +1,36 @@
 # Attacker package template
 
-Placeholder Move package for ForkSUI proof-of-concept exploits: copy this
-directory, rename the package, and put your exploit entry points in
-`sources/attacker.move` (flash-loan receiver, fake-coin minter, callback
-wrapper, …). The package is meant to interact, across multiple
-transactions, with real mainnet protocol objects on a checkpoint-pinned
-fork.
+Starting point for a ForkSUI proof-of-concept exploit package: copy this
+directory, rename the package in `Move.toml`, and put your exploit entry
+points in `sources/attacker.move` (flash-loan receiver, fake-coin minter,
+callback wrapper, …). The package is meant to interact, across multiple
+transactions, with forked mainnet protocol objects at a pinned checkpoint.
+For ready-made shapes, see the sibling templates:
+[`../flash-loan/`](../flash-loan/) and [`../fake-coin/`](../fake-coin/).
 
 > Exact state, exact execution — not exact network, time, randomness, or economics.
 
-## Status in ForkSUI 0.1.0 — read before publishing anything
+## Publish onto the fork (supported in 0.1.0)
 
-Attacker-package publish/upgrade is **not yet a first-class ForkSUI
-subsystem** in 0.1.0. This directory is a placeholder template, not a
-working publish flow.
+Publish-on-fork is a first-class ForkSUI flow, executed end-to-end in
+`examples/move-counter`:
+
+```sh
+# fork running, publisher address seeded at fork start
+forksui publish templates/attacker-package --as <seeded-addr>
+```
+
+Or from a fork test, via the SDK (`publishPackage` from `forksui/move`) —
+that is how `examples/move-counter/counter.fork.js` does it, and it keeps
+publish inside the taint journal so the stamp can see it. Either way the
+build is compiler-only (`sui move build`; `sui` CLI on PATH or
+`FORKSUI_SUI=/path/to/sui`), the Publish PTB is submitted by ForkSUI, and
+the record lands in `.forksui/Pub.fork.toml` only.
+
+Honest limits: upgrade helpers are unit-tested but have no live e2e yet,
+and custom upgrade policies are not supported. If your PoC needs an
+upgrade, say so in the report and treat the result as unproven until it
+runs.
 
 **Never run `sui client publish` (or `sui client upgrade`) against a
 fork.** The fork keeps mainnet chain identity, so the Sui CLI believes the
@@ -21,11 +38,7 @@ fork *is* mainnet and can overwrite your real `Published.toml` `[mainnet]`
 entry — corrupting your mainnet deployment records while you think you
 are only touching a local fork. The same replay hazard is why ForkSUI
 refuses non-loopback RPC endpoints and never loads real keystore keys.
-
-Until the publish subsystem lands, structure PoCs as PTBs from the SDK
-(`fork.as(...)` / `fork.ephemeral()` + `Transaction.moveCall`) against the
-real mainnet packages already on the fork, and keep this template for the
-exploit logic you will publish once publish/upgrade is supported.
+Never point real keys at a fork.
 
 ## Layout
 
@@ -37,15 +50,35 @@ attacker-package/
     └── attacker.move    # placeholder module — replace with exploit code
 ```
 
+No git dependency: with edition 2024 the Sui framework (0x1/0x2) is an
+implicit compiler-bundled dependency, so builds work offline against the
+mainnet framework addresses. Add a dependency only for a target protocol
+package you must call by type, pinned to its mainnet package ID.
+
+## Writing the PoC around this package
+
+- Publish and create attacker state in the **setup** phase
+  (`fork.phase('setup')`); switch to `fork.phase('exploit')` for the
+  sequence anyone could run. The stamp reads the taint journal:
+  cheatcodes in setup stamp 🟡 YELLOW, privileged steps inside the
+  exploit stamp 🔴 RED, a clean permissionless exploit stamps 🟢 GREEN.
+- Assert impact from object/balance state (`expectBalance`,
+  `expectDrain`, `expectFrozen`, …), not from "the call didn't abort".
+- Seed every object/address the package enumerates or reads balances
+  for, at fork start; unseeded enumeration is silently empty.
+
 ## Fidelity reminders for attacker packages
 
 - Impersonation manufactures consent: if your exploit only works as an
   impersonated UpgradeCap/multisig/timelock holder, that is privileged
-  setup or a watermarked exploit step in the report — not a permissionless
-  finding.
+  setup or a watermarked exploit step in the report — not a
+  permissionless finding.
 - Warp moves the Clock only; epoch-gated logic (rewards, validator
   rotation, Walrus epoch) cannot be proven by warp.
 - Randomness (`0x8`) on the fork has no DKG: a fork "win" proves the
   payout path, not exploitability.
-- Seed every object/address your package enumerates or reads balances
-  for; unseeded enumeration is silently empty.
+- Validator/staking economics on the fork are artifacts of a fictional
+  one-validator set.
+- The published package ID, versions, and digests are fork-local
+  artifacts. This list is a reminder, not the full contract — see the
+  root README's non-guarantees before filing anything.

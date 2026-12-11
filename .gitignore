@@ -7,3 +7,11 @@ coverage/
 examples/**/build/
 **/.forksui/
 *.tgz
+templates/**/build/
+tests/**/build/
+.env
+.env.*
+!.env.example
+.npmrc
+.vscode/
+.idea/

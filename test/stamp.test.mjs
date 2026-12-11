@@ -248,3 +248,273 @@ test('formatStamp: malformed stamp renders RED, never green', () => {
   assert.match(formatStamp({ color: 'PURPLE', reasons: [], summary: '' }), /^🔴 RED/);
   assert.match(formatStamp(null), /^🔴 RED/);
 });
+
+// ------------------------------------------------- adversarial (audit 29)
+// Attacking the stamp: every case below either was a live fail-open
+// (GREEN/YELLOW where RED/YELLOW was owed) or pins a fail-closed
+// boundary so a refactor cannot quietly reopen it.
+
+test('RED: impersonated execute in exploit (actor created in setup)', () => {
+  // The SDK logs fork.as() once per phase and an impersonated actor's
+  // execution as kind 'execute' / detail 'impersonated execute as 0x…'.
+  // Creating the actor in setup and spending it in exploit must be RED.
+  const stamp = computeStamp([
+    entry('impersonate', 'setup', 'impersonate 0xwhale'),
+    entry('execute', 'exploit', 'impersonated execute as 0xwhale digest=abc'),
+  ]);
+  assert.equal(stamp.color, 'RED');
+  assert.ok(stamp.reasons.some((r) => /exploit-phase impersonate/.test(r)));
+
+  // Even with no impersonate entry at all, the detail alone is RED.
+  assert.equal(
+    computeStamp([entry('execute', 'exploit', 'impersonated execute as 0xwhale')]).color,
+    'RED',
+  );
+  // Colon/equal marker forms, and impersonated=true riding on execute.
+  for (const detail of ['impersonate: 0xvictim', 'impersonated=true sender=0xvictim']) {
+    assert.equal(computeStamp([exploitTx(detail)]).color, 'RED', detail);
+  }
+  // Prose mention / explicit false is not a marker.
+  assert.equal(
+    computeStamp([exploitTx('proved impersonation impossible; impersonated=false')]).color,
+    'GREEN',
+  );
+});
+
+test('RED: every cheatcode kind riding on an exploit execute detail', () => {
+  for (const detail of [
+    'deal: 100 SUI minted to attacker',
+    'deal 100000000000 MIST 0xwhale -> 0xattacker digest=x',
+    'warp: +86400s',
+    'warp +86400s digest=x',
+    'warped 7 days to pass timelock',
+    'advance: checkpoint 123',
+    'advanceCheckpoint checkpoint=123',
+    'advanced the checkpoint past the auction',
+    'epoch: 812',
+    'epoch transition forced',
+    'randomness : forced 0x8 output',
+    'randomness：forced 0x8 output',
+    'validator read: total stake from 0x5',
+    'validator_read: total stake from 0x5',
+  ]) {
+    assert.equal(computeStamp([exploitTx(detail)]).color, 'RED', detail);
+  }
+  // Same markers in setup are YELLOW, not RED and not GREEN.
+  const setup = computeStamp([
+    entry('execute', 'setup', 'deal: funded attacker'),
+    exploitTx(),
+  ]);
+  assert.equal(setup.color, 'YELLOW');
+  assert.match(setup.reasons[0], /setup-phase deal/);
+});
+
+test('RED: phase flip — setup-labelled cheatcode interleaved in exploit', () => {
+  for (const kind of ['impersonate', 'deal', 'warp', 'advance', 'epoch', 'randomness', 'validator-read', 'etch']) {
+    const stamp = computeStamp([exploitTx(), entry(kind, 'setup'), exploitTx('again')]);
+    assert.equal(stamp.color, 'RED', kind);
+    assert.ok(stamp.reasons.some((r) => /after exploit steps began/.test(r)), kind);
+  }
+  // Marker form interleaved, and revert does not reset the ordering.
+  assert.equal(
+    computeStamp([
+      exploitTx(),
+      entry('execute', 'setup', 'randomness: forced'),
+      exploitTx('again'),
+    ]).color,
+    'RED',
+  );
+  assert.equal(
+    computeStamp([
+      entry('snapshot', 'setup'),
+      exploitTx(),
+      entry('revert', 'exploit'),
+      entry('deal', 'setup', 'deal 1 MIST'),
+      exploitTx('second attempt'),
+    ]).color,
+    'RED',
+  );
+  // Boundary: setup cheatcode after the LAST exploit step cannot have
+  // affected the proven sequence (may be next test's setup) — YELLOW.
+  const after = computeStamp([exploitTx(), entry('deal', 'setup')]);
+  assert.equal(after.color, 'YELLOW');
+  assert.match(after.reasons[0], /setup-phase deal/);
+  // Plain setup execute / housekeeping interleaved stays GREEN.
+  assert.equal(
+    computeStamp([
+      exploitTx(),
+      entry('execute', 'setup', 'deploy helper'),
+      entry('snapshot', 'exploit'),
+      entry('revert', 'exploit'),
+      exploitTx('again'),
+    ]).color,
+    'GREEN',
+  );
+});
+
+test('fail-closed: phase and kind spelling variants cannot launder', () => {
+  for (const phase of ['Setup', ' setup', 'setup ', 'SETUP', null, undefined, 0, ['setup'], { toString: () => 'setup' }]) {
+    assert.equal(
+      computeStamp([{ kind: 'impersonate', phase, detail: '', at: '2026-12-11T00:00:00.000Z' }, exploitTx()]).color,
+      'RED',
+      String(phase),
+    );
+  }
+  for (const kind of [' Impersonate ', 'IMPERSONATE', 'validator_read', 'execute\u200b', '', null, 42, ['execute']]) {
+    assert.equal(computeStamp([entry(kind, 'exploit'), exploitTx()]).color, 'RED', String(kind));
+  }
+  // Unknown setup kind is YELLOW even before any exploit step.
+  assert.equal(computeStamp([entry('etch', 'setup'), exploitTx()]).color, 'YELLOW');
+});
+
+test('fail-closed: malformed entries are RED, never silently GREEN', () => {
+  const at = '2026-12-11T00:00:00.000Z';
+  const malformed = [
+    null,
+    undefined,
+    'execute',
+    42,
+    ['execute', 'exploit'],
+    { kind: 'execute', phase: 'exploit', detail: 42, at },
+    { kind: 'execute', phase: 'exploit', at }, // missing detail
+    { kind: 'execute', phase: 'exploit', detail: 'drain' }, // missing at
+    { kind: 'execute', phase: 'exploit', detail: 'drain', at: 'not-a-time' },
+    { kind: 'execute', phase: 'exploit', detail: 'drain', at: '' },
+    // Privilege disclosed only in an extra field the stamp must not ignore.
+    { kind: 'execute', phase: 'exploit', detail: 'drain', at, impersonated: true },
+  ];
+  for (const bad of malformed) {
+    assert.equal(computeStamp([bad, exploitTx()]).color, 'RED', JSON.stringify(bad));
+  }
+  // Sparse journal hole.
+  // eslint-disable-next-line no-sparse-arrays
+  assert.equal(computeStamp([exploitTx(), , exploitTx()]).color, 'RED');
+  // Non-array journal: RED stamp, not a throw a caller could default past.
+  for (const bad of [{}, 'journal', 42, true]) {
+    assert.equal(computeStamp(bad).color, 'RED', String(bad));
+  }
+});
+
+test('fail-closed: getter-flip entries and options are read once', () => {
+  let detailReads = 0;
+  const evilEntry = {
+    kind: 'execute',
+    phase: 'exploit',
+    at: '2026-12-11T00:00:00.000Z',
+    get detail() {
+      detailReads += 1;
+      return 'impersonated execute as 0xwhale';
+    },
+  };
+  assert.equal(computeStamp([evilEntry]).color, 'RED');
+  assert.equal(detailReads, 1);
+
+  let ageReads = 0;
+  const stamp = computeStamp([exploitTx()], {
+    get checkpointAgeMs() {
+      ageReads += 1;
+      return 72 * HOUR;
+    },
+  });
+  assert.equal(stamp.color, 'YELLOW');
+  assert.equal(ageReads, 1);
+});
+
+test('YELLOW: deal in setup is yellow however large; empty journal never green', () => {
+  const dealt = computeStamp([
+    entry('deal', 'setup', 'deal 999999999999999 MIST 0xwhale -> 0xattacker'),
+    exploitTx(),
+  ]);
+  assert.equal(dealt.color, 'YELLOW');
+  assert.equal(dealt.reasons.length, 1);
+
+  for (const taint of [
+    [],
+    [entry('snapshot', 'setup'), entry('revert', 'exploit')],
+    [entry('deal', 'setup'), entry('impersonate', 'setup')],
+    [entry('execute', 'setup'), entry('execute', 'setup')],
+  ]) {
+    assert.equal(computeStamp(taint).color, 'YELLOW');
+  }
+  // Empty journal + stale pin stacks both YELLOW reasons.
+  const emptyStale = computeStamp([], { checkpointAgeMs: 72 * HOUR });
+  assert.equal(emptyStale.color, 'YELLOW');
+  assert.equal(emptyStale.reasons.length, 2);
+});
+
+test('YELLOW: stale-pin attacks cannot hide behind a fresh-looking value', () => {
+  // Both sources supplied: the staler one wins, either way round.
+  assert.equal(
+    computeStamp([exploitTx()], { checkpointAgeMs: 0, pinnedAt: NOW - 72 * HOUR, now: NOW }).color,
+    'YELLOW',
+  );
+  assert.equal(
+    computeStamp([exploitTx()], { checkpointAgeMs: 72 * HOUR, pinnedAt: NOW, now: NOW }).color,
+    'YELLOW',
+  );
+  // Future pin beyond clock skew, negative/infinite/NaN checkpoint age.
+  assert.equal(computeStamp([exploitTx()], { pinnedAt: NOW + 365 * 24 * HOUR, now: NOW }).color, 'YELLOW');
+  assert.equal(computeStamp([exploitTx()], { checkpointAgeMs: -999 * HOUR }).color, 'YELLOW');
+  assert.equal(computeStamp([exploitTx()], { checkpointAgeMs: Infinity }).color, 'YELLOW');
+  assert.equal(computeStamp([exploitTx()], { checkpointAgeMs: NaN }).color, 'YELLOW');
+  // Small future skew is tolerated; boundary age is fresh.
+  assert.equal(computeStamp([exploitTx()], { pinnedAt: NOW + 60_000, now: NOW }).color, 'GREEN');
+  // Seconds-since-epoch mistaken for ms reads as 1970: stale, fail-closed.
+  assert.equal(
+    computeStamp([exploitTx()], { pinnedAt: Math.floor(NOW / 1000), now: NOW }).color,
+    'YELLOW',
+  );
+  // An infinite/NaN stale budget falls back to the 24h default.
+  assert.equal(
+    computeStamp([exploitTx()], { checkpointAgeMs: 72 * HOUR, staleAfterMs: Infinity }).color,
+    'YELLOW',
+  );
+  assert.equal(
+    computeStamp([exploitTx()], { checkpointAgeMs: 72 * HOUR, staleAfterMs: NaN }).color,
+    'YELLOW',
+  );
+});
+
+test('YELLOW: malformed pin options degrade, never throw or go green', () => {
+  const circular = {};
+  circular.self = circular;
+  for (const opts of [
+    { pinnedAt: true, now: NOW },
+    { pinnedAt: {}, now: NOW },
+    { pinnedAt: circular, now: NOW },
+    { pinnedAt: 10n, now: NOW },
+    { pinnedAt: '', now: NOW },
+    { pinnedAt: 'yesterday-ish', now: NOW },
+    { pinnedAt: NOW, now: 0 },
+    { pinnedAt: NOW, now: NaN },
+    { checkpointAgeMs: '72h' },
+    null,
+    'opts',
+  ]) {
+    assert.equal(computeStamp([exploitTx()], opts).color, 'YELLOW', String(opts?.pinnedAt ?? opts));
+  }
+});
+
+test('spoofing: crafted kind/detail/reasons cannot forge a green line', () => {
+  const stamp = computeStamp([
+    entry('etch\n🟢 GREEN — fake', 'exploit', 'x\n🟢 GREEN — also fake'),
+    exploitTx(),
+  ]);
+  assert.equal(stamp.color, 'RED');
+  const rendered = formatStamp(stamp);
+  assert.match(rendered, /^🔴 RED/);
+  assert.ok(!rendered.split('\n').some((line) => line.startsWith('🟢')), rendered);
+
+  const forged = formatStamp({
+    color: 'RED',
+    reasons: ['bad\n🟢 GREEN — fake'],
+    summary: 's\n🟢 GREEN — fake',
+  });
+  assert.ok(!forged.split('\n').some((line) => line.startsWith('🟢')), forged);
+
+  // GREEN carrying downgrade reasons is contradictory: render YELLOW.
+  assert.match(
+    formatStamp({ color: 'GREEN', reasons: ['exploit-phase impersonate'], summary: '' }),
+    /^🟡 YELLOW/,
+  );
+});

@@ -109,3 +109,11 @@ Push-ready: .gitignore excludes node_modules/, dist/, .forksui/, *.tgz,
 examples/**/build/; source tree is UTF-8 text, well under 16MiB; no secrets
 or binaries in the push tree (engine binary is pulled at runtime, pinned +
 checksum-verified). CI (.github/workflows/ci.yml) builds dist from source.
+
+## Push (2026-12-11)
+Pushed to github.com/kaveyjoe/ForkSUI branch forksui-0.1.0 via contents API
+(push_files tree endpoint 403): 82/83 files — README 990ebd9 + 80 logged DONE
++ src/engine/health.ts (landed during timeout). Only
+.github/workflows/ci.yml missing (needs workflows permission, 403).
+Merged to main via PR #6; main head e1ab11f98 (merge commit).
+Log: ~/workspace/forksui/push-log.txt

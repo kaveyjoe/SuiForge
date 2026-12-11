@@ -10,15 +10,25 @@ import { test } from 'node:test';
 import {
   SupersededPackageError,
   UPGRADE_POLICY,
+  UpgradeError,
   assertLatest,
   buildUpgradeTx,
+  callTarget,
+  checkPackageId,
+  classifyUpgradeError,
   createPackageHandle,
   handleFromPublish,
+  inspectUpgradeCap,
   isLatest,
   normalizePackageId,
+  parseUpgradeCapObject,
   parseUpgradeEffects,
+  policyName,
+  syncHandleFromCap,
   typeId,
+  upgradeEffectsFailure,
   upgradePackage,
+  warnIfSuperseded,
 } from '../dist/move/upgrade.js';
 
 const ACTOR = '0xc69be1643c03894535d653664282da5ef18ecce0c996c634d2cf012f0c66eb6f';
@@ -276,4 +286,310 @@ test('assertLatest type context + typeId: type identity stays at originalId', ()
   );
   // ...while that same original-based string is wrong as a call target.
   assert.throws(() => assertLatest(handle, ORIG), /SUPERSEDED/);
+});
+
+// --- Engineer 25/30 hardening ------------------------------------------------
+
+const OTHER = `0x${'11'.repeat(32)}`;
+
+function capBcs(packageId, version, policy) {
+  const buf = Buffer.alloc(73);
+  Buffer.from(CAP.slice(2), 'hex').copy(buf, 0);
+  Buffer.from(packageId.slice(2), 'hex').copy(buf, 32);
+  buf.writeBigUInt64LE(BigInt(version), 64);
+  buf[72] = policy;
+  return new Uint8Array(buf);
+}
+
+function forkWithCap(capObj) {
+  return {
+    rpcUrl: 'http://127.0.0.1:19000',
+    client: { core: { getObjects: async () => ({ objects: [capObj] }) } },
+    logJournal: () => {},
+    status: async () => ({ forkedAtCheckpoint: 1 }),
+  };
+}
+const goodCap = (over = {}) => ({
+  id: CAP,
+  type: '0x2::package::UpgradeCap',
+  owner: { address: ACTOR },
+  content: Promise.resolve(capBcs(ORIG, 1, 0)),
+  ...over,
+});
+
+test('hardening: handle/typeId/callTarget validation', () => {
+  assert.throws(() => createPackageHandle(ORIG, ORIG), /equals a package id/);
+  assert.throws(() => createPackageHandle(`0x${'0'.repeat(64)}`, CAP), /zero id/);
+  assert.throws(() => createPackageHandle(ORIG, CAP, ORIG, 0), /version must be/);
+  const h = handleFromPublish({ packageId: ORIG, upgradeCapId: CAP });
+  h.history = ['not-hex'];
+  assert.throws(() => assertLatest(h, ORIG), /invalid package\/object id/);
+  h.history = [];
+  assert.throws(() => typeId(h, 'counter::evil', 'Counter'), /invalid Move module/);
+  assert.throws(() => typeId(h, 'counter', 'Counter<T>'), /invalid Move struct/);
+  const h2 = createPackageHandle(ORIG, CAP, V2, 2);
+  assert.equal(callTarget(h2, 'counter', 'increment'), `${V2}::counter::increment`);
+  assert.throws(() => assertLatest(h2, V2, { context: 'yolo' }), /context must be/);
+});
+
+test('hardening: checkPackageId / warnIfSuperseded statuses', () => {
+  const h = createPackageHandle(ORIG, CAP, V3, 3);
+  h.history = [V2];
+  assert.equal(checkPackageId(h, V3).status, 'latest');
+  assert.equal(checkPackageId(h, ORIG).status, 'original');
+  assert.match(checkPackageId(h, ORIG).message, /SUPERSEDED as a Move-call target/);
+  assert.equal(checkPackageId(h, V2).status, 'superseded');
+  assert.equal(checkPackageId(h, OTHER).status, 'unknown');
+  assert.equal(checkPackageId(h, `${V2}::counter::increment`).status, 'superseded');
+  const w = [];
+  assert.equal(warnIfSuperseded(h, V2, (m) => w.push(m)), false);
+  assert.match(w[0], /SUPERSEDED/);
+  assert.equal(warnIfSuperseded(h, V3, (m) => w.push(m)), true);
+  // History entry stays superseded even in a hand-built rolled-back handle.
+  const rolled = createPackageHandle(ORIG, CAP, ORIG, 1);
+  rolled.history = [V2];
+  assert.throws(
+    () => assertLatest(rolled, V2),
+    (e) => e instanceof SupersededPackageError && e.superseded === true,
+  );
+});
+
+test('hardening: strict policy/digest/modules/dependencies', () => {
+  const h = handleFromPublish({ packageId: ORIG, upgradeCapId: CAP });
+  assert.throws(() => buildUpgradeTx(h, BUILT, { policy: 1 }), /policy byte must be 0/);
+  assert.throws(() => buildUpgradeTx(h, BUILT, { policy: 255 }), /policy byte must be 0/);
+  assert.equal(policyName(128), 'additive');
+  assert.throws(() => buildUpgradeTx(h, { ...BUILT, digest: [1, 2, 3] }), /32-byte/);
+  assert.throws(
+    () => buildUpgradeTx(h, { ...BUILT, digest: `${'ab'.repeat(16)}zz` }),
+    /malformed/,
+  );
+  assert.throws(() => buildUpgradeTx(h, { ...BUILT, modules: ['!!!'] }), /base64/);
+  assert.throws(() => buildUpgradeTx(h, { ...BUILT, modules: [''] }), /base64/);
+  assert.throws(
+    () => buildUpgradeTx(h, { ...BUILT, dependencies: ['nope'] }),
+    /invalid package\/object id/,
+  );
+  assert.throws(
+    () => buildUpgradeTx(h, { ...BUILT, dependencies: [ORIG] }),
+    /contains this package itself/,
+  );
+  // Dependencies normalized + deduped in the PTB.
+  const tx = buildUpgradeTx(h, { ...BUILT, dependencies: ['0x1', '0x01', '0x2'] });
+  assert.deepEqual(tx.getData().commands[1].Upgrade.dependencies, [
+    normalizePackageId('0x1'),
+    normalizePackageId('0x2'),
+  ]);
+});
+
+test('hardening: classifyUpgradeError codes, original preserved', () => {
+  const h = handleFromPublish({ packageId: ORIG, upgradeCapId: CAP });
+  const cases = [
+    ['MoveAbort 0x2::package ETooPermissive', 'too-permissive'],
+    ['Package upgrade incompatible: struct layout changed', 'incompatible'],
+    ['upgrade ticket digest mismatch', 'digest-mismatch'],
+    ['object not owned by sender', 'cap-not-owned'],
+    ['ObjectNotFound: object does not exist', 'cap-not-found'],
+    ['linkage error: dependency package not found', 'linkage'],
+    ['InsufficientGas', 'gas'],
+    ['something entirely novel', 'execution'],
+  ];
+  for (const [raw, code] of cases) {
+    const e = classifyUpgradeError(new Error(raw), { handle: h, capPolicy: 128 });
+    assert.ok(e instanceof UpgradeError, raw);
+    assert.equal(e.code, code, raw);
+    assert.ok(e.message.includes(raw), 'original preserved');
+    assert.ok(e.hint.length > 20);
+    assert.equal(e.cause.message, raw);
+  }
+  assert.match(
+    classifyUpgradeError(new Error('ETooPermissive'), { capPolicy: 128 }).hint,
+    /policy: 'additive'/,
+  );
+  const already = new UpgradeError('gas', 'x', 'y');
+  assert.equal(classifyUpgradeError(already), already);
+});
+
+test('hardening: parseUpgradeCapObject BCS + JSON shapes, inspect, sync', async () => {
+  const bcs = await parseUpgradeCapObject(goodCap(), CAP);
+  assert.deepEqual(
+    { pkg: bcs.packageId, v: bcs.version, pol: bcs.policy, owner: bcs.owner },
+    { pkg: ORIG, v: 1, pol: 0, owner: ACTOR },
+  );
+  const json = await parseUpgradeCapObject(
+    {
+      data: {
+        type: '0x2::package::UpgradeCap',
+        owner: { AddressOwner: ACTOR },
+        content: { fields: { package: V2, version: '2', policy: 128 } },
+      },
+    },
+    CAP,
+  );
+  assert.deepEqual([json.packageId, json.version, json.policy], [V2, 2, 128]);
+  assert.equal(await inspectUpgradeCap(null, CAP), null);
+  assert.equal(
+    await inspectUpgradeCap({ client: { core: { getObjects: async () => ({ objects: [new Error('x')] }) } } }, CAP),
+    null,
+  );
+  const h = handleFromPublish({ packageId: ORIG, upgradeCapId: CAP });
+  assert.equal(syncHandleFromCap(h, { capId: CAP, packageId: V2, version: 2 }), true);
+  assert.equal(h.latestId, V2);
+  assert.deepEqual(h.history, [], 'original not duplicated');
+  assert.equal(syncHandleFromCap(h, { capId: CAP, packageId: V3, version: 3 }), true);
+  assert.deepEqual(h.history, [V2]);
+  assert.equal(checkPackageId(h, V2).status, 'superseded');
+});
+
+test('hardening: preflight blocks wrong owner / stale handle / loose policy / non-cap', async () => {
+  const mk = () => handleFromPublish({ packageId: ORIG, upgradeCapId: CAP });
+  let executed = false;
+  const actor = {
+    address: ACTOR,
+    execute: async () => {
+      executed = true;
+      return upgradeEffects(V2);
+    },
+  };
+  const opts = { built: BUILT, recordPath: null, onWarn: () => {} };
+  await assert.rejects(
+    upgradePackage(forkWithCap(goodCap({ owner: { address: OTHER } })), actor, '/tmp/counter', mk(), opts),
+    (e) => e instanceof UpgradeError && e.code === 'cap-not-owned',
+  );
+  await assert.rejects(
+    upgradePackage(
+      forkWithCap(goodCap({ content: Promise.resolve(capBcs(V2, 2, 0)) })),
+      actor, '/tmp/counter', mk(), opts,
+    ),
+    (e) => e.code === 'cap-mismatch' && /stale handle/.test(e.message),
+  );
+  await assert.rejects(
+    upgradePackage(
+      forkWithCap(goodCap({ content: Promise.resolve(capBcs(ORIG, 1, 128)) })),
+      actor, '/tmp/counter', mk(), opts,
+    ),
+    (e) => e.code === 'too-permissive' && /additive/.test(e.hint),
+  );
+  await assert.rejects(
+    upgradePackage(forkWithCap(goodCap({ type: '0x2::coin::Coin<0x2::sui::SUI>' })), actor, '/tmp/counter', mk(), opts),
+    (e) => e.code === 'not-upgrade-cap',
+  );
+  assert.equal(executed, false, 'no gas spent on preflight failures');
+
+  // Happy preflight: cap returned, version from cap+1, no warnings.
+  const h = mk();
+  const res = await upgradePackage(forkWithCap(goodCap()), actor, '/tmp/counter', h, opts);
+  assert.equal(res.packageId, V2);
+  assert.equal(res.cap.policy, 0);
+  assert.deepEqual(res.warnings, []);
+  assert.equal(h.version, 2);
+});
+
+test('hardening: unreadable cap warns (strict throws); preflight:false skips', async () => {
+  const fork = {
+    client: { core: { getObjects: async () => ({ objects: [] }) } },
+    logJournal: () => {},
+  };
+  const h = handleFromPublish({ packageId: ORIG, upgradeCapId: CAP });
+  const warnings = [];
+  const res = await upgradePackage(fork, fakeActor(V2), '/tmp/counter', h, {
+    built: BUILT, recordPath: null, onWarn: (m) => warnings.push(m),
+  });
+  assert.equal(res.packageId, V2);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /could not be read/);
+  assert.deepEqual(res.warnings, warnings);
+  await assert.rejects(
+    upgradePackage(fork, fakeActor(V2), '/tmp/counter',
+      handleFromPublish({ packageId: ORIG, upgradeCapId: CAP }),
+      { built: BUILT, recordPath: null, preflight: 'strict', onWarn: () => {} }),
+    (e) => e.code === 'cap-not-found',
+  );
+});
+
+test('hardening: failed effects + execute throw classified, handle untouched', async () => {
+  assert.match(
+    upgradeEffectsFailure({ effects: { status: { success: false, error: 'incompatible upgrade' } } }),
+    /incompatible/,
+  );
+  assert.equal(upgradeEffectsFailure({ effects: { status: { success: true } } }), undefined);
+  const h = handleFromPublish({ packageId: ORIG, upgradeCapId: CAP });
+  const failing = {
+    address: ACTOR,
+    execute: async () => ({
+      digest: 'Dfail',
+      effects: {
+        status: { status: 'failure', error: 'Package upgrade incompatible: function signature changed' },
+        changedObjects: [{ objectId: V2, outputState: 3, outputOwner: { kind: 4 } }],
+      },
+    }),
+  };
+  await assert.rejects(
+    upgradePackage(null, failing, '/tmp/counter', h, { built: BUILT, recordPath: null }),
+    (e) => e instanceof UpgradeError && e.code === 'incompatible',
+  );
+  assert.equal(h.latestId, ORIG, 'failed tx package-looking object not adopted');
+  await assert.rejects(
+    upgradePackage(null, { address: ACTOR, execute: async () => { throw new Error('ETooPermissive'); } },
+      '/tmp/counter', h, { built: BUILT, recordPath: null }),
+    (e) => e.code === 'too-permissive' && /ETooPermissive/.test(e.message),
+  );
+  await assert.rejects(
+    upgradePackage(null, fakeActor(V2), '/tmp/counter', h,
+      { built: BUILT, recordPath: null, gasBudget: 0 }),
+    /gasBudget must be a positive integer/,
+  );
+});
+
+test('hardening: parseUpgradeEffects published-packageId, ambiguity, weak signal', () => {
+  const h = createPackageHandle(ORIG, CAP, V2, 2);
+  // Real JSON-RPC shape: packageId field, no objectId.
+  assert.equal(
+    parseUpgradeEffects({ objectChanges: [{ type: 'published', packageId: V3, version: '3' }] }, h).packageId,
+    V3,
+  );
+  // changedObjects present but package only in objectChanges: merged.
+  assert.equal(
+    parseUpgradeEffects({
+      effects: { changedObjects: [{ objectId: CAP, outputState: 2 }] },
+      objectChanges: [{ type: 'published', packageId: V3 }],
+    }, h).packageId,
+    V3,
+  );
+  // Two strong candidates: refuse to guess.
+  const amb = parseUpgradeEffects({
+    effects: { changedObjects: [
+      { objectId: V3, outputState: 3 },
+      { objectId: OTHER, outputState: 3 },
+    ] },
+  }, h);
+  assert.equal(amb.packageId, undefined);
+  assert.deepEqual(amb.candidates.sort(), [OTHER, V3].sort());
+  // Frozen (immutable-owner) object alone is weak; strong beats weak.
+  assert.equal(
+    parseUpgradeEffects({ effects: { changedObjects: [
+      { objectId: OTHER, outputOwner: { kind: 4 } },
+      { objectId: V3, outputState: 3 },
+    ] } }, h).packageId,
+    V3,
+  );
+});
+
+test('hardening: record-write failure after success is a warning, not a throw', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'forksui-upgrade-rec-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // recordPath whose parent is a file: mkdir/append must fail.
+  const blocker = join(dir, 'blocker');
+  await import('node:fs').then((fs) => fs.writeFileSync(blocker, 'x'));
+  const h = handleFromPublish({ packageId: ORIG, upgradeCapId: CAP });
+  const warnings = [];
+  const res = await upgradePackage(null, fakeActor(V2), '/tmp/counter', h, {
+    built: BUILT,
+    recordPath: join(blocker, 'Pub.fork.toml'),
+    onWarn: (m) => warnings.push(m),
+  });
+  assert.equal(res.packageId, V2);
+  assert.equal(h.latestId, V2, 'handle moved despite record failure');
+  assert.equal(res.recordPath, undefined);
+  assert.match(warnings.join(' '), /writing the record/);
 });

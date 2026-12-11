@@ -1,5 +1,21 @@
 # ForkSUI fidelity audit — wording vs DECISION.md §3
 
+> **Status note (added after integration, 2026-12-11):** this is a
+> historical audit snapshot of the pre-integration surfaces listed
+> below, kept verbatim as the record of what was found. It is **not**
+> the current fidelity contract — that is [fidelity.md](fidelity.md)
+> (guarantees G1–G9, non-guarantees N1–N12, stamp grading), with
+> [security.md](security.md) for the safety rails. Since the audit, the
+> headline overclaim (F-01) was fixed, the GREEN/YELLOW/RED stamp was
+> wired into CLI test/run output, run-record JSON, the report header,
+> and the README (F-04), and the report watermark was made fail-closed
+> for `epoch`/`randomness`/`validator-read` and unknown exploit-phase
+> kinds (F-05). Remaining findings — including F-02 (the mandatory
+> sentence is still not verbatim in the README/CLI banner) and the
+> medium/low precision items — stand as listed until a follow-up audit
+> closes them; line references below describe the audited snapshot, not
+> necessarily the current files.
+
 Auditor: engineer #26. Date: 2026-12-11.
 Scope audited (wording only; no audited file was edited):
 `README.md`, `src/report/index.ts`, `src/cli/main.ts`,
