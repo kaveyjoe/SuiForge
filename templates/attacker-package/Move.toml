@@ -1,0 +1,13 @@
+[package]
+name = "attacker"
+edition = "2024"
+# Placeholder attacker package for ForkSUI PoCs.
+# Publish/upgrade against a fork is NOT a first-class ForkSUI subsystem in
+# 0.1.0 yet. Never run `sui client publish` against a fork: the Sui CLI
+# believes the fork is mainnet and can overwrite your real Published.toml
+# [mainnet] entry. See README.md in this directory.
+
+[dependencies]
+
+[addresses]
+attacker = "0x0"
