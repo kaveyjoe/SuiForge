@@ -1,5 +1,9 @@
 {
-  "author": "Bibek Kandel (SuiZero)",
+  "author": {
+    "name": "Bibek Kandel (SuiZero)",
+    "email": "web3.kaveyjoe@gmail.com",
+    "url": "https://github.com/kaveyjoe"
+  },
   "bin": {
     "suiforge": "bin/suiforge"
   },
@@ -86,7 +90,10 @@
     "poc",
     "foundry",
     "anvil",
-    "testing"
+    "testing",
+    "suiforge",
+    "testing-framework",
+    "security-research"
   ],
   "license": "MIT",
   "main": "./dist/sdk/index.js",
@@ -103,7 +110,8 @@
     "prepack": "npm run build",
     "prepare": "npm run build",
     "start": "node bin/suiforge start",
-    "test": "npm run build && node --test test/*.test.mjs"
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepublishOnly": "npm test"
   },
   "sideEffects": [
     "./bin/suiforge",
