@@ -1,5 +1,5 @@
 /**
- * Engine health checks for `forksui doctor` / `forksui engine status`.
+ * Engine health checks for `suiforge doctor` / `suiforge engine status`.
  *
  * `checkEngineHealth` never throws for an unhealthy engine: every problem
  * (missing binary, wrong version, busy port, wrong-arch ELF, …) is reported
@@ -13,7 +13,16 @@ import { execFile } from 'node:child_process';
 import { accessSync, constants as fsConstants, openSync, readSync, closeSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
-import { DEFAULT_PORT, ENGINE_PIN, findBinary } from './index.js';
+import {
+  DEFAULT_PORT,
+  ENGINE_PIN,
+  EngineTrustError,
+  engineEnv,
+  resolveBinary,
+  type BinarySource,
+  type ResolvedBinary,
+  type ResolveBinaryOptions,
+} from './index.js';
 
 export interface EngineHealthCheck {
   name: string;
@@ -22,8 +31,17 @@ export interface EngineHealthCheck {
 }
 
 export interface EngineHealthOptions {
-  /** Explicit binary to check. Defaults to findBinary() discovery. */
+  /** Explicit binary to check. Defaults to ambient discovery. */
   binaryPath?: string;
+  /** Provenance of binaryPath (ambient sources are digest-checked). */
+  binarySource?: BinarySource;
+  /** Expected sha256 for an explicit/env binary. */
+  binarySha256?: string;
+  cwd?: string;
+  home?: string;
+  pathEnv?: string;
+  env?: Record<string, string | undefined>;
+  pins?: ResolveBinaryOptions['pins'];
   /** Loopback port the fork would bind. Defaults to DEFAULT_PORT (9000). */
   port?: number;
   /** Timeout for `--version` / status probes. Default 10s. */
@@ -56,7 +74,7 @@ function runBinary(
     execFile(
       binary,
       args,
-      { timeout: timeoutMs, maxBuffer: 1024 * 1024 },
+      { timeout: timeoutMs, maxBuffer: 1024 * 1024, env: engineEnv() },
       (err, stdout, stderr) => {
         const output = `${stdout ?? ''}${stderr ? `\n${stderr}` : ''}`.trim();
         if (err) {
@@ -158,8 +176,8 @@ function platformCheck(binaryPath: string | null): EngineHealthCheck {
         detail:
           `host is ${host} but the engine binary is a ${format}: a Linux ELF ` +
           'cannot run natively here (this includes macOS/arm64 — the ' +
-          `${ENGINE_PIN.tag}-arm64 image is still Linux). Run ForkSUI in a ` +
-          'Linux VM/container/CI, or point FORKSUI_ENGINE at a native build.',
+          `${ENGINE_PIN.tag}-arm64 image is still Linux). Run SuiForge in a ` +
+          'Linux VM/container/CI, or point SUIFORGE_ENGINE at a native build.',
       };
     }
     if (expectedElfArch && elfArch !== expectedElfArch) {
@@ -171,9 +189,8 @@ function platformCheck(binaryPath: string | null): EngineHealthCheck {
           'architecture, it will fail with "exec format error". ' +
           (process.arch === 'arm64'
             ? `Re-pull so the ${ENGINE_PIN.tag}-arm64 image is used ` +
-              '(`forksui engine pull`); note arm64 layer digests are not ' +
-              'pinned yet, unlike amd64.'
-            : 'Re-pull the amd64 engine (`forksui engine pull`).'),
+              '(`suiforge engine pull`).'
+            : 'Re-pull the amd64 engine (`suiforge engine pull`).'),
       };
     }
     return {
@@ -182,7 +199,7 @@ function platformCheck(binaryPath: string | null): EngineHealthCheck {
       detail:
         `host ${host}, engine binary is a matching ${format}` +
         (process.arch === 'arm64'
-          ? ` (from ${ENGINE_PIN.tag}-arm64; arm64 digests are not pinned yet)`
+          ? ` (pinned ${ENGINE_PIN.tag}-arm64)`
           : ` (pinned ${ENGINE_PIN.tag})`),
     };
   }
@@ -203,9 +220,9 @@ function platformCheck(binaryPath: string | null): EngineHealthCheck {
       name: 'platform',
       ok: true,
       detail:
-        `host ${host}: \`forksui engine pull\` fetches the ` +
+        `host ${host}: \`suiforge engine pull\` fetches the ` +
         (process.arch === 'arm64'
-          ? `${ENGINE_PIN.tag}-arm64 linux/aarch64 ELF (arm64 digests not pinned yet)`
+          ? `${ENGINE_PIN.tag}-arm64 linux/aarch64 ELF (digest-pinned)`
           : `${ENGINE_PIN.tag} linux/x86-64 ELF (digest-pinned)`) +
         ' for this platform',
     };
@@ -217,8 +234,8 @@ function platformCheck(binaryPath: string | null): EngineHealthCheck {
       detail:
         `host is ${host}: the upstream sui-fork engine is a Linux ELF ` +
         `(amd64, or linux/aarch64 via ${ENGINE_PIN.tag}-arm64) and cannot ` +
-        'run natively on macOS, Apple silicon included. Run ForkSUI in a ' +
-        'Linux VM/container/CI, or supply a native build via FORKSUI_ENGINE.',
+        'run natively on macOS, Apple silicon included. Run SuiForge in a ' +
+        'Linux VM/container/CI, or supply a native build via SUIFORGE_ENGINE.',
     };
   }
   return {
@@ -227,7 +244,7 @@ function platformCheck(binaryPath: string | null): EngineHealthCheck {
     detail:
       `host is ${host}: engine pull supports linux x64/arm64 only ` +
       '(the upstream sui-fork binary is a Linux ELF); supply a native ' +
-      'build via FORKSUI_ENGINE or run in a Linux VM/container/CI.',
+      'build via SUIFORGE_ENGINE or run in a Linux VM/container/CI.',
   };
 }
 
@@ -368,20 +385,44 @@ async function portCheck(
 
 /**
  * Run the engine health board. Checks, in order:
- *   binary-exists, binary-executable, version-runs, version-matches-pin,
- *   port, platform.
+ *   binary-exists, binary-executable, binary-digest, version-runs,
+ *   version-matches-pin, port, platform.
  *
- * An explicitly named binary (option or $FORKSUI_ENGINE) is checked as-is,
- * even when broken — doctor must report *that* binary broken, not silently
- * fall through to a different one (same rule as findBinary).
+ * The digest gate runs BEFORE any execution (GAP 5): an ambient binary
+ * that fails resolveBinary is reported, never probed — `--version` and
+ * the port-ownership status call only run on a verified binary. An
+ * explicitly named binary (option or $SUIFORGE_ENGINE) is checked as-is,
+ * even when broken — doctor must report *that* binary broken, not
+ * silently fall through to a different one.
  */
 export async function checkEngineHealth(
   opts: EngineHealthOptions = {},
 ): Promise<EngineHealthCheck[]> {
   const port = opts.port ?? DEFAULT_PORT;
   const timeoutMs = opts.timeoutMs ?? 10_000;
-  const named = opts.binaryPath ?? process.env.FORKSUI_ENGINE;
-  const binaryPath = named ? resolve(named) : findBinary();
+  const env = opts.env ?? process.env;
+  const named = opts.binaryPath ?? env.SUIFORGE_ENGINE;
+
+  let resolved: ResolvedBinary | null = null;
+  let trustError: EngineTrustError | null = null;
+  try {
+    resolved = resolveBinary(opts.binaryPath, {
+      source: opts.binarySource,
+      expectedSha256: opts.binarySha256,
+      cwd: opts.cwd,
+      home: opts.home,
+      pathEnv: opts.pathEnv,
+      env,
+      pins: opts.pins,
+    });
+  } catch (err) {
+    if (err instanceof EngineTrustError) trustError = err;
+    else throw err;
+  }
+  const binaryPath =
+    resolved?.path ??
+    trustError?.binaryPath ??
+    (named ? resolve(opts.cwd ?? process.cwd(), named) : null);
 
   const checks: EngineHealthCheck[] = [];
 
@@ -403,14 +444,14 @@ export async function checkEngineHealth(
     name: 'binary-exists',
     ok: exists && isFile,
     detail: !binaryPath
-      ? 'sui-fork not found (checked $FORKSUI_ENGINE, .forksui/bin/sui-fork, ' +
-        '~/.forksui/bin/sui-fork, PATH) — run `forksui engine pull` or set ' +
-        'FORKSUI_ENGINE=/path/to/sui-fork'
+      ? 'sui-fork not found (checked $SUIFORGE_ENGINE, .suiforge/bin/sui-fork, ' +
+        '~/.suiforge/bin/sui-fork, PATH) — run `suiforge engine pull` or set ' +
+        'SUIFORGE_ENGINE=/path/to/sui-fork'
       : exists && isFile
         ? binaryPath
         : exists
           ? `${binaryPath}: ${statError}`
-          : `${binaryPath} does not exist (${statError}) — run \`forksui engine pull\` or fix FORKSUI_ENGINE`,
+          : `${binaryPath} does not exist (${statError}) — run \`suiforge engine pull\` or fix SUIFORGE_ENGINE`,
   });
 
   let executable = false;
@@ -431,14 +472,29 @@ export async function checkEngineHealth(
         ? 'no binary to check'
         : !isFile
           ? `${binaryPath} is not a regular file`
-          : `${binaryPath} is not executable (chmod +x it, or re-run \`forksui engine pull\`)`,
+          : `${binaryPath} is not executable (chmod +x it, or re-run \`suiforge engine pull\`)`,
   });
+
+  // --- digest / provenance gate (before ANY execution) ------------------
+  checks.push({
+    name: 'binary-digest',
+    ok: resolved !== null,
+    detail: resolved
+      ? `${resolved.path} source=${resolved.source} sha256=${resolved.sha256} ` +
+        (resolved.pinned
+          ? `matches the pinned ${ENGINE_PIN.tag} binary`
+          : 'user-named binary, not the pinned build (digest recorded, not pin-checked)')
+      : trustError
+        ? trustError.message
+        : 'skipped: no verified binary (missing or broken named binary)',
+  });
+  const mayExecute = resolved !== null && executable;
 
   // --- --version runs / matches pin ------------------------------------
   const expected = pinnedEngineVersion();
   let versionOutput = '';
   let versionRan = false;
-  if (binaryPath && executable) {
+  if (mayExecute && binaryPath) {
     const run = await runBinary(binaryPath, ['--version'], timeoutMs);
     versionRan = run.ok;
     versionOutput = run.output;
@@ -455,7 +511,9 @@ export async function checkEngineHealth(
     checks.push({
       name: 'version-runs',
       ok: false,
-      detail: 'skipped: binary missing or not executable',
+      detail: trustError
+        ? 'skipped: binary failed digest/provenance verification and was not executed'
+        : 'skipped: binary missing or not executable',
     });
   }
 
@@ -479,7 +537,7 @@ export async function checkEngineHealth(
           actual === expected
             ? `engine version ${actual}${match[2] ? `-${match[2]}` : ''} matches pin ${ENGINE_PIN.tag}`
             : `engine version ${actual} does not match pin ${ENGINE_PIN.tag} ` +
-              `(expected ${expected}); re-run \`forksui engine pull\` — ` +
+              `(expected ${expected}); re-run \`suiforge engine pull\` — ` +
               'fork fidelity is only claimed against the pinned engine',
       });
     }
@@ -492,9 +550,9 @@ export async function checkEngineHealth(
   }
 
   // --- port + platform --------------------------------------------------
-  // Port probe uses the binary only if it can actually run.
+  // Port-ownership probe executes the binary: verified binaries only.
   checks.push(
-    await portCheck(binaryPath && executable ? binaryPath : null, port, timeoutMs),
+    await portCheck(mayExecute ? binaryPath : null, port, timeoutMs),
   );
   checks.push(platformCheck(binaryPath && isFile ? binaryPath : null));
 

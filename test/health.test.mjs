@@ -17,6 +17,7 @@ import { ENGINE_PIN } from '../dist/engine/index.js';
 const EXPECTED_NAMES = [
   'binary-exists',
   'binary-executable',
+  'binary-digest',
   'version-runs',
   'version-matches-pin',
   'port',
@@ -54,7 +55,7 @@ function occupyPort() {
  * (or exits 1 when null, like a fork that isn't answering).
  */
 function fakeBinary(t, { version, versionExit = 0, statusJson = null } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'forksui-health-'));
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-health-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'sui-fork');
   const v = version ?? `sui-fork ${pinnedEngineVersion()}-f396059cfb6f`;
@@ -94,6 +95,10 @@ test('healthy fake binary + free port: every check ok, stable names/order', asyn
     assert.equal(c.ok, true, `${c.name}: ${c.detail}`);
   }
   const m = byName(checks);
+  // Explicit fake binary: digest check passes as user-named, source named.
+  assert.equal(m['binary-digest'].ok, true);
+  assert.match(m['binary-digest'].detail, /source=explicit/);
+  assert.match(m['binary-digest'].detail, /sha256:[0-9a-f]{64}/);
   assert.match(m['version-matches-pin'].detail, /1\.85\.3/);
   assert.match(m['version-matches-pin'].detail, /mainnet-v1\.85\.3/);
   assert.match(m.port.detail, new RegExp(`${port} is free`));
@@ -104,7 +109,7 @@ test('healthy fake binary + free port: every check ok, stable names/order', asyn
 });
 
 test('missing binary: exists/executable/version/pin fail, no throw', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'forksui-health-'));
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-health-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const checks = await checkEngineHealth({
     binaryPath: join(dir, 'no-such-sui-fork'),
@@ -121,7 +126,7 @@ test('missing binary: exists/executable/version/pin fail, no throw', async (t) =
 });
 
 test('directory as binaryPath is reported, not crashed on', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'forksui-health-'));
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-health-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const m = byName(
     await checkEngineHealth({ binaryPath: dir, port: await freePort() }),
@@ -216,13 +221,13 @@ test('invalid ports fail the port check without throwing', async (t) => {
   }
 });
 
-test('FORKSUI_ENGINE is honoured when binaryPath is omitted', async (t) => {
+test('SUIFORGE_ENGINE is honoured when binaryPath is omitted', async (t) => {
   const binaryPath = fakeBinary(t);
-  const prev = process.env.FORKSUI_ENGINE;
-  process.env.FORKSUI_ENGINE = binaryPath;
+  const prev = process.env.SUIFORGE_ENGINE;
+  process.env.SUIFORGE_ENGINE = binaryPath;
   t.after(() => {
-    if (prev === undefined) delete process.env.FORKSUI_ENGINE;
-    else process.env.FORKSUI_ENGINE = prev;
+    if (prev === undefined) delete process.env.SUIFORGE_ENGINE;
+    else process.env.SUIFORGE_ENGINE = prev;
   });
   const m = byName(await checkEngineHealth({ port: await freePort() }));
   assert.equal(m['binary-exists'].ok, true);
@@ -231,7 +236,7 @@ test('FORKSUI_ENGINE is honoured when binaryPath is omitted', async (t) => {
 });
 
 test('sniffBinaryFormat recognises ELF arch, scripts, and junk', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'forksui-health-'));
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-health-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
   const elf = (machine) => {
@@ -269,7 +274,7 @@ test(
       (process.arch !== 'x64' && process.arch !== 'arm64'),
   },
   async (t) => {
-    const dir = mkdtempSync(join(tmpdir(), 'forksui-health-'));
+    const dir = mkdtempSync(join(tmpdir(), 'suiforge-health-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const path = join(dir, 'sui-fork');
     const buf = Buffer.alloc(64);

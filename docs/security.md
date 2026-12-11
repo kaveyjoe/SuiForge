@@ -1,12 +1,12 @@
 # Security model — loopback, replay, keys, and consent
 
-ForkSUI lets you execute transactions as any address against a copy of
+SuiForge lets you execute transactions as any address against a copy of
 mainnet state. That power is safe only because of where it runs and what
 it refuses to touch. This document states the safety rails, why each one
 exists, and — just as important — what they do **not** protect against.
 
 The one-sentence version: **the fork keeps mainnet chain identity, so
-ForkSUI only ever talks to a loopback endpoint, never loads a real key,
+SuiForge only ever talks to a loopback endpoint, never loads a real key,
 and never lets the Sui CLI publish against the fork.**
 
 ## The replay hazard (why all of this exists)
@@ -25,7 +25,7 @@ signatures (`signatures: []`): the fork skips signature verification for
 the asserted sender. On mainnet those same bytes would fail signature
 checks — but a *signed* fork transaction (e.g. built by a wallet or CLI
 that believes it is talking to mainnet) is a different story. The rails
-below exist so that situation cannot arise through ForkSUI.
+below exist so that situation cannot arise through SuiForge.
 
 ## Rail 1: loopback only, mainnet refused
 
@@ -44,7 +44,7 @@ below exist so that situation cannot arise through ForkSUI.
   all refused with `MainnetRefusalError`. There is no override flag.
 - This is covered by a regression test: pointing the SDK at
   `https://fullnode.mainnet.sui.io:443` must refuse and send zero
-  transactions. `forksui doctor` also checks the configured port's
+  transactions. `suiforge doctor` also checks the configured port's
   loopback binding.
 
 What this does not do: it does not stop *other* tools on your machine
@@ -55,7 +55,7 @@ fork copy. Loopback is the boundary; keep it that way.
 
 ## Rail 2: no real keys, ever
 
-- Impersonation needs no keystore, and ForkSUI never loads one. There is
+- Impersonation needs no keystore, and SuiForge never loads one. There is
   no code path that reads `~/.sui/sui_config`, a mnemonic, or a private
   key, and no signing operation: execution is empty-signature against
   the fork.
@@ -66,7 +66,7 @@ fork copy. Loopback is the boundary; keep it that way.
   fresh random addresses funded from a seeded whale; they have no keys
   and need none.
 - If a tool asks you to connect a wallet to the fork, stop. Wallets
-  hardcode networks; ForkSUI makes no wallet-connectivity claim in
+  hardcode networks; SuiForge makes no wallet-connectivity claim in
   0.1.0.
 
 ## Rail 3: `Published.toml` protection
@@ -77,47 +77,84 @@ overwrite your real `Published.toml` `[mainnet]` entry — corrupting your
 mainnet deployment record while you think you are touching only a local
 fork. It can also try to spend real gas if pointed at a real endpoint.
 
-ForkSUI's publish path is built to make this unnecessary and to catch
+SuiForge's publish path is built to make this unnecessary and to catch
 accidents:
 
 - The Sui CLI is used as a **compiler only**:
   `sui move build --dump-bytecode-as-base64 --no-tree-shaking
   --build-env mainnet`. `--no-tree-shaking` matters: tree-shaking makes
-  RPC calls, and a compiler invocation from ForkSUI must never talk to a
+  RPC calls, and a compiler invocation from SuiForge must never talk to a
   network endpoint. (`--build-env mainnet` is retried without the flag
   only when an older CLI rejects it; real compile errors surface.)
-- The Publish/Upgrade PTB is built and submitted by ForkSUI itself, over
+- The Publish/Upgrade PTB is built and submitted by SuiForge itself, over
   the fork's loopback gRPC endpoint, via empty-signature execution.
-- Publish records go to `.forksui/Pub.fork.toml` **only**. Nothing in
-  the publish path reads or writes `Published.toml` as a record.
+- Publish records go to `.suiforge/Pub.fork.toml` by default. An
+  explicit `recordPath` is allowed, but it is **refused before any
+  compilation or execution** if it names `Published.toml` (any case),
+  resolves to it through a symlink, or is a hardlink to it — and a
+  leaf-symlink record target (including a planted
+  `.suiforge/Pub.fork.toml -> ../Published.toml` in a cloned repo) is
+  never followed. There is no opt-out; pass `recordPath: null` to skip
+  recording.
 - As a guard, `buildPackage()` hashes `<package>/Published.toml` before
-  and after compilation and **throws if compilation created or modified
-  it**, telling you to restore it from version control and report the
-  incident. This turns a silent corruption into a loud failure.
+  and after compilation — including when compilation itself fails —
+  and **throws if compilation created or modified it**, telling you to
+  restore it from version control and report the incident. This turns
+  a silent corruption into a loud failure. (The hash reads the file;
+  SuiForge never writes it, and deliberately does not auto-restore it:
+  rewriting your file would be another write through a possible link.)
 - A package published on the fork exists only on the fork. Its ID,
   versions, and digests are fork-local artifacts (fidelity N9) — do not
-  commit `.forksui/Pub.fork.toml` as a deployment record.
+  commit `.suiforge/Pub.fork.toml` as a deployment record.
 
 ## Rail 4: engine binary integrity
 
-`forksui engine pull` downloads Mysten's `sui-fork` binary from the
-digest-pinned `mysten/sui-tools:mainnet-v1.85.3` image layer over the
-Docker Hub registry API (no Docker required) and verifies sha256 before
-installing: on amd64, both the manifest digest and the layer digest are
-checked against the pin, and a moved tag is refused rather than
-installed. Honest caveat: arm64 uses the `-arm64` tag suffix and its
-digests are **not pinned yet** — layers are checked against their own
-manifest digests only. `forksui doctor` reports binary format/arch and
-version so a wrong-arch or non-runnable binary is flagged instead of
-failing mysteriously (see
-[troubleshooting.md](troubleshooting.md#engine-pull-succeeded-but-the-binary-will-not-run-macos--wrong-arch)).
+`suiforge engine pull` downloads Mysten's `sui-fork` binary from the
+digest-pinned `mysten/sui-tools` image over the Docker Hub registry API
+(no Docker required) and verifies sha256 before installing: on both
+linux/x64 (`mainnet-v1.85.3`) and linux/arm64 (`mainnet-v1.85.3-arm64`)
+the manifest digest, the layer digest, and the extracted binary's own
+sha256 are checked against compile-time pins, and a moved tag is
+refused rather than installed. Pull writes a `sui-fork.json` install
+record beside the binary (tag, digests, platform/arch, pull time) and
+refuses non-Linux platforms outright — the upstream binary is a Linux
+ELF, and installing it on macOS/Windows only to report success would
+be a lie. Supply a native build via `$SUIFORGE_ENGINE` there, or run in
+a Linux VM/container/CI.
 
-Engine discovery order: explicit path, `$FORKSUI_ENGINE`,
-`.forksui/bin/sui-fork`, `~/.forksui/bin/sui-fork`, `sui-fork` on
-`PATH`. A named-but-broken binary (`$FORKSUI_ENGINE` set but not
-executable) is reported broken rather than silently falling through to a
-different binary — running a different engine than the one you named
-would invalidate the pin your report quotes.
+Verification does not stop at install time. Engine discovery order:
+explicit path, `$SUIFORGE_ENGINE`, `.suiforge/bin/sui-fork`,
+`~/.suiforge/bin/sui-fork`, `sui-fork` on `PATH` — but the last three
+are *ambient* locations, and an ambient binary is executed only when
+its sha256 matches the compile-time pin for this platform. A planted
+`.suiforge/bin/sui-fork` in a cloned repo therefore never runs: not on
+`start`, and not on mere `doctor` / `engine status` / `status` probes
+either. Ambient symlinks and group/other-writable binaries or bin
+directories are refused, a present install record that disagrees with
+the pin fails closed, and a mismatch never falls through to the next
+candidate. The refusal names the two remedies: `suiforge engine pull`
+to reinstall the pinned binary, or `SUIFORGE_ENGINE=/path/to/sui-fork`
+to explicitly trust a file you named.
+
+Explicit/`$SUIFORGE_ENGINE` binaries are user-named and trusted as-is
+(native builds, locally built engines); their sha256 and source are
+recorded in `state.json` and run records so a report never quotes the
+pin for a non-pin binary, and `$SUIFORGE_ENGINE_SHA256` can pin one in
+CI. The spawned engine also receives an environment allowlist
+(`PATH`, `HOME`, locale, `RUST_*`, proxy/CA vars), never your whole
+shell environment.
+
+Honest fences: the digest is checked at resolution time and cached by
+file identity; a same-user attacker who can swap the binary between
+check and exec (write access to `.suiforge/bin` during the run) is out
+of scope — the rail closes the planted-checkout and
+replaced-after-pull cases. `suiforge doctor` reports the binary's
+source, sha256, and pin match (or the refusal); the programmatic
+`checkEngineHealth` board additionally reports format/arch and
+version. A named-but-broken binary (`$SUIFORGE_ENGINE` set but not
+executable) is reported broken rather than silently falling through
+to a different binary — running a different engine than the one you
+named would invalidate the pin your report quotes.
 
 ## Impersonation and consent
 
@@ -142,19 +179,22 @@ Rules that follow:
   permissionless exploit.
 - **Never impersonate on mainnet tooling.** There is no legitimate
   reason to point empty-signature execution at anything but your local
-  fork — and ForkSUI's loopback rail means you cannot do it through
-  ForkSUI anyway. Do not try to route around it.
+  fork — and SuiForge's loopback rail means you cannot do it through
+  SuiForge anyway. Do not try to route around it.
 
-## What ForkSUI does not protect against
+## What SuiForge does not protect against
 
 - **Your own code.** A PoC script is arbitrary Node.js running with your
-  privileges. ForkSUI cannot stop it from reading files, calling
+  privileges. SuiForge cannot stop it from reading files, calling
   mainnet RPCs directly, or signing with a key you hand it. Review PoCs
   you did not write before running them, exactly as you would any
   exploit code.
-- **A compromised or malicious engine binary** supplied via
-  `$FORKSUI_ENGINE`/`PATH`. The pin protects the `engine pull` path on
-  amd64; a binary you supply yourself is your responsibility.
+- **A compromised or malicious engine binary you name yourself** via
+  an explicit path or `$SUIFORGE_ENGINE`. Ambient locations
+  (`.suiforge/bin`, `~/.suiforge/bin`, `PATH`) are digest-checked
+  against the compile-time pin before execution; a binary you
+  explicitly point SuiForge at is your responsibility (its sha256 is
+  recorded, and `$SUIFORGE_ENGINE_SHA256` can pin it).
 - **Network exposure you create.** Tunnels, port forwards, shared CI
   runners, and `0.0.0.0` proxies in front of the fork RPC all defeat the
   loopback boundary. The fork RPC is an unauthenticated impersonation
@@ -180,7 +220,7 @@ Rules that follow:
    validator data, or randomness outcomes as mainnet facts.
 6. `Published.toml` in any package you published from is untouched
    (`git status` clean); fork publish records stayed in
-   `.forksui/Pub.fork.toml`.
+   `.suiforge/Pub.fork.toml`.
 7. The fidelity footer is intact in the filed report.
 
 ## See also
@@ -189,4 +229,4 @@ Rules that follow:
   grading.
 - [troubleshooting.md](troubleshooting.md) — `MainnetRefusalError`,
   `Published.toml` guard trips, port conflicts, engine arch problems.
-- [faq.md](faq.md) — publish, deal/minting, macOS, npm status.
+- [troubleshooting.md](troubleshooting.md#faq) — publish, deal/minting, macOS, npm status.

@@ -1,6 +1,6 @@
-# ForkSUI quickstart — zero to a fork PoC report
+# SuiForge quickstart — zero to a fork PoC report
 
-ForkSUI by SuiZero is a mainnet fork for Sui, the way Anvil is a mainnet
+SuiForge by SuiZero is a mainnet fork for Sui, the way Anvil is a mainnet
 fork for Ethereum: real mainnet state at a **pinned checkpoint**, real
 Mysten Move execution, persistent multi-transaction writes, impersonation
 of any address, and Clock control — built for turning a suspected mainnet
@@ -11,7 +11,7 @@ Not simulation. Not `devInspect`. Not a fresh-genesis localnet.
 > **Exact state, exact execution — not exact network, time, randomness, or economics.**
 
 That is the fidelity contract. It is printed in the CLI banner and in the
-footer of every exported report. ForkSUI is an execution-and-state fork,
+footer of every exported report. SuiForge is an execution-and-state fork,
 not a network fork. "Exact" only ever appears with its object. Everything
 in this guide should be read against that line — especially the stamp
 section (§6), which exists to stop a fork pass being oversold as a
@@ -19,68 +19,66 @@ mainnet pass.
 
 This guide takes you from nothing to: a running fork (§2), your first
 fork test (§3), publishing your own Move package onto the fork (§4), and
-a report with a mainnet-equivalence stamp (§5–§6). For the long-form
-version with verbatim expected output at every step, see
-[walkthrough.md](walkthrough.md); for the shipped examples, see
-[examples-guide.md](examples-guide.md); for the full documentation map,
-see [index.md](index.md).
+a report with a mainnet-equivalence stamp (§5–§6). For the full
+documentation map, see [index.md](index.md).
 
 ## 1. Requirements and safety rails
 
 - **Node.js ≥ 20.**
 - **Network access on first run** — to pull the pinned engine binary and
   to lazy-fetch mainnet state at your pinned checkpoint.
-- **No Docker required.** `forksui engine pull` extracts the native
+- **No Docker required.** `suiforge engine pull` extracts the native
   `sui-fork` binary from the digest-pinned `mysten/sui-tools` image layer
   over the Docker Hub registry API and verifies its sha256.
 - **A `sui` CLI only if you publish Move packages** (§4), and then as a
-  compiler only. Put `sui` on `PATH` or set `FORKSUI_SUI=/path/to/sui`.
-- **Linux x86-64 for the pulled engine binary.** The pinned engine is a
-  Linux ELF; it does not run natively on macOS. On a Mac, run the fork
-  in a Linux VM/CI or set `FORKSUI_ENGINE=/path/to/sui-fork` to a native
-  build. `forksui doctor` flags a non-runnable engine honestly.
-- **No real keys, ever.** Impersonation needs no keystore and ForkSUI
+  compiler only. Put `sui` on `PATH` or set `SUIFORGE_SUI=/path/to/sui`.
+- **Linux (x86-64 or arm64) for the pulled engine binary.** Both arches
+  are digest-pinned; the pinned engine is a Linux ELF and does not run
+  natively on macOS. On a Mac, run the fork
+  in a Linux VM/CI or set `SUIFORGE_ENGINE=/path/to/sui-fork` to a native
+  build. `suiforge doctor` flags a non-runnable engine honestly.
+- **No real keys, ever.** Impersonation needs no keystore and SuiForge
   never loads one. The fork keeps mainnet chain identity, so a
   transaction built for the fork is replay-shaped for mainnet. Keep real
   keys away from fork tooling entirely.
 - **Loopback only.** The CLI and SDK refuse any non-loopback RPC endpoint
-  (`MainnetRefusalError`). Pointing ForkSUI at
+  (`MainnetRefusalError`). Pointing SuiForge at
   `https://fullnode.mainnet.sui.io:443` is an error and zero transactions
   are sent.
 - **Never `sui client publish` / `sui client upgrade` against a fork.**
   The Sui CLI believes the fork *is* mainnet and can overwrite your real
-  `Published.toml` `[mainnet]` entry. ForkSUI publishes via its own
-  Publish PTB and records it in `.forksui/Pub.fork.toml` (§4).
+  `Published.toml` `[mainnet]` entry. SuiForge publishes via its own
+  Publish PTB and records it in `.suiforge/Pub.fork.toml` (§4).
 
 ## 2. Zero to a running fork
 
-ForkSUI 0.1.0 is **not yet published to npm** — `npm install forksui`
+SuiForge 0.1.0 is **not yet published to npm** — `npm install suiforge`
 does not work yet. Install from source; the commands below use
-`node bin/forksui` from the repo root. Once the package is published,
-the same flow in your own project is `npm install -D forksui` and
-`npx forksui …`.
+`node bin/suiforge` from the repo root. Once the package is published,
+the same flow in your own project is `npm install -D suiforge` and
+`npx suiforge …`.
 
 ```bash
-git clone https://github.com/kaveyjoe/ForkSUI.git
-cd ForkSUI
+git clone https://github.com/kaveyjoe/SuiForge.git
+cd SuiForge
 npm install
 npm run build
 
 # 1. Pull the pinned engine binary (sha256-verified, no Docker)
-node bin/forksui engine pull
+node bin/suiforge engine pull
 
-# 2. Initialise config (forksui.toml) — pin a checkpoint, declare seeds
-node bin/forksui init --checkpoint 354795672
+# 2. Initialise config (suiforge.toml) — pin a checkpoint, declare seeds
+node bin/suiforge init --checkpoint 354795672
 
 # 3. Check your environment before blaming the fork
-node bin/forksui doctor
+node bin/suiforge doctor
 
 # 4. Start the fork (loopback only; prints the fidelity banner)
-node bin/forksui start
+node bin/suiforge start
 
 # 5. Inspect it
-node bin/forksui status
-node bin/forksui status --json
+node bin/suiforge status
+node bin/suiforge status --json
 ```
 
 Notes that matter:
@@ -95,15 +93,15 @@ Notes that matter:
   without an archive provider.
 - Every command accepts `--json`. Exit codes: `0` ok, `1` test failure,
   `2` usage, `3` infrastructure, `4` seed/abort.
-- State lives under `.forksui/` (`data/`, `state.json`, `runs/`, `bin/`).
+- State lives under `.suiforge/` (`data/`, `state.json`, `runs/`, `bin/`).
   Add it to your `.gitignore` (the shipped one already does). Nothing in
-  `.forksui/` is a mainnet deployment record — do not commit it as one.
+  `.suiforge/` is a mainnet deployment record — do not commit it as one.
 - Measured in Gate 0 (2026-12-11, x86-64 VM, 4 cores): unseeded cold
   boot to status 3.4 s at ~56 MB RSS, seeded cold boot 10.1 s, warm
   resume 6.6 s with state preserved. Those are measured numbers on that
   machine, not a performance guarantee for yours.
 
-### Configuration — `forksui.toml`
+### Configuration — `suiforge.toml`
 
 ```toml
 network = "mainnet"
@@ -134,7 +132,7 @@ balance reads on the fork are bounded by the boot-time seed manifest:
   Gate 0, seeded and unseeded). Use the SDK's `expectBalance` /
   `selectGasCoins` helpers, which read balances through the surface that
   works on the fork. A compat balance proxy is exported as
-  `forksui/proxy` (synthesized `getBalance`/`listBalances`/`getCoinInfo`
+  `suiforge/proxy` (synthesized `getBalance`/`listBalances`/`getCoinInfo`
   over the working surface, refusing loudly for unseeded addresses),
   but it is a library you wrap explicitly, not something the CLI
   interposes automatically — the SDK helpers are the default path.
@@ -143,16 +141,16 @@ balance reads on the fork are bounded by the boot-time seed manifest:
   rich and still be unable to pay gas or `deal()` — split/transfer works
   on coin objects. Seed a whale holding large SUI coin objects.
 - Seed everything your PoC enumerates or reads balances for, at `init`
-  time, in `forksui.toml`, **before** `forksui start`. If a read comes
+  time, in `suiforge.toml`, **before** `suiforge start`. If a read comes
   back empty, suspect seeding first, protocol second. Changing seeds
   means restarting the fork.
 
 ### Clock and checkpoints
 
 ```bash
-node bin/forksui warp 3600    # Clock (0x6) +1 hour
-node bin/forksui advance      # seal one new local checkpoint
-node bin/forksui stop         # stop the fork (idempotent)
+node bin/suiforge warp 3600    # Clock (0x6) +1 hour
+node bin/suiforge advance      # seal one new local checkpoint
+node bin/suiforge stop         # stop the fork (idempotent)
 ```
 
 Warp moves the Clock **only**. It does not advance the epoch, rotate
@@ -172,10 +170,10 @@ assertions (`t.assert`, `t.assertEqual`, `t.expectAbort`,
 First, run the shipped smoke example against your running fork:
 
 ```bash
-node bin/forksui test examples/basic.fork.js
+node bin/suiforge test examples/basic.fork.js
 ```
 
-Test discovery is **recursive**, so `node bin/forksui test examples`
+Test discovery is **recursive**, so `node bin/suiforge test examples`
 runs all three shipped examples — `basic`, `impersonate-warp`, and
 `examples/move-counter/counter.fork.js` (which additionally needs the
 seeded, funded actor and a `sui` compiler; see §4). Run a single file
@@ -183,8 +181,7 @@ when you want a single test. `examples/basic.fork.js` is read-only
 apart from sealing one local checkpoint and passes against any freshly
 started fork with no seeding. `examples/impersonate-warp.fork.js` skips
 its impersonation leg unless you seed a whale and export
-`FORKSUI_EXAMPLE_WHALE` — see [examples-guide.md](examples-guide.md)
-for all three, line by line.
+`SUIFORGE_EXAMPLE_WHALE`.
 
 Then write your own. The shape of an honest PoC is **setup vs. exploit**:
 privileged arrangement first, tagged `setup`; then the permissionless
@@ -192,9 +189,9 @@ sequence, tagged `exploit`. The taint journal records every cheatcode
 with its phase, and the report (§5) and stamp (§6) are computed from it.
 
 ```js
-// my-poc.fork.js — run with: forksui test .
+// my-poc.fork.js — run with: suiforge test .
 import { Transaction } from '@mysten/sui/transactions';
-import { expectAbort, expectBalance } from 'forksui';
+import { expectAbort, expectBalance } from 'suiforge';
 
 export default async (fork, t) => {
   const status = await fork.status();
@@ -227,19 +224,19 @@ export default async (fork, t) => {
 
 Cheatcodes, with their honest differences from Foundry/Anvil:
 
-| Foundry / Anvil | ForkSUI | Honest difference |
+| Foundry / Anvil | SuiForge | Honest difference |
 |---|---|---|
 | `vm.prank(addr)` / `--sender` | `fork.as(addr)` | Explicit actor object, no ambient prank state. Skips signatures only; Move input checks, ownership and capability semantics are preserved. Can impersonate multisig/zkLogin/UpgradeCap holders — consent is manufactured, and the taint journal says so. |
 | `vm.deal(addr, amount)` | `fork.deal(addr, amountMist)` | **Not magic minting.** SUI is transferred from a seeded whale (or `{ from }`) by impersonation. No whale seeded ⇒ clear error. Arbitrary-coin `deal` has no uniform equivalent. |
 | `vm.warp(timestamp)` | `fork.warp(seconds)` | Moves Clock `0x6` only. Epoch, validators, JWKs, deny-list, reference gas price and rewards do **not** move. |
 | `vm.roll(blockNumber)` | `fork.advanceCheckpoint()` | Seals a new local checkpoint. Post-fork checkpoint numbers are fork-local artifacts. |
-| `vm.snapshot()` / `vm.revert()` | `fork.snapshot()` / `fork.revert(id)` | **SDK-owned engine only** (stop → copy data dir → restart). In attach mode — including `forksui test` against a fork you started with `forksui start` — it throws rather than guessing, and the runner reports the test as running without isolation. |
+| `vm.snapshot()` / `vm.revert()` | `fork.snapshot()` / `fork.revert(id)` | **SDK-owned engine only** (stop → copy data dir → restart). In attach mode — including `suiforge test` against a fork you started with `suiforge start` — it throws rather than guessing, and the runner reports the test as running without isolation. |
 | `vm.expectRevert()` | `expectAbort(promise, code?)` | Distinguishes Move aborts from execution errors; optional abort-code match. |
 | `vm.expectEmit()` | `expectEvent(result, typeIncludes)` | Matches event type substring in the execution result. Event payloads are not decoded for you. |
 | `assertEq(balance)` | `expectBalance(fork, addr, coinType, expected)` | Reads through the balance surface that works on the fork; still seed-bounded. |
-| `vm.etch` / `vm.mockCall` | — | **No faithful Sui equivalent.** ForkSUI will not fake one. |
-| `anvil --fork-url --fork-block-number` | `forksui init --checkpoint N && forksui start` | Checkpoint-pinned, never "latest"; the seed manifest is part of the pin. |
-| `forge test` | `forksui test [dir]` | Discovers `*.fork.js` / `*.fork.mjs` / `*.fork.ts`; each default-exports `async (fork, t) => {}` (or a named `tests` array). |
+| `vm.etch` / `vm.mockCall` | — | **No faithful Sui equivalent.** SuiForge will not fake one. |
+| `anvil --fork-url --fork-block-number` | `suiforge init --checkpoint N && suiforge start` | Checkpoint-pinned, never "latest"; the seed manifest is part of the pin. |
+| `forge test` | `suiforge test [dir]` | Discovers `*.fork.js` / `*.fork.mjs` / `*.fork.ts`; each default-exports `async (fork, t) => {}` (or a named `tests` array). |
 
 Two runner behaviours to know:
 
@@ -250,14 +247,14 @@ Two runner behaviours to know:
   are never split. When isolation is unavailable (attach mode) or the
   snapshot fails, the result carries a loud warning — state may leak
   into later tests. A revert failure fails the test.
-- `forksui run <file>` runs a single module default-exporting
+- `suiforge run <file>` runs a single module default-exporting
   `async (fork) => {}` — handy for a script-style PoC. Both `test` and
   `run` write a run record and a report (§5).
 
 You can also drive the SDK directly from your own script:
 
 ```js
-import { createFork } from 'forksui';
+import { createFork } from 'suiforge';
 
 // Attach to a running fork (loopback only — mainnet URLs are refused),
 // or omit rpcUrl to have the SDK start and own the engine (required for
@@ -272,14 +269,13 @@ await fork.close();
 
 ## 4. Publish your own Move package onto the fork
 
-Move testing on a mainnet fork is a core ForkSUI surface: publish a new
+Move testing on a mainnet fork is a core SuiForge surface: publish a new
 attacker/test package onto forked mainnet state, then call it against
 real mainnet objects (Clock `0x6`, real coins, real protocol packages)
 across multiple transactions. The worked example is
 `examples/move-counter/` — publish, create, increment, abort, Clock read
-+ warp, deposit of real forked SUI. Walkthrough and acceptance checklist:
-[examples-guide.md](examples-guide.md) and
-`examples/move-counter/ACCEPTANCE.md`.
++ warp, deposit of real forked SUI. See
+[`examples/move-counter/README.md`](../examples/move-counter/README.md).
 
 How publish works, and why it is safe:
 
@@ -287,13 +283,13 @@ How publish works, and why it is safe:
    `sui move build --dump-bytecode-as-base64 --no-tree-shaking
    --build-env mainnet` (retrying without `--build-env` only if your CLI
    rejects the flag). `--no-tree-shaking` matters: default tree-shaking
-   makes RPC calls, and a compiler invocation from ForkSUI must never
-   talk to a network endpoint. ForkSUI never runs `sui client publish`.
+   makes RPC calls, and a compiler invocation from SuiForge must never
+   talk to a network endpoint. SuiForge never runs `sui client publish`.
 2. **`Published.toml` is hash-guarded.** If compilation creates or
    modifies `<dir>/Published.toml`, `buildPackage` throws. That file is
    your real mainnet deployment record; fork publishes are recorded in
-   `.forksui/Pub.fork.toml` only.
-3. **ForkSUI submits the Publish PTB itself** —
+   `.suiforge/Pub.fork.toml` only.
+3. **SuiForge submits the Publish PTB itself** —
    `tx.publish({ modules, dependencies })` plus transfer of the
    `UpgradeCap` to the actor — executed with empty signatures as the
    (impersonated) actor over the loopback endpoint.
@@ -309,25 +305,25 @@ How publish works, and why it is safe:
    must be fully-resolved refs — `tx.sharedObjectRef({ objectId,
    initialSharedVersion, mutable })` for shared objects, or
    `resolveObjectArg(fork, tx, id)` / `clockArg(tx)` from
-   `forksui/move` — not bare `tx.object(id)`, which fails at build time
+   `suiforge/move` — not bare `tx.object(id)`, which fails at build time
    with "No sui client passed to Transaction#build". Move aborts throw
    — assert them with `expectAbort`.
 
 From the CLI, against a running fork:
 
 ```bash
-node bin/forksui publish ./my-attacker --as 0x…   # seeded + funded publisher
+node bin/suiforge publish ./my-attacker --as 0x…   # seeded + funded publisher
 # Published ./my-attacker on the fork (fork-local only — not mainnet).
 # packageId:    0x…        ← fork-local artifact; note it for your test
 # upgradeCapId: 0x…
 # digest:       …
-# record:       …/.forksui/Pub.fork.toml
+# record:       …/.suiforge/Pub.fork.toml
 ```
 
 Or from inside a fork test, publishing and calling in one sequence:
 
 ```js
-import { publishPackage, moveCall, clockArg } from 'forksui/move';
+import { publishPackage, moveCall, clockArg } from 'suiforge/move';
 
 fork.phase('setup'); // impersonated publisher: taint-logged as setup
 const actor = fork.as('0x…'); // seeded + funded at fork start
@@ -338,35 +334,34 @@ await moveCall(actor, {
 });
 ```
 
-`forksui/move` is a package export (as are `forksui/test`,
-`forksui/stamp`, `forksui/proxy`, `forksui/oracle`, `forksui/engine`);
+`suiforge/move` is a package export (as are `suiforge/test`,
+`suiforge/stamp`, `suiforge/proxy`, `suiforge/oracle`, `suiforge/engine`);
 inside this repository it resolves by Node package self-reference. The
 shipped move-counter example imports by relative path
 (`../../dist/move/index.js`) so it also runs from a bare checkout —
-either form works. The [walkthrough](walkthrough.md) does the full
-write → publish → test sequence with real output.
+either form works.
 
 Run the worked example end to end:
 
 ```bash
-# sui CLI on PATH (or FORKSUI_SUI=/path/to/sui) — compiler only
-node bin/forksui init --checkpoint 354795672
-# forksui.toml: seed_addresses = ["0xc69be1643c03894535d653664282da5ef18ecce0c996c634d2cf012f0c66eb6f"]
-node bin/forksui start
-node bin/forksui test examples/move-counter
-node bin/forksui stop
+# sui CLI on PATH (or SUIFORGE_SUI=/path/to/sui) — compiler only
+node bin/suiforge init --checkpoint 354795672
+# suiforge.toml: seed_addresses = ["0xc69be1643c03894535d653664282da5ef18ecce0c996c634d2cf012f0c66eb6f"]
+node bin/suiforge start
+node bin/suiforge test examples/move-counter
+node bin/suiforge stop
 ```
 
 Honest gaps in the Move surface today:
 
-- **Publish is real, templates are shapes.** `forksui publish` and
+- **Publish is real, templates are shapes.** `suiforge publish` and
   `publishPackage` are wired and fork-verified (move-counter, counter
   value 42). The packages under `templates/` (attacker-package,
   flash-loan, fake-coin) are copy-me starting points with placeholder
   modules you replace with real entry points — the safety warning in
   them is fully current: never `sui client publish` against a fork.
 - **Package upgrade on the fork is young.** You get the `UpgradeCap`
-  back from publish and upgrade helpers exist in `forksui/move`, but
+  back from publish and upgrade helpers exist in `suiforge/move`, but
   they are unit-tested only, with no live fork e2e yet, and custom
   upgrade policies are not supported. Treat upgrade as experimental,
   and never reach for `sui client upgrade`.
@@ -378,7 +373,7 @@ Honest gaps in the Move surface today:
   SUI **coin objects**, not only address balance, for gas and splits —
   and coin objects are spent down by publish/test gas, so re-running a
   publish-heavy example on the same fork can fail its preflight until
-  you reset to fresh fork data (stop, remove `.forksui/data/`, start)
+  you reset to fresh fork data (stop, remove `.suiforge/data/`, start)
   or switch actor.
 - With edition 2024 the Sui framework is an implicit compiler-bundled
   dependency, so `sui move build` works offline and links against
@@ -388,7 +383,7 @@ Honest gaps in the Move surface today:
 
 ## 5. From run to report
 
-`forksui test` and `forksui run` each write, under `.forksui/runs/`:
+`suiforge test` and `suiforge run` each write, under `.suiforge/runs/`:
 
 - a **run record** `<id>.json` — pinned checkpoint, seed manifest, engine
   version, transaction journal, phase-tagged taint journal, test
@@ -398,8 +393,8 @@ Honest gaps in the Move surface today:
 Regenerate or export the latest report at any time:
 
 ```bash
-node bin/forksui report --out report.md
-node bin/forksui report --out -        # to stdout
+node bin/suiforge report --out report.md
+node bin/suiforge report --out -        # to stdout
 ```
 
 The report contains: title (with a watermark up top if the exploit phase
@@ -427,7 +422,7 @@ cannot do for you:
 The stamp answers one question from the taint journal alone: **does a
 passing fork PoC prove the same thing on mainnet?** It is deliberately
 fail-closed — a stamp must never claim more than the journal proves.
-That is the lie ForkSUI never tells: *"If your PoC works here, it works
+That is the lie SuiForge never tells: *"If your PoC works here, it works
 on mainnet, for the same amounts, across epochs, with the same randomness
 and ordering."*
 
@@ -470,14 +465,14 @@ Rules worth internalising:
   entry all downgrade. Merely *mentioning* randomness in a detail string
   does not. Repeated triggers dedupe into one reason with a `×N` count.
 - **The stamp only sees the journal.** It cannot detect privilege you
-  exercised outside ForkSUI's cheatcodes, a wrong seed manifest, or a
+  exercised outside SuiForge's cheatcodes, a wrong seed manifest, or a
   protocol whose bug lives in consensus/epoch/randomness semantics the
   fork does not reproduce. GREEN + a bug in one of those surfaces is
   still not a mainnet proof — that is what the fidelity footer is for.
 
 Where the stamp appears: it is computed from the run record's `taint`
-journal (`computeStamp` / `formatStamp`, exported as `forksui/stamp`)
-and surfaced in all three places — printed by `forksui test` / `run`,
+journal (`computeStamp` / `formatStamp`, exported as `suiforge/stamp`)
+and surfaced in all three places — printed by `suiforge test` / `run`,
 stored in the run-record JSON (`record.stamp`), and shown at the top of
 the report, before the claim. Quote it verbatim in your submission.
 
@@ -486,18 +481,18 @@ stale-pin rule with an explicit pin age):
 
 ```bash
 node -e "
-import('forksui/stamp').then(async (m) => {
+import('suiforge/stamp').then(async (m) => {
   const fs = await import('node:fs');
   const rec = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
   console.log(m.formatStamp(m.computeStamp(rec.taint)));
-});" .forksui/runs/<run-id>.json
+});" .suiforge/runs/<run-id>.json
 ```
 
 Pass pin age (`checkpointAgeMs` / `pinnedAt`) if you want the stale-pin
 rule evaluated; without it, no stale reason is emitted — record which
 inputs you used. Absence of a stamp is never a licence to claim GREEN.
 
-## 7. Honest gaps — what ForkSUI 0.1.0 does not prove
+## 7. Honest gaps — what SuiForge 0.1.0 does not prove
 
 None of these are hidden behind the word "exact":
 
@@ -523,18 +518,19 @@ None of these are hidden behind the word "exact":
    timelock bypassed by construction). The taint journal and stamp exist
    precisely to keep this visible.
 8. **Enumeration and balances are seed-bounded**, and the stock balance
-   APIs are broken against the fork (§2). The `forksui/proxy` compat
+   APIs are broken against the fork (§2). The `suiforge/proxy` compat
    helpers synthesize the missing reads and refuse loudly for unseeded
    addresses, but they are opt-in library code with synthesized
    metadata limits (non-SUI decimals are never fabricated), not a
    transparent fix.
-9. **`deal` is whale-funded transfer, not minting**, SUI-only, from a
-   seeded whale/`from` holding SUI coin objects. `ephemeral()` likewise
-   needs a configured whale (default funding 0.01 SUI).
+9. **`deal` is whale-funded transfer, not minting** (SUI, from a seeded
+   whale/`from` holding SUI coin objects); `dealCoin` funds arbitrary
+   coins by whale-transfer or verified TreasuryCap mint. `ephemeral()`
+   likewise needs a configured whale (default funding 0.01 SUI).
 10. **Snapshot/revert requires an SDK-owned engine**; attach mode throws,
-    so CLI runs against a `forksui start` fork run without per-test
+    so CLI runs against a `suiforge start` fork run without per-test
     isolation (loudly warned, never silently).
-11. **Move publish is real but young**: `forksui publish` /
+11. **Move publish is real but young**: `suiforge publish` /
     `publishPackage` are wired and fork-verified (§4), but package
     upgrade is unit-tested only with no live fork e2e yet and no custom
     upgrade policies; `templates/` packages are placeholder shapes to
@@ -543,8 +539,8 @@ None of these are hidden behind the word "exact":
     oracle keepers, Seal key servers, anything off-chain. A Walrus-epoch
     rewards leg, for example, is not proven by a Sui fork.
 13. **No GraphQL clone, no JSON-RPC shim, no hosted forks, no watch
-    mode.** ForkSUI is a security-research tool, not a generic dApp dev
-    stack — Mysten's devstack owns that lane; ForkSUI is built on
+    mode.** SuiForge is a security-research tool, not a generic dApp dev
+    stack — Mysten's devstack owns that lane; SuiForge is built on
     `sui-fork` and complements it.
 14. **Reproducibility horizon:** pinned checkpoints depend on upstream
     retention and engine/protocol-version match; an aged pin may need an
@@ -554,28 +550,26 @@ None of these are hidden behind the word "exact":
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Engine binary not found | Engine never pulled | `forksui engine pull`, or set `FORKSUI_ENGINE=/path/to/sui-fork` |
-| Empty owned-objects / balance for a rich address | Address not seeded at fork start | Add to `seed_addresses`/`seed_objects` in `forksui.toml`, restart fork |
+| Engine binary not found | Engine never pulled | `suiforge engine pull`, or set `SUIFORGE_ENGINE=/path/to/sui-fork` |
+| Empty owned-objects / balance for a rich address | Address not seeded at fork start | Add to `seed_addresses`/`seed_objects` in `suiforge.toml`, restart fork |
 | `getBalance`/`getCoins` throws | Stock balance APIs broken on fork | Use `expectBalance` / `selectGasCoins` |
 | Actor has no SUI coin objects for gas | Unseeded, or SUI only in address balance | Seed the actor / its coins; fund via `deal` from a coin-holding whale |
 | `ephemeral()` / `deal()` throws "needs a whale" | No `whale` in config / `createFork` opts | Set `whale = "0x…"` (seeded, funded) or pass `{ from }` |
 | Snapshot/revert throws | Attach mode | Start the engine via SDK `createFork` without `rpcUrl` |
-| `no sui CLI found` on publish | Compiler not discoverable | Install Sui CLI or set `FORKSUI_SUI` |
+| `no sui CLI found` on publish | Compiler not discoverable | Install Sui CLI or set `SUIFORGE_SUI` |
 | Stamp is YELLOW "no exploit-phase steps" | Phase never switched, or exploit ran outside the journal | Tag `fork.phase('exploit')` before the permissionless sequence and rerun |
 | Stamp is RED unexpectedly | Cheatcode after `phase('exploit')`, or phase tagging broke | Inspect the taint split in the report; move arrangement to setup or file as RED honestly |
-| Port conflict / fork won't start | Stale fork or port in use | `forksui status`, `forksui stop`, `forksui doctor`; change `port` in `forksui.toml` |
-| Move-counter preflight: actor coin total too low on re-run | Actor coin objects spent down by earlier publish/test gas on the persisted fork | Fresh fork data (stop, remove `.forksui/data/`, start) or a different seeded actor |
-| `test examples` ran more tests than expected | Discovery is recursive — it includes `examples/move-counter/` | Run a single file, e.g. `forksui test examples/basic.fork.js` |
+| Port conflict / fork won't start | Stale fork or port in use | `suiforge status`, `suiforge stop`, `suiforge doctor`; change `port` in `suiforge.toml` |
+| Move-counter preflight: actor coin total too low on re-run | Actor coin objects spent down by earlier publish/test gas on the persisted fork | Fresh fork data (stop, remove `.suiforge/data/`, start) or a different seeded actor |
+| `test examples` ran more tests than expected | Discovery is recursive — it includes `examples/move-counter/` | Run a single file, e.g. `suiforge test examples/basic.fork.js` |
 
 ## Where to go next
 
-- [walkthrough.md](walkthrough.md) — the full step-by-step run with
-  verbatim expected output, install to stamped report.
-- [examples-guide.md](examples-guide.md) — basic, impersonate-warp,
-  move-counter, and what "acceptance" means (and does not yet include).
 - [index.md](index.md) — the full documentation map: CLI/SDK reference,
   configuration, cheatcodes, fidelity, security, architecture,
-  troubleshooting, FAQ.
-- `examples/move-counter/ACCEPTANCE.md` — the worked-example
-  verification checklist with verbatim-evidence format.
-- `../README.md` — fidelity contract, cheatcode table, engine pin.
+  troubleshooting + FAQ.
+- [`../examples/`](../examples/) — `basic.fork.js` (smoke),
+  `impersonate-warp.fork.js` (impersonation, deal, warp),
+  `move-counter/` (Move publish-on-fork worked example).
+- [`../README.md`](../README.md) — fidelity contract, cheatcode table,
+  engine pin.

@@ -1,7 +1,7 @@
 /**
- * ForkSUI Move publish + call subsystem (DECISION §1.8, CONTRACTS §F).
+ * SuiForge Move publish + call subsystem .
  *
- * Move testing on a mainnet fork is a core ForkSUI surface: publish a new
+ * Move testing on a mainnet fork is a core SuiForge surface: publish a new
  * (attacker/test) package onto forked mainnet state, then call it against
  * real mainnet objects (Clock 0x6, real coins, real protocol packages) in
  * multi-transaction sequences.
@@ -12,14 +12,17 @@
  *    `sui client upgrade`. A fork keeps mainnet chain identity, so the CLI
  *    believes the fork IS mainnet and a client publish would overwrite the
  *    user's real Published.toml [mainnet] entry (DECISION §1.8). The
- *    Publish PTB is built and submitted by ForkSUI itself, over the fork's
+ *    Publish PTB is built and submitted by SuiForge itself, over the fork's
  *    loopback gRPC endpoint, via Actor.execute (empty signatures).
- *  - Publish records go to `.forksui/Pub.fork.toml` ONLY. Nothing in this
- *    module reads or writes Published.toml; buildPackage() hash-guards it
- *    (before/after) and throws if the compiler touched it.
+ *  - Publish records go to `.suiforge/Pub.fork.toml` by default; an
+ *    explicit recordPath is refused (preflight, before build/execute)
+ *    if it is, resolves to, or hardlinks Published.toml, and a leaf
+ *    symlink record target is never followed. buildPackage() hash-guards
+ *    Published.toml (before/after, including compiler-error paths) and
+ *    throws if the compiler touched it.
  *  - `--no-tree-shaking` is passed to the compiler: by default tree-shaking
  *    "makes calls to the RPC" (sui CLI help) — a compiler invocation from
- *    ForkSUI must never talk to a network endpoint, let alone mainnet.
+ *    SuiForge must never talk to a network endpoint, let alone mainnet.
  *    Keeping all dependencies in the output is also what a publish PTB
  *    wants (framework linkage 0x1/0x2 included).
  *  - `--build-env mainnet` is tried first (linkage against mainnet
@@ -33,11 +36,22 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { accessSync, constants as fsConstants, existsSync } from 'node:fs';
-import { appendFile, mkdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { Transaction } from '@mysten/sui/transactions';
-import { SUI_COIN_TYPE, fetchBalance, selectGasCoins } from '../sdk/index.js';
+import {
+  SUI_COIN_TYPE,
+  fetchBalance,
+  fetchObjects,
+  selectGasCoins,
+} from '../sdk/index.js';
+import {
+  assertNotPublishedToml,
+  assertSafeLeaf,
+  assertSafeManagedPath,
+  safeAppendFile,
+} from '../fs/safe-write.js';
 
 // ---------------------------------------------------------------------------
 // Types (structural: SDK Actor/Fork are built in parallel; code to shape)
@@ -63,9 +77,14 @@ export interface MoveFork {
 }
 
 export interface BuildPackageOptions {
-  /** Explicit sui CLI path. Default discovery: $FORKSUI_SUI, PATH `sui`,
+  /** Explicit sui CLI path. Default discovery: $SUIFORGE_SUI, PATH `sui`,
    *  then the documented dev fallback (see findSuiBinary). */
   suiBin?: string;
+  /** Opt-in strictness (GAP 10): when set, the probed compiler version
+   *  must equal this (a `-<suffix>` build suffix on the probed version
+   *  still matches, e.g. expected `1.85.3` accepts `1.85.3-abc123`), or
+   *  buildPackage throws before compiling. Unset = record + proceed. */
+  expectedSuiVersion?: string;
   /** Build environment passed as --build-env. Default 'mainnet'.
    *  Pass null to never pass the flag. */
   buildEnv?: string | null;
@@ -88,6 +107,12 @@ export interface BuiltPackage {
   dir: string;
   /** sui binary that was used. */
   suiBin: string;
+  /** Probed compiler version (`sui --version`), null when unprobeable.
+   *  Recorded in journals/records for reproducibility (GAP 10); the
+   *  binary *path* is deliberately not recorded there. */
+  suiVersion: string | null;
+  /** First line of `sui --version` output, when it ran. */
+  suiVersionRaw?: string;
   /** True when --build-env was accepted; false on the fallback retry. */
   usedBuildEnv: boolean;
   /** Compiler stderr (INCLUDING DEPENDENCY … / BUILDING … lines). */
@@ -98,7 +123,7 @@ export interface PublishOptions extends BuildPackageOptions {
   /** Pre-built package (skip compilation). */
   built?: BuiltPackage;
   /** Where to append the publish record. Default:
-   *  <cwd>/.forksui/Pub.fork.toml. Pass null to skip recording. */
+   *  <cwd>/.suiforge/Pub.fork.toml. Pass null to skip recording. */
   recordPath?: string | null;
   /** Gas budget for the publish PTB. When unset, DEFAULT_PUBLISH_GAS_BUDGET
    *  is preset on the transaction together with the actor's gas coins
@@ -116,7 +141,7 @@ export interface PublishResult {
   /** Full execute() result (digest, effects, events, balanceChanges…). */
   result: any;
   built: BuiltPackage;
-  /** Path of the .forksui/Pub.fork.toml record, if written. */
+  /** Path of the .suiforge/Pub.fork.toml record, if written. */
   recordPath?: string;
 }
 
@@ -134,7 +159,7 @@ export interface MoveCallSpec {
    * return the argument array. May also be a ready-made array.
    */
   args?: ((tx: Transaction) => any[]) | any[];
-  /** Alias for `args` (CONTRACTS §F spelling). */
+  /** Alias for `args` . */
   arguments?: ((tx: Transaction) => any[]) | any[];
 }
 
@@ -158,7 +183,7 @@ export const CLOCK_OBJECT_ID =
 
 /**
  * Dev fallback, documented per task spec: the toolchain binary used by
- * this repo's own e2e in the dev VM. It is only used when $FORKSUI_SUI is
+ * this repo's own e2e in the dev VM. It is only used when $SUIFORGE_SUI is
  * unset and no `sui` is on PATH, and only if the file actually exists —
  * on a user machine this path simply won't be there.
  */
@@ -176,8 +201,11 @@ function isExecutable(path: string): boolean {
   }
 }
 
-function onPath(name: string): string | null {
-  for (const dir of (process.env.PATH ?? '').split(':')) {
+function onPath(
+  name: string,
+  env: Record<string, string | undefined>,
+): string | null {
+  for (const dir of (env.PATH ?? '').split(':')) {
     if (!dir) continue;
     const candidate = join(dir, name);
     if (isExecutable(candidate)) return candidate;
@@ -186,24 +214,151 @@ function onPath(name: string): string | null {
 }
 
 /**
+ * Pinned Move compiler version (GAP 10), aligned with the engine pin
+ * `mainnet-v1.85.3` (ENGINE_PIN in src/engine/index.ts) so compiler,
+ * framework linkage and fork protocol tell one story. Duplicated as a
+ * literal — importing the engine here risks a cycle and pulls the
+ * engine module into every move consumer; a sync test pins the two
+ * together. Builds with another compiler still work and are recorded;
+ * bytecode reproducibility is only claimed against this version.
+ */
+export const SUI_COMPILER_PIN = '1.85.3';
+
+export type SuiBinarySource = 'explicit' | 'env' | 'path' | 'dev-fallback';
+
+export interface FindSuiBinaryOptions {
+  /** Environment to consult for SUIFORGE_SUI / PATH (default process.env).
+   *  Threading this makes doctor testable without mutating process.env. */
+  env?: Record<string, string | undefined>;
+  /** Set false to disable the dev-VM fallback (tests). Default true. */
+  allowDevFallback?: boolean;
+}
+
+export function findSuiBinaryWithSource(
+  explicit?: string,
+  opts: FindSuiBinaryOptions = {},
+): { path: string; source: SuiBinarySource } | null {
+  const env = opts.env ?? process.env;
+  // Explicit/env values are returned unverified, deliberately: a binary
+  // the user named must be reported broken, never silently replaced by
+  // a different compiler (same rule as SUIFORGE_ENGINE). Probe/build
+  // surface the ENOENT with the named path.
+  if (explicit) return { path: explicit, source: 'explicit' };
+  if (env.SUIFORGE_SUI) return { path: env.SUIFORGE_SUI, source: 'env' };
+  const pathHit = onPath('sui', env);
+  if (pathHit) return { path: pathHit, source: 'path' };
+  if (
+    opts.allowDevFallback !== false &&
+    existsSync(DEV_FALLBACK_SUI) &&
+    isExecutable(DEV_FALLBACK_SUI)
+  ) {
+    return { path: DEV_FALLBACK_SUI, source: 'dev-fallback' };
+  }
+  return null;
+}
+
+/**
  * Discover the sui CLI used as compiler. Order:
- *   1. explicit argument, 2. $FORKSUI_SUI, 3. `sui` on PATH,
+ *   1. explicit argument, 2. $SUIFORGE_SUI, 3. `sui` on PATH,
  *   4. documented dev fallback ~/workspace/bug-bounty/cetus/toolchain/sui
  *      (only if it exists; never on end-user machines).
  * Returns null when nothing is found — buildPackage turns that into an
  * actionable error. The binary is only ever invoked as `sui move build`;
  * see the module header for why `sui client …` is never run.
  */
-export function findSuiBinary(explicit?: string): string | null {
-  if (explicit) return explicit;
-  const env = process.env.FORKSUI_SUI;
-  if (env) return env;
-  const pathHit = onPath('sui');
-  if (pathHit) return pathHit;
-  if (existsSync(DEV_FALLBACK_SUI) && isExecutable(DEV_FALLBACK_SUI)) {
-    return DEV_FALLBACK_SUI;
+export function findSuiBinary(
+  explicit?: string,
+  opts: FindSuiBinaryOptions = {},
+): string | null {
+  return findSuiBinaryWithSource(explicit, opts)?.path ?? null;
+}
+
+export interface SuiCompilerInfo {
+  path: string;
+  source: SuiBinarySource;
+  /** Parsed version (e.g. `1.85.3` or `1.85.3-abc123`), null when the
+   *  binary could not be run or its output carried no version. */
+  version: string | null;
+  /** First line of `--version` output (truncated), null when it did not run. */
+  raw: string | null;
+  /** Why probing failed (spawn error / non-zero exit / unparseable). */
+  error?: string;
+}
+
+/**
+ * Probe the sui compiler's version. Never throws: returns null when no
+ * binary is discoverable (compiler not installed — only needed for Move
+ * publish/upgrade), otherwise an info object whose `version` is null
+ * with `error` set when the named/discovered binary is broken. A
+ * set-but-broken SUIFORGE_SUI is reported as that binary broken; it does
+ * NOT fall through to PATH.
+ */
+export async function probeSuiCompiler(
+  explicit?: string,
+  opts: FindSuiBinaryOptions & { timeoutMs?: number } = {},
+): Promise<SuiCompilerInfo | null> {
+  const found = findSuiBinaryWithSource(explicit, opts);
+  if (!found) return null;
+  const timeoutMs = opts.timeoutMs ?? 5_000;
+  const run = await new Promise<{
+    ok: boolean;
+    output: string;
+    error?: string;
+  }>((resolvePromise) => {
+    execFile(
+      found.path,
+      ['--version'],
+      { timeout: timeoutMs, maxBuffer: 1024 * 1024 },
+      (err, stdout, stderr) => {
+        const output = `${stdout ?? ''}${stderr ? `\n${stderr}` : ''}`.trim();
+        if (err) {
+          const e = err as NodeJS.ErrnoException & {
+            killed?: boolean;
+            signal?: string;
+          };
+          const why = e.killed
+            ? `timed out after ${timeoutMs}ms`
+            : e.signal
+              ? `killed by signal ${e.signal}`
+              : typeof e.code === 'number'
+                ? `exited with code ${e.code}`
+                : (e.code ?? e.message);
+          resolvePromise({ ok: false, output, error: String(why) });
+        } else {
+          resolvePromise({ ok: true, output });
+        }
+      },
+    );
+  });
+  const first = run.output.split('\n')[0]?.trim() ?? '';
+  const raw = first ? (first.length > 200 ? `${first.slice(0, 200)}…` : first) : null;
+  if (!run.ok) {
+    return { path: found.path, source: found.source, version: null, raw, error: run.error };
   }
-  return null;
+  const match = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(run.output);
+  if (!match) {
+    return {
+      path: found.path,
+      source: found.source,
+      version: null,
+      raw,
+      error: 'could not parse a version from --version output',
+    };
+  }
+  return { path: found.path, source: found.source, version: match[1], raw };
+}
+
+/** Version equality with build-suffix tolerance: `1.85.3` matches
+ *  `1.85.3-abc123`; an expected value carrying its own suffix must
+ *  match exactly. */
+export function suiVersionMatches(
+  actual: string | null,
+  expected: string,
+): boolean {
+  return (
+    actual !== null &&
+    (actual === expected || actual.startsWith(`${expected}-`))
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -262,7 +417,7 @@ function parseBuildOutput(stdout: string, dir: string): {
   const end = stdout.lastIndexOf('}');
   if (start < 0 || end <= start) {
     throw new Error(
-      `ForkSUI buildPackage: sui move build produced no JSON for ${dir}. ` +
+      `SuiForge buildPackage: sui move build produced no JSON for ${dir}. ` +
         `stdout head: ${JSON.stringify(stdout.slice(0, 400))}`,
     );
   }
@@ -271,7 +426,7 @@ function parseBuildOutput(stdout: string, dir: string): {
     parsed = JSON.parse(stdout.slice(start, end + 1));
   } catch (err) {
     throw new Error(
-      `ForkSUI buildPackage: could not parse sui move build JSON for ${dir}: ` +
+      `SuiForge buildPackage: could not parse sui move build JSON for ${dir}: ` +
         `${err instanceof Error ? err.message : String(err)}`,
     );
   }
@@ -284,7 +439,7 @@ function parseBuildOutput(stdout: string, dir: string): {
     !modules.every((m: unknown) => typeof m === 'string' && m.length > 0)
   ) {
     throw new Error(
-      `ForkSUI buildPackage: ${dir} compiled to no modules ` +
+      `SuiForge buildPackage: ${dir} compiled to no modules ` +
         `(modules=${JSON.stringify(modules)?.slice(0, 200)}). ` +
         'Check sources/ contains at least one module.',
     );
@@ -294,7 +449,7 @@ function parseBuildOutput(stdout: string, dir: string): {
     !dependencies.every((d: unknown) => typeof d === 'string')
   ) {
     throw new Error(
-      `ForkSUI buildPackage: malformed dependencies in build output for ${dir}: ` +
+      `SuiForge buildPackage: malformed dependencies in build output for ${dir}: ` +
         JSON.stringify(dependencies)?.slice(0, 200),
     );
   }
@@ -313,7 +468,7 @@ function parseBuildOutput(stdout: string, dir: string): {
  * Retries without --build-env when the installed CLI rejects the flag.
  * NEVER runs `sui client publish`. Hash-guards <dir>/Published.toml:
  * if compilation created or modified it, this throws — that file is the
- * user's real mainnet deployment record and ForkSUI must not touch it.
+ * user's real mainnet deployment record and SuiForge must not touch it.
  */
 export async function buildPackage(
   dir: string,
@@ -322,22 +477,41 @@ export async function buildPackage(
   const absDir = resolve(dir);
   if (!existsSync(join(absDir, 'Move.toml'))) {
     throw new Error(
-      `ForkSUI buildPackage: no Move.toml in ${absDir} — ` +
+      `SuiForge buildPackage: no Move.toml in ${absDir} — ` +
         'pass the Move package directory (the one containing Move.toml).',
     );
   }
   const suiBin = findSuiBinary(opts.suiBin);
   if (!suiBin) {
     throw new Error(
-      'ForkSUI buildPackage: no sui CLI found. Install the Sui CLI ' +
+      'SuiForge buildPackage: no sui CLI found. Install the Sui CLI ' +
         '(https://docs.sui.io/guides/developer/getting-started/sui-install), ' +
-        'put `sui` on PATH, or set FORKSUI_SUI=/path/to/sui. ' +
-        'ForkSUI uses it as a compiler only (`sui move build`), never ' +
+        'put `sui` on PATH, or set SUIFORGE_SUI=/path/to/sui. ' +
+        'SuiForge uses it as a compiler only (`sui move build`), never ' +
         '`sui client publish`.',
     );
   }
   const buildEnv = opts.buildEnv === undefined ? 'mainnet' : opts.buildEnv;
   const timeoutMs = opts.timeoutMs ?? 300_000;
+  // Probe BEFORE compiling (GAP 10): strict-mode mismatch must fail
+  // before any bytecode is produced, and existing mock compilers that
+  // record their last invocation's args keep seeing the build args.
+  // Probe failure alone never fails the build — version records as null.
+  const compiler = await probeSuiCompiler(suiBin);
+  if (
+    opts.expectedSuiVersion !== undefined &&
+    !suiVersionMatches(compiler?.version ?? null, opts.expectedSuiVersion)
+  ) {
+    throw new Error(
+      `SuiForge buildPackage: sui compiler version ` +
+        `${compiler?.version ?? 'unknown'} does not match expected ` +
+        `${opts.expectedSuiVersion} (binary: ${suiBin}` +
+        `${compiler?.error ? `, probe: ${compiler.error}` : ''}); install ` +
+        'the pinned Sui CLI or unset expectedSuiVersion — bytecode ' +
+        'reproducibility is only claimed against the pinned compiler ' +
+        `(${SUI_COMPILER_PIN})`,
+    );
+  }
   const publishedToml = join(absDir, 'Published.toml');
   const hashBefore = await hashFileIfExists(publishedToml);
 
@@ -349,9 +523,10 @@ export async function buildPackage(
     '--path',
     absDir,
   ];
-  let stdout: string;
-  let stderr: string;
+  let stdout = '';
+  let stderr = '';
   let usedBuildEnv = false;
+  let compileFailure: Error | null = null;
   try {
     const args =
       buildEnv === null ? baseArgs : [...baseArgs, '--build-env', buildEnv];
@@ -365,23 +540,45 @@ export async function buildPackage(
         ({ stdout, stderr } = await runCompiler(suiBin, baseArgs, timeoutMs));
         usedBuildEnv = false;
       } catch (retryErr: any) {
-        throw compilerError(suiBin, absDir, retryErr);
+        compileFailure = compilerError(suiBin, absDir, retryErr);
       }
     } else {
-      throw compilerError(suiBin, absDir, err);
+      compileFailure = compilerError(suiBin, absDir, err);
     }
   }
 
-  const hashAfter = await hashFileIfExists(publishedToml);
-  if (hashAfter !== hashBefore) {
+  // GAP 9: the after-hash runs on EVERY path, compiler failure
+  // included — a compiler (or wrapper) that modifies Published.toml
+  // and then exits non-zero must not slip past undetected. Detection
+  // only, deliberately: rewriting the user's file ourselves would be
+  // another write through a possible link, so refuse + instruct
+  // restore from version control. If the hash is unchanged the
+  // original compiler error surfaces untouched; if it changed, the
+  // REFUSING error wins and chains the compiler failure.
+  let hashAfter: string | null;
+  try {
+    hashAfter = await hashFileIfExists(publishedToml);
+  } catch (hashErr: any) {
     throw new Error(
-      `ForkSUI buildPackage: REFUSING — compilation ` +
-        `${hashBefore === null ? 'created' : 'modified'} ${publishedToml}. ` +
-        'Published.toml is your real mainnet deployment record; ForkSUI ' +
-        'records fork publishes in .forksui/Pub.fork.toml only. ' +
-        'Restore Published.toml from version control and report this.',
+      `SuiForge buildPackage: REFUSING — ${publishedToml} became ` +
+        `unreadable during compilation (${hashErr?.message ?? hashErr}). ` +
+        'Published.toml is your real mainnet deployment record; SuiForge ' +
+        'records fork publishes in .suiforge/Pub.fork.toml only. ' +
+        'Restore Published.toml from version control and report this.' +
+        (compileFailure ? ` Compiler also failed: ${compileFailure.message}` : ''),
     );
   }
+  if (hashAfter !== hashBefore) {
+    throw new Error(
+      `SuiForge buildPackage: REFUSING — compilation ` +
+        `${hashBefore === null ? 'created' : 'modified'} ${publishedToml}. ` +
+        'Published.toml is your real mainnet deployment record; SuiForge ' +
+        'records fork publishes in .suiforge/Pub.fork.toml only. ' +
+        'Restore Published.toml from version control and report this.' +
+        (compileFailure ? ` Compiler also failed: ${compileFailure.message}` : ''),
+    );
+  }
+  if (compileFailure) throw compileFailure;
 
   const { modules, dependencies, digest } = parseBuildOutput(stdout, absDir);
   return {
@@ -391,6 +588,8 @@ export async function buildPackage(
     digestHex: `0x${Buffer.from(digest).toString('hex')}`,
     dir: absDir,
     suiBin,
+    suiVersion: compiler?.version ?? null,
+    suiVersionRaw: compiler?.raw ?? undefined,
     usedBuildEnv,
     stderr,
   };
@@ -403,12 +602,12 @@ function compilerError(suiBin: string, dir: string, err: any): Error {
     .trim();
   const hint =
     err?.code === 'ENOENT'
-      ? ` (binary not found/executable: ${suiBin} — set FORKSUI_SUI or pass { suiBin })`
+      ? ` (binary not found/executable: ${suiBin} — set SUIFORGE_SUI or pass { suiBin })`
       : err?.killed
         ? ' (compiler timed out — first builds can be slow; raise { timeoutMs })'
         : '';
   return new Error(
-    `ForkSUI buildPackage: \`sui move build\` failed for ${dir}${hint}` +
+    `SuiForge buildPackage: \`sui move build\` failed for ${dir}${hint}` +
       (detail ? `:\n${detail.slice(0, 4000)}` : `: ${err?.message ?? err}`),
   );
 }
@@ -590,11 +789,46 @@ function journal(
   }
 }
 
+interface RecordTarget {
+  recordPath: string;
+  /** Set for the default (managed) record path under cwd. */
+  anchor?: string;
+}
+
+/**
+ * GAP 9 preflight: resolve and validate the record target BEFORE any
+ * compilation or execution, so a refusal never happens after the
+ * publish has already executed (and opts.built cannot bypass it).
+ * Refuses Published.toml in direct / case-variant / symlink / hardlink
+ * form, a leaf-symlink record target, and — for the default managed
+ * path — a planted `.suiforge` link. Returns undefined when recording
+ * is disabled (recordPath: null). Creates nothing.
+ */
+function preflightRecordTarget(
+  opts: { recordPath?: string | null },
+  packageDirs: (string | undefined)[],
+): RecordTarget | undefined {
+  if (opts.recordPath === null) return undefined;
+  const isDefault = opts.recordPath === undefined;
+  const recordPath = resolve(
+    opts.recordPath ?? join(process.cwd(), '.suiforge', 'Pub.fork.toml'),
+  );
+  for (const packageDir of packageDirs) {
+    assertNotPublishedToml(recordPath, packageDir);
+  }
+  if (isDefault) {
+    assertSafeManagedPath(recordPath, process.cwd());
+    return { recordPath, anchor: process.cwd() };
+  }
+  assertSafeLeaf(recordPath);
+  return { recordPath };
+}
+
 async function appendPublishRecord(
-  recordPath: string,
+  target: RecordTarget,
+  packageDir: string,
   fields: Record<string, string | undefined>,
 ): Promise<void> {
-  await mkdir(dirname(recordPath), { recursive: true });
   const lines = ['[[publish]]'];
   for (const [key, value] of Object.entries(fields)) {
     if (value !== undefined) {
@@ -602,7 +836,13 @@ async function appendPublishRecord(
     }
   }
   lines.push('');
-  await appendFile(recordPath, lines.join('\n'), 'utf8');
+  // Belt-and-braces re-check at append time (the path could have been
+  // swapped since preflight); safeAppendFile never follows a leaf link
+  // and, for the managed default, refuses a linked `.suiforge`.
+  await safeAppendFile(target.recordPath, lines.join('\n'), {
+    anchor: target.anchor,
+    forbidPublishedToml: packageDir,
+  });
 }
 
 /**
@@ -610,7 +850,7 @@ async function appendPublishRecord(
  *   build (compiler only) -> PTB tx.publish({modules, dependencies})
  *   + transfer the UpgradeCap to the actor -> actor.execute(tx)
  *   (empty signatures; impersonation taint is logged by Actor itself).
- * Records the publish in .forksui/Pub.fork.toml (never Published.toml)
+ * Records the publish in .suiforge/Pub.fork.toml (never Published.toml)
  * and journals it on the fork when available.
  *
  * The published package exists ONLY on the fork. Its ID is a fork-local
@@ -625,10 +865,14 @@ export async function publishPackage(
 ): Promise<PublishResult> {
   if (!actor || typeof actor.execute !== 'function' || !actor.address) {
     throw new Error(
-      'ForkSUI publishPackage: actor must be an SDK Actor ' +
+      'SuiForge publishPackage: actor must be an SDK Actor ' +
         '(fork.as(address) / fork.ephemeral()) with address + execute().',
     );
   }
+  // Record-target preflight first: before compilation (opts.built
+  // included) and before execute, so a Published.toml / symlink record
+  // target refuses with nothing built and nothing executed.
+  const recordTarget = preflightRecordTarget(opts, [resolve(dir), opts.built?.dir]);
   const built = opts.built ?? (await buildPackage(dir, opts));
 
   const tx = new Transaction();
@@ -694,7 +938,8 @@ export async function publishPackage(
     fork,
     'move-publish',
     `publishing ${basename(built.dir)} (${built.modules.length} module(s), ` +
-      `deps ${built.dependencies.join(',') || 'none'}, digest ${built.digestHex}) ` +
+      `deps ${built.dependencies.join(',') || 'none'}, digest ${built.digestHex}, ` +
+      `compiler sui ${built.suiVersion ?? 'unknown'}) ` +
       `as ${actor.address}`,
   );
   const result = await actor.execute(tx, {
@@ -710,7 +955,7 @@ export async function publishPackage(
   });
   if (!packageId) {
     throw new Error(
-      'ForkSUI publishPackage: publish executed' +
+      'SuiForge publishPackage: publish executed' +
         (digest ? ` (digest ${digest})` : '') +
         ' but no package object (PACKAGE_WRITE / Immutable owner) was ' +
         'found in effects.changedObjects. Effects head: ' +
@@ -730,10 +975,8 @@ export async function publishPackage(
   );
 
   let recordPath: string | undefined;
-  if (opts.recordPath !== null) {
-    recordPath = resolve(
-      opts.recordPath ?? join(process.cwd(), '.forksui', 'Pub.fork.toml'),
-    );
+  if (recordTarget) {
+    recordPath = recordTarget.recordPath;
     let checkpoint: string | undefined;
     try {
       const status = await fork?.status?.();
@@ -743,7 +986,7 @@ export async function publishPackage(
     } catch {
       // Record without checkpoint rather than failing the publish.
     }
-    await appendPublishRecord(recordPath, {
+    await appendPublishRecord(recordTarget, built.dir, {
       package: basename(built.dir),
       package_dir: built.dir,
       package_id: packageId,
@@ -751,6 +994,13 @@ export async function publishPackage(
       publisher: actor.address,
       digest,
       build_digest: built.digestHex,
+      compiler_version: built.suiVersion ?? 'unknown',
+      compiler_build_env:
+        built.usedBuildEnv === undefined
+          ? 'unknown'
+          : built.usedBuildEnv
+            ? 'mainnet'
+            : 'none',
       fork_rpc: fork?.rpcUrl,
       forked_at_checkpoint: checkpoint,
       published_at: new Date().toISOString(),
@@ -775,7 +1025,7 @@ function resolveCallSpec(spec: MoveCallSpec): {
   const fn = spec.function ?? spec.fn;
   if (!spec.packageId || !spec.module || !fn) {
     throw new Error(
-      'ForkSUI moveCall: spec needs { packageId, module, function } ' +
+      'SuiForge moveCall: spec needs { packageId, module, function } ' +
         `(got packageId=${JSON.stringify(spec.packageId)}, ` +
         `module=${JSON.stringify(spec.module)}, function=${JSON.stringify(fn)})`,
     );
@@ -840,13 +1090,13 @@ export async function moveCall(
   opts?: { gasBudget?: bigint | number },
 ): Promise<any> {
   if (!actor || typeof actor.execute !== 'function') {
-    throw new Error('ForkSUI moveCall: actor must have execute() (SDK Actor).');
+    throw new Error('SuiForge moveCall: actor must have execute() (SDK Actor).');
   }
   const tx = buildMoveCallTx(spec);
   return actor.execute(tx, opts);
 }
 
-/** CONTRACTS §F spelling. */
+/** Alias spelling. */
 export const callEntry = moveCall;
 
 // ---------------------------------------------------------------------------
@@ -854,14 +1104,13 @@ export const callEntry = moveCall;
 // ---------------------------------------------------------------------------
 
 /**
- * Why this exists: Actor.execute builds the PTB offline (no client —
- * tx resolution is unsupported with the gRPC client, Gate0 S6), so a bare
- * tx.object(id) for a shared/owned object fails at build time with
- * "No sui client passed to Transaction#build". Object arguments must be
- * fully-resolved refs: sharedObjectRef({objectId, initialSharedVersion,
- * mutable}) for shared objects, objectRef({objectId, version, digest})
- * for owned/immutable ones. resolveObjectArg fetches the object from the
- * fork and returns the right ref for a given Transaction.
+ * Fetch an object from the fork and return the right PTB ref for it:
+ * sharedObjectRef (mutable default true) for shared/consensus objects,
+ * objectRef for owned/immutable, receivingRef for object-owned.
+ * Delegates fetching/owner parsing to the SDK's shared fetchObjects
+ * wrapper (Wave 4). Note bare `tx.object(id)` in actor.execute now
+ * auto-resolves too (Gap 3); this helper remains for building refs
+ * explicitly / offline.
  */
 export async function resolveObjectArg(
   fork: MoveFork,
@@ -869,39 +1118,46 @@ export async function resolveObjectArg(
   objectId: string,
   opts: { mutable?: boolean } = {},
 ): Promise<any> {
-  const core = fork?.client?.core ?? fork?.client;
-  if (!core || typeof core.getObjects !== 'function') {
-    throw new Error(
-      'ForkSUI resolveObjectArg: fork.client.core.getObjects is unavailable',
-    );
+  let result;
+  try {
+    result = await fetchObjects(fork as any, [objectId]);
+  } catch (err) {
+    if (err instanceof Error && /getObjects is unavailable/.test(err.message)) {
+      throw new Error(
+        'SuiForge resolveObjectArg: fork.client.core.getObjects is unavailable',
+      );
+    }
+    throw err;
   }
-  const res = await core.getObjects({ objectIds: [objectId] });
-  const obj = res?.objects?.[0];
-  if (!obj || obj instanceof Error) {
+  const normalized = objectId.trim().toLowerCase().replace(/^0x0*/, '0x');
+  const obj =
+    [...result.objects.values()][0] ??
+    result.objects.get(normalized);
+  if (!obj) {
     throw new Error(
-      `ForkSUI resolveObjectArg: object ${objectId} not found on fork` +
-        (obj?.message ? `: ${obj.message}` : '') +
+      `SuiForge resolveObjectArg: object ${objectId} not found on fork` +
+        (result.missing[0]?.error ? `: ${result.missing[0].error}` : '') +
         ' (seed it at fork start if it is a mainnet object)',
     );
   }
-  const owner = obj.owner ?? {};
-  const initialSharedVersion =
-    owner.Shared?.initialSharedVersion ??
-    owner.shared?.initialSharedVersion ??
-    owner.initialSharedVersion ??
-    (owner.$kind === 'Shared' ? owner.Shared?.initialSharedVersion : undefined);
-  if (initialSharedVersion !== undefined) {
+  if (obj.owner.kind === 'shared' || obj.owner.kind === 'consensus') {
     return tx.sharedObjectRef({
-      objectId,
-      initialSharedVersion: String(initialSharedVersion),
+      objectId: obj.objectId,
+      initialSharedVersion:
+        obj.owner.kind === 'shared'
+          ? obj.owner.initialSharedVersion
+          : obj.owner.startVersion,
       mutable: opts.mutable ?? true,
     });
   }
-  return tx.objectRef({
-    objectId,
-    version: String(obj.version),
-    digest: String(obj.digest),
-  });
+  const ref = {
+    objectId: obj.objectId,
+    version: obj.version,
+    digest: obj.digest,
+  };
+  return obj.owner.kind === 'object'
+    ? tx.receivingRef(ref)
+    : tx.objectRef(ref);
 }
 
 /**

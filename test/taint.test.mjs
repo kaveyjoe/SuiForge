@@ -223,7 +223,7 @@ test('deserialize is fail-closed: malformed input throws, never an empty clean j
   for (const input of badInputs) {
     assert.throws(
       () => TaintJournal.deserialize(input),
-      /ForkSUI:/,
+      /SuiForge:/,
       `rejects ${JSON.stringify(input)}`,
     );
   }

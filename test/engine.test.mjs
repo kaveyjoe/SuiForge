@@ -27,7 +27,15 @@ test('ENGINE_PIN shape: pinned tag and sha256 digests', () => {
     ENGINE_PIN.layerDigest,
     'sha256:7733b197e9174a4d0d83624e4addd543bd38423f1a6ccf8da37dc0878a5b4e16',
   );
-  for (const digest of [ENGINE_PIN.manifestDigest, ENGINE_PIN.layerDigest]) {
+  assert.equal(
+    ENGINE_PIN.binarySha256,
+    'sha256:f80b43e8938405899d3faaf4f4d442c2e2581dc16c80381cdc6fc28aa2bf7a3f',
+  );
+  for (const digest of [
+    ENGINE_PIN.manifestDigest,
+    ENGINE_PIN.layerDigest,
+    ENGINE_PIN.binarySha256,
+  ]) {
     assert.match(digest, /^sha256:[0-9a-f]{64}$/);
   }
 });
@@ -76,18 +84,18 @@ test('assertLoopbackRpcAddr refuses non-loopback binds', () => {
   }
 });
 
-test('findBinary: explicit path and $FORKSUI_ENGINE win; broken named binary -> null', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'forksui-engine-test-'));
+test('findBinary: explicit path and $SUIFORGE_ENGINE win; broken named binary -> null', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-engine-test-'));
   const fake = join(dir, 'sui-fork');
   writeFileSync(fake, '#!/bin/sh\necho sui-fork 1.85.3-test\n');
   chmodSync(fake, 0o755);
-  const saved = process.env.FORKSUI_ENGINE;
+  const saved = process.env.SUIFORGE_ENGINE;
   try {
-    process.env.FORKSUI_ENGINE = fake;
+    process.env.SUIFORGE_ENGINE = fake;
     assert.equal(findBinary(), fake);
     assert.equal(findBinary(fake), fake);
     // Explicit beats env.
-    process.env.FORKSUI_ENGINE = join(dir, 'does-not-exist');
+    process.env.SUIFORGE_ENGINE = join(dir, 'does-not-exist');
     assert.equal(findBinary(fake), fake);
     // Named-but-broken must not silently fall through to another binary.
     assert.equal(findBinary(), null);
@@ -97,21 +105,21 @@ test('findBinary: explicit path and $FORKSUI_ENGINE win; broken named binary -> 
     chmodSync(notExecutable, 0o644);
     assert.equal(findBinary(notExecutable), null);
   } finally {
-    if (saved === undefined) delete process.env.FORKSUI_ENGINE;
-    else process.env.FORKSUI_ENGINE = saved;
+    if (saved === undefined) delete process.env.SUIFORGE_ENGINE;
+    else process.env.SUIFORGE_ENGINE = saved;
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test('Engine config: default port 9000, custom port, loopback-only rpcAddr, seed dedupe', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'forksui-engine-test-'));
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-engine-test-'));
   try {
-    const def = new Engine({ dataDir: join(dir, '.forksui', 'data') });
+    const def = new Engine({ dataDir: join(dir, '.suiforge', 'data') });
     assert.equal(def.rpcUrl, 'http://127.0.0.1:9000');
     assert.equal(def.config.network, 'mainnet');
 
     const custom = new Engine({
-      dataDir: join(dir, '.forksui', 'data'),
+      dataDir: join(dir, '.suiforge', 'data'),
       port: 19001,
       checkpoint: 354795672,
       seedAddresses: ['0xabc', '0xABC', '0x123'],
@@ -140,7 +148,7 @@ test('Engine config: default port 9000, custom port, loopback-only rpcAddr, seed
 });
 
 test('readState: reads <dir>/state.json, null when missing/corrupt', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'forksui-engine-test-'));
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-engine-test-'));
   try {
     assert.equal(readState(dir), null);
     writeFileSync(join(dir, 'state.json'), JSON.stringify({ pid: 123, rpcUrl: 'http://127.0.0.1:9000' }));
@@ -205,18 +213,18 @@ async function freePort() {
   return port;
 }
 
-const e2eEnabled = process.env.FORKSUI_E2E === '1';
+const e2eEnabled = process.env.SUIFORGE_E2E === '1';
 
 test(
   'e2e: boot pinned fork, warp, advance checkpoint, stop',
-  { skip: e2eEnabled ? false : 'set FORKSUI_E2E=1 (and FORKSUI_ENGINE) to run', timeout: 240_000 },
+  { skip: e2eEnabled ? false : 'set SUIFORGE_E2E=1 (and SUIFORGE_ENGINE) to run', timeout: 240_000 },
   async () => {
     assert.ok(
-      process.env.FORKSUI_ENGINE,
-      'FORKSUI_E2E=1 requires FORKSUI_ENGINE pointing at a sui-fork binary',
+      process.env.SUIFORGE_ENGINE,
+      'SUIFORGE_E2E=1 requires SUIFORGE_ENGINE pointing at a sui-fork binary',
     );
-    const dir = mkdtempSync(join(tmpdir(), 'forksui-engine-e2e-'));
-    const dataDir = join(dir, '.forksui', 'data');
+    const dir = mkdtempSync(join(tmpdir(), 'suiforge-engine-e2e-'));
+    const dataDir = join(dir, '.suiforge', 'data');
     mkdirSync(dataDir, { recursive: true });
     const port = await freePort();
     const engine = new Engine({
@@ -224,7 +232,7 @@ test(
       checkpoint: 354795672,
       port,
       dataDir,
-      binaryPath: process.env.FORKSUI_ENGINE,
+      binaryPath: process.env.SUIFORGE_ENGINE,
     });
     try {
       const status = await engine.start();
@@ -236,7 +244,7 @@ test(
       assert.ok(status.pid > 0);
       assert.equal(await engine.isRunning(), true);
 
-      const state = readState(join(dir, '.forksui'));
+      const state = readState(join(dir, '.suiforge'));
       assert.ok(state, 'state.json written beside dataDir');
       assert.equal(state.pid, status.pid);
       assert.equal(state.forkedAtCheckpoint, 354795672);
@@ -256,7 +264,76 @@ test(
       await engine.stop();
     }
     assert.equal(await engine.isRunning(), false);
-    assert.equal(existsSync(join(dir, '.forksui', 'state.json')), false);
+    assert.equal(existsSync(join(dir, '.suiforge', 'state.json')), false);
     rmSync(dir, { recursive: true, force: true });
   },
 );
+
+// ---------------------------------------------------------- Wave 3 (GAP 8/4)
+
+test('GAP 8: Engine rejects checkpoint 0 (SDK createFork path)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-engine-test-'));
+  try {
+    assert.throws(
+      () => new Engine({ dataDir: join(dir, 'd'), checkpoint: 0 }),
+      /checkpoint must be positive \(> 0\)/,
+    );
+    const { createFork } = await import('../dist/sdk/index.js');
+    await assert.rejects(
+      createFork({ rpcUrl: 'http://127.0.0.1:9000', checkpoint: 0 }),
+      /checkpoint must be positive \(> 0\)/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('GAP 4: adopt + warp preserve pinTimestampMs/startedAt in state.json', async (t) => {
+  if (process.platform === 'win32') return t.skip('shebang fixture is POSIX');
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-engine-pin-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const stateDir = join(dir, '.suiforge');
+  const dataDir = join(stateDir, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const pinMs = 1_700_000_000_000;
+  const warpedMs = pinMs + 7 * 24 * 3600 * 1000;
+  // Fake engine: status always reports the warped Clock.
+  const bin = join(dir, 'sui-fork');
+  writeFileSync(
+    bin,
+    '#!/bin/sh\n' +
+      `echo '{"epoch":10,"checkpoint":1005,"timestamp_ms":${warpedMs},"forked_at_checkpoint":1000}'\n`,
+  );
+  chmodSync(bin, 0o755);
+  const engine = new Engine({
+    checkpoint: 1000,
+    port: 19131,
+    dataDir,
+    binaryPath: bin,
+    binarySource: 'explicit',
+  });
+  writeFileSync(
+    join(stateDir, 'state.json'),
+    JSON.stringify({
+      pid: process.pid,
+      rpcUrl: engine.rpcUrl,
+      dataDir,
+      forkedAtCheckpoint: 1000,
+      timestampMs: pinMs,
+      pinTimestampMs: pinMs,
+      startedAt: '2026-01-01T00:00:00.000Z',
+    }),
+  );
+  // Adopt path rewrites state with warped status — pin must survive.
+  const adopted = await engine.start();
+  assert.equal(adopted.timestampMs, warpedMs);
+  let state = readState(stateDir);
+  assert.equal(state.pinTimestampMs, pinMs, 'adopt preserves pin time');
+  assert.equal(state.timestampMs, warpedMs, 'current Clock still recorded');
+  assert.equal(state.startedAt, '2026-01-01T00:00:00.000Z');
+  // Warp rewrite likewise.
+  await engine.warp(60);
+  state = readState(stateDir);
+  assert.equal(state.pinTimestampMs, pinMs, 'warp preserves pin time');
+  assert.equal(state.startedAt, '2026-01-01T00:00:00.000Z');
+});

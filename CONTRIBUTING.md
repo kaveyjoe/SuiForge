@@ -1,7 +1,7 @@
-# Contributing to ForkSUI
+# Contributing to SuiForge
 
-Thanks for helping build ForkSUI — a mainnet-fork test system for Sui by
-SuiZero. ForkSUI wraps Mysten's `sui-fork` engine; we own the layer hunters
+Thanks for helping build SuiForge — a mainnet-fork test system for Sui by
+SuiZero. SuiForge wraps Mysten's `sui-fork` engine; we own the layer hunters
 touch (CLI, SDK cheatcodes, test runner, taint journal, stamp, report
 export). Contributions to that layer are very welcome.
 
@@ -12,12 +12,12 @@ export). Contributions to that layer are very welcome.
 ## Setup
 
 Requirements: Node.js ≥ 20. No Docker required for the engine. A `sui` CLI
-on PATH (or `FORKSUI_SUI=/path/to/sui`) is needed only for Move
+on PATH (or `SUIFORGE_SUI=/path/to/sui`) is needed only for Move
 publish/build paths — compiler only, never `sui client publish`.
 
 ```bash
-git clone https://github.com/kaveyjoe/ForkSUI.git
-cd ForkSUI
+git clone https://github.com/kaveyjoe/SuiForge.git
+cd SuiForge
 npm install
 npm run build        # tsc, strict — must exit 0
 ```
@@ -26,13 +26,13 @@ Pull the pinned engine (digest-pinned `mysten/sui-tools:mainnet-v1.85.3`,
 sha256-verified, no Docker) when you need a live fork:
 
 ```bash
-node bin/forksui engine pull
-node bin/forksui doctor
+node bin/suiforge engine pull
+node bin/suiforge doctor
 ```
 
 Note: the pulled engine binary is a Linux ELF. On macOS, run the fork in a
-Linux VM/CI or point `FORKSUI_ENGINE` at a native `sui-fork` build;
-`forksui doctor` flags this honestly rather than failing mysteriously.
+Linux VM/CI or point `SUIFORGE_ENGINE` at a native `sui-fork` build;
+`suiforge doctor` flags this honestly rather than failing mysteriously.
 
 ## Build, test, e2e
 
@@ -44,9 +44,9 @@ npm run build        # tsc (strict typecheck + emit to dist/)
 npm test             # npm run build && node --test test/*.test.mjs
 ```
 
-`npm test` is the unit suite (300 passing, 4 e2e-guarded skips at 0.1.0).
+`npm test` is the unit suite (e2e tests stay skipped without `SUIFORGE_E2E=1`; CI runs Node 20/22/24).
 A green `tsc` is necessary but not sufficient — exercise the CLI surface
-you changed (`node bin/forksui --help`, plus the command itself) before
+you changed (`node bin/suiforge --help`, plus the command itself) before
 claiming it works.
 
 End-to-end tests run against a real mainnet fork at a pinned checkpoint
@@ -54,7 +54,7 @@ and are opt-in (they need the engine binary and network access for lazy
 state fetch):
 
 ```bash
-FORKSUI_E2E=1 FORKSUI_ENGINE=$PWD/.forksui/bin/sui-fork \
+SUIFORGE_E2E=1 SUIFORGE_ENGINE=$PWD/.suiforge/bin/sui-fork \
   node --test test/e2e-product.test.mjs test/move.test.mjs \
               test/sdk.test.mjs test/engine.test.mjs
 ```
@@ -127,4 +127,4 @@ Participation is governed by our [Code of Conduct](CODE_OF_CONDUCT.md)
 
 By contributing, you agree your contributions are licensed under the MIT
 License ([LICENSE](LICENSE)). Upstream Mysten components remain Apache-2.0
-— see [NOTICE.md](NOTICE.md). ForkSUI is not affiliated with Mysten Labs.
+— see [NOTICE.md](NOTICE.md). SuiForge is not affiliated with Mysten Labs.

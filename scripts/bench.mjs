@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * ForkSUI benchmark — engine boot / resume / cheatcode latency + RSS.
+ * SuiForge benchmark — engine boot / resume / cheatcode latency + RSS.
  *
- * Measures, against a throwaway temp data dir (never your project .forksui/):
+ * Measures, against a throwaway temp data dir (never your project .suiforge/):
  *   1. cold boot   — first `Engine.start()` on an empty data dir, pinned checkpoint
  *   2. status      — N x `Engine.status()` latency samples
  *   3. warp        — N x `Engine.warp(seconds)` latency samples
@@ -15,14 +15,15 @@
  * (pass --keep to retain it for inspection; the path is printed).
  *
  * Usage:
- *   FORKSUI_ENGINE=/path/to/sui-fork node scripts/bench.mjs [--json]
+ *   SUIFORGE_ENGINE=/path/to/sui-fork node scripts/bench.mjs [--json]
  *   node scripts/bench.mjs --checkpoint 354795672 --status-iterations 20 --json
  *
- * Binary discovery is the engine's own (dist/engine `findBinary`):
- *   $FORKSUI_ENGINE, ./.forksui/bin/sui-fork, ~/.forksui/bin/sui-fork, PATH.
+ * Binary resolution is the engine's own trust gate (dist/engine
+ * `resolveBinary` — ambient binaries are digest-checked before execution):
+ *   $SUIFORGE_ENGINE, ./.suiforge/bin/sui-fork, ~/.suiforge/bin/sui-fork, PATH.
  * Build first if dist/ is missing:  npm run build
  *
- * Exit codes (per CONTRACTS.md): 0 ok, 2 usage, 3 infra (missing dist/binary,
+ * Exit codes (per the CLI reference): 0 ok, 2 usage, 3 infra (missing dist/binary,
  * engine failed to boot/stop, port already serving a fork).
  */
 
@@ -42,17 +43,17 @@ const ENGINE_DIST = join(PRODUCT_ROOT, 'dist', 'engine', 'index.js');
 /** Gate0-proven pin (also the README/example checkpoint). Override with --checkpoint. */
 const DEFAULT_CHECKPOINT = 354795672;
 
-const HELP = `ForkSUI benchmark (cold boot / warm resume / warp / status / RSS)
+const HELP = `SuiForge benchmark (cold boot / warm resume / warp / status / RSS)
 
 Usage:
-  FORKSUI_ENGINE=/path/to/sui-fork node scripts/bench.mjs [options]
+  SUIFORGE_ENGINE=/path/to/sui-fork node scripts/bench.mjs [options]
 
 Options:
   --json                     Machine-readable JSON on stdout (human text -> stderr)
   --checkpoint <N>           Pinned mainnet checkpoint (default ${DEFAULT_CHECKPOINT},
-                             or $FORKSUI_BENCH_CHECKPOINT)
+                             or $SUIFORGE_BENCH_CHECKPOINT)
   --port <P>                 RPC port (default: a free loopback port is picked;
-                             or $FORKSUI_BENCH_PORT). Refuses to adopt a fork
+                             or $SUIFORGE_BENCH_PORT). Refuses to adopt a fork
                              already serving on the port.
   --network <name>           Network passed to the engine (default mainnet)
   --status-iterations <N>    status() samples (default 20, 1..1000)
@@ -64,9 +65,9 @@ Options:
   -h, --help                 This help
 
 Environment:
-  FORKSUI_ENGINE             Path to the sui-fork binary (engine discovery order:
-                             $FORKSUI_ENGINE, ./.forksui/bin/sui-fork,
-                             ~/.forksui/bin/sui-fork, sui-fork on PATH)
+  SUIFORGE_ENGINE             Path to the sui-fork binary (engine discovery order:
+                             $SUIFORGE_ENGINE, ./.suiforge/bin/sui-fork,
+                             ~/.suiforge/bin/sui-fork, sui-fork on PATH)
 
 Exit codes: 0 ok, 2 usage, 3 infra (missing dist/binary, boot/stop failure).
 `;
@@ -81,8 +82,8 @@ class InfraError extends Error {}
 function parseArgs(argv) {
   const opts = {
     json: false,
-    checkpoint: Number(process.env.FORKSUI_BENCH_CHECKPOINT) || DEFAULT_CHECKPOINT,
-    port: Number(process.env.FORKSUI_BENCH_PORT) || undefined,
+    checkpoint: Number(process.env.SUIFORGE_BENCH_CHECKPOINT) || DEFAULT_CHECKPOINT,
+    port: Number(process.env.SUIFORGE_BENCH_PORT) || undefined,
     network: 'mainnet',
     statusIterations: 20,
     warpIterations: 5,
@@ -243,7 +244,7 @@ async function main() {
   try {
     opts = parseArgs(process.argv.slice(2));
   } catch (err) {
-    console.error(`forksui bench: ${err.message}`);
+    console.error(`suiforge bench: ${err.message}`);
     process.exitCode = 2;
     return;
   }
@@ -290,7 +291,7 @@ async function main() {
   const onSignal = (signal) => {
     if (interrupting) return;
     interrupting = true;
-    log(`\nforksui bench: ${signal} — stopping engine and cleaning up…`);
+    log(`\nsuiforge bench: ${signal} — stopping engine and cleaning up…`);
     cleanup()
       .catch(() => {})
       .finally(() => process.exit(signal === 'SIGINT' ? 130 : 143));
@@ -299,32 +300,35 @@ async function main() {
   process.once('SIGTERM', onSignal);
 
   try {
-    const { Engine, ENGINE_PIN, findBinary } = await loadEngine();
+    const { Engine, ENGINE_PIN, resolveBinary, engineEnv } = await loadEngine();
 
-    const binaryPath = findBinary();
+    // Trust gate (GAP 5): throws EngineTrustError for an ambient binary
+    // that does not match the pin — bench must never probe-execute it.
+    const binary = resolveBinary();
+    const binaryPath = binary?.path ?? null;
     if (!binaryPath) {
       throw new InfraError(
-        process.env.FORKSUI_ENGINE
-          ? `FORKSUI_ENGINE=${process.env.FORKSUI_ENGINE} is not an executable file.\n` +
-            `Point it at the sui-fork binary, e.g. FORKSUI_ENGINE=/path/to/sui-fork node scripts/bench.mjs`
-          : `sui-fork binary not found (looked in $FORKSUI_ENGINE, ./.forksui/bin/sui-fork, ` +
-            `~/.forksui/bin/sui-fork, PATH).\n` +
-            `Run \`forksui engine pull\`, or set FORKSUI_ENGINE=/path/to/sui-fork.`,
+        process.env.SUIFORGE_ENGINE
+          ? `SUIFORGE_ENGINE=${process.env.SUIFORGE_ENGINE} is not an executable file.\n` +
+            `Point it at the sui-fork binary, e.g. SUIFORGE_ENGINE=/path/to/sui-fork node scripts/bench.mjs`
+          : `sui-fork binary not found (looked in $SUIFORGE_ENGINE, ./.suiforge/bin/sui-fork, ` +
+            `~/.suiforge/bin/sui-fork, PATH).\n` +
+            `Run \`suiforge engine pull\`, or set SUIFORGE_ENGINE=/path/to/sui-fork.`,
       );
     }
 
     let binaryVersion = null;
     try {
-      const { stdout, stderr } = await execFileAsync(binaryPath, ['--version'], { timeout: 5_000 });
+      const { stdout, stderr } = await execFileAsync(binaryPath, ['--version'], { timeout: 5_000, env: engineEnv() });
       binaryVersion = (stdout || stderr).trim().split('\n')[0] || null;
     } catch {
       /* version probe is best-effort; the pin below is the contract */
     }
 
     const port = opts.port ?? (await freePort());
-    tmpRoot = mkdtempSync(join(tmpdir(), 'forksui-bench-'));
-    // Mirror the product layout: <root>/.forksui/{data,state.json}
-    const dataDir = join(tmpRoot, '.forksui', 'data');
+    tmpRoot = mkdtempSync(join(tmpdir(), 'suiforge-bench-'));
+    // Mirror the product layout: <root>/.suiforge/{data,state.json}
+    const dataDir = join(tmpRoot, '.suiforge', 'data');
     const config = {
       network: opts.network,
       checkpoint: opts.checkpoint,
@@ -333,10 +337,11 @@ async function main() {
       seedAddresses: opts.seedAddresses,
       seedObjects: opts.seedObjects,
       binaryPath,
+      binarySource: binary.source,
     };
 
-    log(`forksui bench: checkpoint ${opts.checkpoint}, port ${port}, binary ${binaryPath}`);
-    log(`forksui bench: temp data dir ${dataDir}`);
+    log(`suiforge bench: checkpoint ${opts.checkpoint}, port ${port}, binary ${binaryPath}`);
+    log(`suiforge bench: temp data dir ${dataDir}`);
 
     // Refuse to adopt (and later stop) somebody else's fork on this port:
     // Engine.start() is idempotent for a same-checkpoint fork, which would
@@ -417,7 +422,7 @@ async function main() {
     const rssValues = rssSamples.map((s) => s.rssBytes).filter((b) => b != null);
     result = {
       ok: true,
-      tool: 'forksui-bench',
+      tool: 'suiforge-bench',
       version: 1,
       startedAt,
       durationMs: round(performance.now() - benchT0),
@@ -427,6 +432,9 @@ async function main() {
         port,
         rpcUrl: coldStatus.rpcUrl,
         binaryPath,
+        binarySource: binary.source,
+        binarySha256: binary.sha256,
+        binaryPinned: binary.pinned,
         binaryVersion,
         enginePin: ENGINE_PIN,
         seedAddresses: opts.seedAddresses,
@@ -489,7 +497,7 @@ async function main() {
       else failure = new InfraError(`cleanup: ${msg}`);
       if (result) result.ok = false;
     } else if (opts.keep && tmpRoot) {
-      log(`forksui bench: kept temp dir ${tmpRoot}`);
+      log(`suiforge bench: kept temp dir ${tmpRoot}`);
     }
   }
 
@@ -498,13 +506,13 @@ async function main() {
     if (opts.json) {
       process.stdout.write(
         JSON.stringify(
-          { ...(result ?? {}), ok: false, tool: 'forksui-bench', version: 1, startedAt, error: failure.message },
+          { ...(result ?? {}), ok: false, tool: 'suiforge-bench', version: 1, startedAt, error: failure.message },
           null,
           2,
         ) + '\n',
       );
     }
-    console.error(`forksui bench: error: ${failure.message}`);
+    console.error(`suiforge bench: error: ${failure.message}`);
     process.exitCode = exitCode;
     return;
   }
@@ -516,7 +524,7 @@ async function main() {
     console.log(
       [
         ``,
-        `ForkSUI bench — checkpoint ${result.config.checkpoint} (${result.config.network}), engine ${result.config.binaryVersion ?? result.config.enginePin.tag}`,
+        `SuiForge bench — checkpoint ${result.config.checkpoint} (${result.config.network}), engine ${result.config.binaryVersion ?? result.config.enginePin.tag}`,
         `  cold boot        ${fmtMs(m.coldBoot.ms)}   RSS ${fmtBytes(m.coldBoot.rssBytes)}   data ${fmtBytes(m.coldBoot.dataDirBytes)}`,
         `  status latency   median ${fmtMs(m.statusLatency.medianMs)}  p95 ${fmtMs(m.statusLatency.p95Ms)}  max ${fmtMs(m.statusLatency.maxMs)}  (n=${m.statusLatency.count})`,
         `  warp latency     median ${fmtMs(m.warpLatency.medianMs)}  p95 ${fmtMs(m.warpLatency.p95Ms)}  max ${fmtMs(m.warpLatency.maxMs)}  (n=${m.warpLatency.count}, ${m.warpLatency.secondsPerWarp}s each)`,
@@ -532,6 +540,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(`forksui bench: unexpected error: ${err?.stack ?? err}`);
+  console.error(`suiforge bench: unexpected error: ${err?.stack ?? err}`);
   process.exitCode = 3;
 });

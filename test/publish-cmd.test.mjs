@@ -11,7 +11,7 @@ import { parsePublishArgs, runPublishCommand } from '../dist/cli/publish-cmd.js'
 const ADDR = '0xAbC123';
 
 function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'forksui-publish-'));
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-publish-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -99,7 +99,7 @@ test('parsePublishArgs: usage errors carry exitCode 2', () => {
   for (const argv of bad) {
     assert.throws(
       () => parsePublishArgs(argv),
-      (e) => e.exitCode === 2 && /forksui publish/.test(e.message),
+      (e) => e.exitCode === 2 && /suiforge publish/.test(e.message),
       JSON.stringify(argv),
     );
   }
@@ -110,7 +110,7 @@ test('parsePublishArgs: usage errors carry exitCode 2', () => {
 test('runPublishCommand: attaches via config port, publishes as actor (human)', async (t) => {
   const cwd = tempDir(t);
   writeFileSync(
-    join(cwd, 'forksui.toml'),
+    join(cwd, 'suiforge.toml'),
     'port = 9123\nseed_addresses = ["0xabc123"]\nwhale = "0xabc123"\n',
   );
   const calls = [];
@@ -143,7 +143,7 @@ test('runPublishCommand: attaches via config port, publishes as actor (human)', 
   assert.equal(calls[2][2], actor);
   assert.equal(calls[2][3], join(cwd, 'mypkg')); // resolved against cwd
   assert.deepEqual(calls[2][4], {
-    recordPath: join(cwd, '.forksui', 'Pub.fork.toml'),
+    recordPath: join(cwd, '.suiforge', 'Pub.fork.toml'),
   });
   assert.deepEqual(calls[3], ['close']); // attach close, fork left running
 
@@ -291,7 +291,7 @@ test('runPublishCommand: publish failure classifies abort=4, connrefused=3+hint'
     },
   });
   assert.equal(code, 3);
-  assert.match(cap.err.join('\n'), /forksui start/);
+  assert.match(cap.err.join('\n'), /suiforge start/);
 });
 
 test('runPublishCommand: --help prints usage, exit 0, no deps called', async (t) => {
@@ -308,5 +308,39 @@ test('runPublishCommand: --help prints usage, exit 0, no deps called', async (t)
     },
   });
   assert.equal(code, 0);
-  assert.match(cap.out.join('\n'), /usage: forksui publish <dir> --as/);
+  assert.match(cap.out.join('\n'), /usage: suiforge publish <dir> --as/);
+});
+
+// ---------------------------------------------------------- Wave 3 (GAP 8/10)
+
+test('GAP 8: publish enforces config semantics before createFork (exit 2)', async (t) => {
+  const cwd = tempDir(t);
+  writeFileSync(join(cwd, 'suiforge.toml'), 'network = "bogus"\n');
+  const calls = [];
+  const { deps } = fakeDeps(calls);
+  const cap = capture();
+  const code = await runPublishCommand(['publish', 'mypkg', '--as', ADDR], {
+    cwd,
+    stdout: cap.stdout,
+    stderr: cap.stderr,
+    deps,
+  });
+  assert.equal(code, 2);
+  assert.match(cap.err.join('\n'), /network must be one of/);
+  assert.deepEqual(calls, [], 'createFork/publishPackage never called');
+});
+
+test('GAP 10: publish output carries compilerVersion', async (t) => {
+  const cwd = tempDir(t);
+  const calls = [];
+  const { deps } = fakeDeps(calls, { built: { suiVersion: '1.85.3-abc123' } });
+  const cap = capture();
+  const code = await runPublishCommand(['publish', 'mypkg', '--as', ADDR, '--json'], {
+    cwd,
+    stdout: cap.stdout,
+    stderr: cap.stderr,
+    deps,
+  });
+  assert.equal(code, 0);
+  assert.equal(JSON.parse(cap.out.join('\n')).compilerVersion, '1.85.3-abc123');
 });

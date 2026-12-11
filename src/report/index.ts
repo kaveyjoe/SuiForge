@@ -1,6 +1,6 @@
-// ForkSUI report export (CONTRACTS.md §D, DECISION.md §3/§4).
+// SuiForge report export.
 //
-// Turns a RunRecord (written by the CLI/runner into .forksui/runs/<id>.json)
+// Turns a RunRecord (written by the CLI/runner into .suiforge/runs/<id>.json)
 // into a submission-ready Markdown report in Bibek's format: title, summary,
 // pinned checkpoint, exact rerun command, journal table, cheatcode-taint
 // split (setup vs exploit, watermarked when the exploit phase itself used
@@ -10,11 +10,18 @@
 //
 // Types are declared structurally here (identical shapes to src/sdk) so the
 // report layer has no runtime dependency on the SDK and can render records
-// produced by any ForkSUI version.
+// produced by any SuiForge version.
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { computeStamp, formatStamp, type Stamp } from '../stamp/index.js';
+import { ensureSafeDir, safeWriteFileSync } from '../fs/safe-write.js';
+import {
+  computeStamp,
+  formatStamp,
+  privilegedMarkerKinds,
+  stampOptionsForPin,
+  type Stamp,
+} from '../stamp/index.js';
 export type { Stamp };
 
 /** Cheatcode / action kinds recorded in the taint log (mirrors src/sdk). */
@@ -25,7 +32,10 @@ export type TaintKind =
   | 'advance'
   | 'snapshot'
   | 'revert'
-  | 'execute';
+  | 'execute'
+  | 'epoch'
+  | 'randomness'
+  | 'validator-read';
 
 export interface TaintEntry {
   kind: TaintKind | string;
@@ -61,7 +71,16 @@ export interface RunRecord {
   startedAt: string;
   network: string;
   checkpoint: number;
+  /** Pinned checkpoint's own timestamp (epoch ms); null/absent = unknown,
+   *  stamp fails closed to YELLOW on regeneration (GAP 4). */
+  pinTimestampMs?: number | null;
   engineVersion?: string;
+  /** Verified engine binary provenance (GAP 5): never quote the pin for
+   *  a binary that is not the pinned build. */
+  engineBinaryPath?: string;
+  engineBinarySource?: string;
+  engineBinarySha256?: string;
+  engineBinaryPinned?: boolean;
   seedAddresses: string[];
   seedObjects: string[];
   journal: JournalEntry[];
@@ -84,7 +103,7 @@ export interface RunRecord {
 export const FIDELITY_FOOTER: string = [
   '## Fork fidelity — what "exact" means here',
   '',
-  'ForkSUI is an execution-and-state fork, not a network fork. "Exact" only ' +
+  'SuiForge is an execution-and-state fork, not a network fork. "Exact" only ' +
     'ever with its object: exact state, exact execution — not exact network, ' +
     'time, randomness, or economics.',
   '',
@@ -125,7 +144,7 @@ export const FIDELITY_FOOTER: string = [
   '- **N11 External systems are not forked:** bridges, Walrus epoch/' +
     'committee, oracle keepers, Seal key servers, anything off-chain.',
   '- **N12 The fork keeps mainnet chain identity** (replay footgun) — ' +
-    'ForkSUI therefore refuses non-loopback transaction endpoints.',
+    'SuiForge therefore refuses non-loopback transaction endpoints.',
   '',
   'The lie we never tell: "If your PoC works here, it works on mainnet, for ' +
     'the same amounts, across epochs, with the same randomness and ordering."',
@@ -147,8 +166,11 @@ export function privilegedExploitSteps(rec: RunRecord): TaintEntry[] {
   return (rec.taint ?? []).filter((t) => {
     if (t.phase !== 'exploit') return false;
     if (!NEUTRAL_TAINT_KINDS.has(t.kind)) return true; // fail-closed
-    // Impersonated/sponsored execute is privileged even though kind=execute.
-    return t.kind === 'execute' && /impersonated execute/i.test(t.detail ?? '');
+    // Privilege riding on an execute detail (impersonated execute,
+    // randomness:/validator-read:/epoch: markers, …) is privileged
+    // even though kind=execute. Same marker set as the stamp, so a
+    // RED stamp always watermarks (GAP 11).
+    return t.kind === 'execute' && privilegedMarkerKinds(t.detail).length > 0;
   });
 }
 
@@ -159,7 +181,7 @@ export function hasPrivilegedExploitSteps(rec: RunRecord): boolean {
 
 /**
  * Persist a run record as `<dir>/<id>.json` (dir is normally
- * `.forksui/runs`). Returns the written path.
+ * `.suiforge/runs`). Returns the written path.
  */
 export function writeRunRecord(dir: string, rec: RunRecord): string {
   // The id becomes a filename; refuse anything that could escape `dir`.
@@ -169,9 +191,15 @@ export function writeRunRecord(dir: string, rec: RunRecord): string {
         '(allowed: letters, digits, dot, dash, underscore; no "..")',
     );
   }
-  mkdirSync(dir, { recursive: true });
+  // GAP 6: a planted symlink for the runs dir or the record leaf must
+  // not redirect the write, and an existing record is never silently
+  // overwritten (ids are unique by construction; create-only).
+  ensureSafeDir(dir);
   const path = join(dir, `${rec.id}.json`);
-  writeFileSync(path, JSON.stringify(rec, null, 2) + '\n', 'utf8');
+  safeWriteFileSync(path, JSON.stringify(rec, null, 2) + '\n', {
+    mode: 'create',
+    anchor: dir,
+  });
   return path;
 }
 
@@ -265,14 +293,22 @@ export function generateReport(rec: RunRecord): string {
   const out: string[] = [];
 
   // Title + watermark first: a reviewer must see the caveat before the claim.
-  out.push(`# ForkSUI PoC Report — ${rec.title ?? rec.id}`);
+  out.push(`# SuiForge PoC Report — ${rec.title ?? rec.id}`);
   out.push('');
-  const stamp = computeStamp(taint); // never trust a stored stamp: recompute from journal
+  // Never trust a stored stamp: recompute from journal + pin age (GAP 4).
+  // Age is judged at the run's startedAt, not regeneration time, so this
+  // stays a pure function of the record: regenerating next month neither
+  // downgrades a fresh run nor upgrades a stale one. Records written
+  // before pinTimestampMs existed regenerate YELLOW-unknown (fail-closed).
+  const stamp = computeStamp(
+    taint,
+    stampOptionsForPin(rec.pinTimestampMs, Date.parse(rec.startedAt)),
+  );
   out.push('## Mainnet-equivalence stamp');
   out.push('');
   out.push(formatStamp(stamp));
   out.push('');
-  out.push('GREEN = permissionless exploit, no cheatcodes in exploit phase (fork pass = mainnet pass at the pinned checkpoint, subject to the fidelity footer). YELLOW = cheatcodes in setup only or stale pin (real path; amounts/timing may differ — re-pin and rerun). RED = privileged steps inside the exploit (payout path only, not proven permissionless).');
+  out.push('GREEN = permissionless exploit, no cheatcodes in exploit phase and no detected randomness/system/epoch dependence (transitive reads inside called packages are undetectable from the PTB — see the fidelity footer). YELLOW = cheatcodes in setup only or stale pin (real path; amounts/timing may differ — re-pin and rerun). RED = privileged steps inside the exploit (payout path only, not proven permissionless).');
   out.push('');
   if (privileged.length > 0) {
     out.push(watermark(privileged));
@@ -306,7 +342,25 @@ export function generateReport(rec: RunRecord): string {
   out.push('|---|---|');
   out.push(`| Network | ${cell(rec.network)} |`);
   out.push(`| Pinned checkpoint | ${rec.checkpoint} |`);
+  out.push(
+    `| Pin timestamp | ${
+      typeof rec.pinTimestampMs === 'number' && rec.pinTimestampMs > 0
+        ? cell(new Date(rec.pinTimestampMs).toISOString())
+        : 'unknown (not recorded)'
+    } |`,
+  );
   out.push(`| Engine | ${cell(rec.engineVersion ?? 'unknown (not recorded)')} |`);
+  if (rec.engineBinarySha256 || rec.engineBinarySource) {
+    out.push(
+      `| Engine binary | ${cell(
+        `source=${rec.engineBinarySource ?? 'unknown'} ` +
+          `sha256=${rec.engineBinarySha256 ?? 'unknown'} ` +
+          (rec.engineBinaryPinned
+            ? '(matches compile-time pin)'
+            : '(user-named, NOT the pinned build)'),
+      )} |`,
+    );
+  }
   out.push(`| Run id | ${code(rec.id)} |`);
   out.push(`| Started at | ${cell(rec.startedAt)} |`);
   out.push(
@@ -323,7 +377,7 @@ export function generateReport(rec: RunRecord): string {
   out.push('Exact rerun command (from the project root, engine pulled):');
   out.push('');
   out.push('```bash');
-  out.push((rec.command || 'forksui test').replace(/```/g, "'''"));
+  out.push((rec.command || 'suiforge test').replace(/```/g, "'''"));
   out.push('```');
   out.push('');
   out.push(

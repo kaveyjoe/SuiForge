@@ -6,11 +6,11 @@
  * the boot-time seed manifest (DECISION N8). An unseeded address enumerates
  * silently empty, which reads as "holds nothing" instead of "not seeded".
  * These helpers make the seed set explicit before boot and turn the silent
- * failure into a paste-ready `forksui.toml` fix after it.
+ * failure into a paste-ready `suiforge.toml` fix after it.
  *
  * Canonical form: ids are lowercased and leading zeros stripped
  * (`0x000…006` -> `0x6`), so equivalent spellings dedupe to one entry.
- * Both forms are accepted by the engine and by `forksui.toml`.
+ * Both forms are accepted by the engine and by `suiforge.toml`.
  */
 
 export type SeedKind = 'address' | 'object';
@@ -29,7 +29,7 @@ export interface SeedInput {
 
 /**
  * A seed manifest as found in the wild: ForkConfig / run-record spelling
- * (`seedAddresses`), forksui.toml spelling (`seed_addresses`), or the
+ * (`seedAddresses`), suiforge.toml spelling (`seed_addresses`), or the
  * SeedInput spelling (`addresses`). All optional; null/undefined = empty.
  */
 export interface SeedManifestInput {
@@ -78,7 +78,7 @@ export interface SeedPreflight {
   missingAddresses: string[];
   missingObjects: string[];
   /**
-   * forksui.toml lines adding exactly the missing seeds ('' when ok).
+   * suiforge.toml lines adding exactly the missing seeds ('' when ok).
    * Merge into any existing seed_addresses/seed_objects arrays — the
    * config parser rejects duplicate keys, so do not paste a second key.
    */
@@ -101,7 +101,7 @@ export interface MissingSeedClassification {
   ids: string[];
   message: string;
   hint: string;
-  /** Paste-ready forksui.toml fix when an id was identified, else ''. */
+  /** Paste-ready suiforge.toml fix when an id was identified, else ''. */
   fixSnippet: string;
 }
 
@@ -137,14 +137,14 @@ export function isValidSeedId(value: unknown): value is string {
 export function normalizeSeedId(value: unknown, label = 'seed id'): string {
   if (typeof value !== 'string') {
     throw new InvalidSeedError(
-      `ForkSUI: invalid ${label} ${JSON.stringify(value) ?? String(value)} ` +
+      `SuiForge: invalid ${label} ${JSON.stringify(value) ?? String(value)} ` +
         '(expected a 0x-prefixed hex string, <= 32 bytes)',
     );
   }
   const v = value.trim();
   if (!SEED_ID_RE.test(v)) {
     throw new InvalidSeedError(
-      `ForkSUI: invalid ${label} ${JSON.stringify(value)} ` +
+      `SuiForge: invalid ${label} ${JSON.stringify(value)} ` +
         '(expected 0x-prefixed hex, 1-64 digits / <= 32 bytes)',
     );
   }
@@ -203,7 +203,7 @@ function collectStrict(
   const { ids, invalid } = collect(fields, new Set());
   if (invalid.length > 0) {
     throw new InvalidSeedError(
-      `ForkSUI: ${invalid.length} invalid seed ` +
+      `SuiForge: ${invalid.length} invalid seed ` +
         `${invalid.length === 1 ? 'entry' : 'entries'}: ` +
         invalid.map((i) => i.reason).join('; '),
     );
@@ -272,7 +272,7 @@ export function suggestSeeds(input: SeedInput = {}): SeedSuggestion {
 }
 
 /**
- * Render forksui.toml lines for a seed set. Only non-empty kinds are
+ * Render suiforge.toml lines for a seed set. Only non-empty kinds are
  * emitted. The header comments carry the two operational gotchas: merge
  * (duplicate keys are a config error) and restart on a fresh data-dir
  * (an existing seed_manifest.json pins the old seed scope).
@@ -298,7 +298,7 @@ export function formatSeedTomlSnippet(seeds: {
   }
   if (lines.length === 0) return '';
   return [
-    '# Add to forksui.toml (merge into existing seed_addresses/seed_objects',
+    '# Add to suiforge.toml (merge into existing seed_addresses/seed_objects',
     '# arrays if present — duplicate keys are a config error), then restart',
     '# the fork. Seeds are a boot-time manifest: if the data dir already has',
     '# a seed_manifest.json, use a fresh data dir for the new seed scope.',
@@ -431,7 +431,7 @@ function errorText(err: unknown): string {
  * not one. Explicit seeding language is high confidence; fork symptoms
  * (object-not-found, empty enumeration, no gas coin objects) are medium —
  * they can have other causes, so the hint says "suspect seeding first".
- * When the message carries an id, `fixSnippet` is the forksui.toml fix;
+ * When the message carries an id, `fixSnippet` is the suiforge.toml fix;
  * address-context failures seed the address, everything else seeds the
  * object id (the preferred, cheaper seed).
  */
@@ -513,7 +513,7 @@ export function classifyMissingSeedError(
         ? seedKind === 'address'
           ? `Seed ${orderedIds.join(', ')} in seed_addresses (enumeration/balance reads need the address seeded), then restart on a fresh data dir.`
           : `Seed ${orderedIds.join(', ')} in seed_objects — prefer object IDs over addresses — then restart on a fresh data dir.`
-        : 'Seed what the test enumerates or reads balances for in forksui.toml, then restart on a fresh data dir.') +
+        : 'Seed what the test enumerates or reads balances for in suiforge.toml, then restart on a fresh data dir.') +
       (OBJECT_CONTEXT_RE.test(message) && seedKind === 'object'
         ? ' Note: referencing an object by ID lazy-fetches it, so if this ' +
           'came from a by-ID read the object may genuinely not exist at ' +
@@ -602,7 +602,7 @@ function ptbData(ptb: unknown, invalid: InvalidSeedEntry[]): Obj | null {
         kind: 'object',
         field: 'ptb',
         value: ptb.slice(0, 80),
-        reason: 'ForkSUI: ptb string is not valid JSON PTB data',
+        reason: 'SuiForge: ptb string is not valid JSON PTB data',
       });
       return null;
     }
@@ -614,7 +614,7 @@ function ptbData(ptb: unknown, invalid: InvalidSeedEntry[]): Obj | null {
         kind: 'object',
         field: 'ptb',
         value: ptb,
-        reason: 'ForkSUI: ptb must be a Transaction, PTB data object, or JSON string',
+        reason: 'SuiForge: ptb must be a Transaction, PTB data object, or JSON string',
       });
     }
     return null;
@@ -627,7 +627,7 @@ function ptbData(ptb: unknown, invalid: InvalidSeedEntry[]): Obj | null {
         kind: 'object',
         field: 'ptb',
         value: 'Transaction.getData()',
-        reason: `ForkSUI: ptb.getData() threw: ${err instanceof Error ? err.message : String(err)}`,
+        reason: `SuiForge: ptb.getData() threw: ${err instanceof Error ? err.message : String(err)}`,
       });
       return null;
     }
@@ -921,9 +921,9 @@ export interface SeedClosureSuggestion extends SeedSuggestion {
   missingAddresses: string[];
   missingObjects: string[];
   missing: MissingSeed[];
-  /** forksui.toml for the full suggested seed set. */
+  /** suiforge.toml for the full suggested seed set. */
   tomlSnippet: string;
-  /** forksui.toml adding only the missing seeds ('' when none missing). */
+  /** suiforge.toml adding only the missing seeds ('' when none missing). */
   fixSnippet: string;
 }
 
@@ -1090,7 +1090,7 @@ export class UnseededError extends Error {
 /**
  * Preflight gate: return the preflight when the manifest covers every
  * required seed, otherwise throw a loud UnseededError naming each
- * missing seed with the forksui.toml fix. Use before boot / before a
+ * missing seed with the suiforge.toml fix. Use before boot / before a
  * seed-bounded read so "not seeded" can never masquerade as "empty".
  */
 export function assertSeeded(
@@ -1100,7 +1100,7 @@ export function assertSeeded(
   const preflight = preflightSeedCheck(manifest, required);
   if (preflight.ok) return preflight;
   const lines = [
-    `ForkSUI: NOT SEEDED — ${preflight.missing.length} required seed(s) ` +
+    `SuiForge: NOT SEEDED — ${preflight.missing.length} required seed(s) ` +
       'missing from the boot manifest. Enumeration/balances on the fork ' +
       'are seed-bounded: unseeded state reads silently empty, which is ' +
       '"not seeded", not "holds nothing". Refusing to continue.',
@@ -1125,8 +1125,8 @@ export function explainMissingSeedError(err: unknown): string | null {
   if (!c) return null;
   const header =
     c.kind === 'seed-manifest-mismatch'
-      ? 'ForkSUI: SEED MANIFEST MISMATCH — the data dir pins a different seed scope.'
-      : `ForkSUI: NOT SEEDED (${c.confidence} confidence) — this failure ` +
+      ? 'SuiForge: SEED MANIFEST MISMATCH — the data dir pins a different seed scope.'
+      : `SuiForge: NOT SEEDED (${c.confidence} confidence) — this failure ` +
         'is a missing boot seed, not an empty result.';
   const lines = [header, `Original error: ${c.message}`, c.hint];
   if (c.fixSnippet) lines.push('', c.fixSnippet);

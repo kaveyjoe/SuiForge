@@ -1,7 +1,7 @@
 # Haedal S2 acceptance — stake leg (epoch leg fenced)
 
-ForkSUI engineer #25. Test: [`haedal-s2.fork.js`](haedal-s2.fork.js).
-Source runbook: `~/workspace/forksui/gate0/S3-S4-runbooks.md` §2 (S3),
+SuiForge engineer #25. Test: [`haedal-s2.fork.js`](haedal-s2.fork.js).
+Source runbook: `~/workspace/suiforge/gate0/S3-S4-runbooks.md` §2 (S3),
 which extracts `~/workspace/bug-bounty/haedal/findings/REPORT-S2-hawal-validator-allowlist.md`.
 All object/pool IDs below are copied character-for-character from that
 runbook. Census values are **2026-12-04** (Walrus epoch 45, Sui epoch
@@ -30,7 +30,7 @@ real mainnet state with persistent writes, which simulation cannot show.
 Does **not** prove: anything about Walrus epoch advance, rewards
 booking, or yield dilution amounts. See §Epoch fence. Also does not
 decode `validators` N→N+1: the fork client returns object BCS only and
-ForkSUI has no Haedal Staking schema, so adoption is evidenced by
+SuiForge has no Haedal Staking schema, so adoption is evidenced by
 **byte-scan** (pool ID bytes absent from Staking BCS pre-stake, present
 after; `validators`/`active_validators` are inline `vector<ID>`,
 PoolInfos are dynamic-field Table entries and not inline). Verdicts
@@ -73,7 +73,7 @@ that quietly adds warp here.
 
 ## Seeds (fork manifest, object IDs not addresses)
 
-Seed these in `forksui.toml` `seed_objects` before `forksui start`.
+Seed these in `suiforge.toml` `seed_objects` before `suiforge start`.
 Changing seeds requires a fresh data dir (seed manifest is part of
 the pin).
 
@@ -122,46 +122,46 @@ current census (validators/active set/committee/commission/rate/
 
 Safety rail: fork RPC must be loopback. Never point execution at a
 mainnet RPC. (The old `s2-adopt.ts` defaults `SUI_FORK_RPC` to mainnet
-for dev-inspect — this test does not use it; ForkSUI refuses
+for dev-inspect — this test does not use it; SuiForge refuses
 non-loopback RPC, and the test asserts loopback from `fork.status()`.)
 
 ```bash
-cd ~/workspace/forksui/product
+cd ~/workspace/suiforge/product
 npm install
 npm run build
-node bin/forksui engine pull
+node bin/suiforge engine pull
 
 # Pin a checkpoint and declare seeds (object IDs from the table above,
 # plus your fetched WAL + gas coin IDs). Fresh data dir per seed set.
-node bin/forksui init --checkpoint <PINNED_CHECKPOINT>
-# edit forksui.toml: seed_objects = [ ... ], whale = "<holder>" (optional)
-node bin/forksui start
-node bin/forksui status --json   # record forkedAtCheckpoint + epoch
+node bin/suiforge init --checkpoint <PINNED_CHECKPOINT>
+# edit suiforge.toml: seed_objects = [ ... ], whale = "<holder>" (optional)
+node bin/suiforge start
+node bin/suiforge status --json   # record forkedAtCheckpoint + epoch
 
 # Preferred mode (stamp expectation YELLOW): holder impersonated in
 # setup only, stakes run from a fresh address.
-FORKSUI_E2E=1 \
-FORKSUI_HAEDAL_WAL_HOLDER=0x<seeded holder of WAL + SUI coins> \
-FORKSUI_HAEDAL_WAL_COIN_ID=0x<Coin<WAL> object, >=400 WAL> \
-  node bin/forksui run tests/acceptance/haedal-s2.fork.js
+SUIFORGE_E2E=1 \
+SUIFORGE_HAEDAL_WAL_HOLDER=0x<seeded holder of WAL + SUI coins> \
+SUIFORGE_HAEDAL_WAL_COIN_ID=0x<Coin<WAL> object, >=400 WAL> \
+  node bin/suiforge run tests/acceptance/haedal-s2.fork.js
 
-node bin/forksui report --out haedal-s2-report.md
-node bin/forksui stop
+node bin/suiforge report --out haedal-s2-report.md
+node bin/suiforge stop
 ```
 
 Fallback mode (stamp expectation RED, record why): replace
-`FORKSUI_HAEDAL_WAL_HOLDER` with `FORKSUI_HAEDAL_ACTOR=0x<seeded actor>`
+`SUIFORGE_HAEDAL_WAL_HOLDER` with `SUIFORGE_HAEDAL_ACTOR=0x<seeded actor>`
 to stake directly as that impersonated address.
 
-Optional overrides: `FORKSUI_HAEDAL_TARGET_POOL`,
-`FORKSUI_HAEDAL_COMMITTEE_POOL`, `FORKSUI_HAEDAL_COMMISSION_POOL`
-(re-verified pools at pin), `FORKSUI_HAEDAL_STAKE_WAL` (whole WAL per
-stake, default 100), `FORKSUI_HAEDAL_GAS_SUI_MIST` (default 1 SUI).
+Optional overrides: `SUIFORGE_HAEDAL_TARGET_POOL`,
+`SUIFORGE_HAEDAL_COMMITTEE_POOL`, `SUIFORGE_HAEDAL_COMMISSION_POOL`
+(re-verified pools at pin), `SUIFORGE_HAEDAL_STAKE_WAL` (whole WAL per
+stake, default 100), `SUIFORGE_HAEDAL_GAS_SUI_MIST` (default 1 SUI).
 
-Guard behaviour: without `FORKSUI_E2E=1` the test logs `NOT EXECUTED`
+Guard behaviour: without `SUIFORGE_E2E=1` the test logs `NOT EXECUTED`
 and returns — a green runner line then means skipped, not proven.
-With `FORKSUI_E2E=1` and missing actor env it **fails** rather than
-skipping. Do not run it via `forksui test tests/acceptance` alongside
+With `SUIFORGE_E2E=1` and missing actor env it **fails** rather than
+skipping. Do not run it via `suiforge test tests/acceptance` alongside
 other acceptance tests on a shared fork unless isolation is on: the
 stamp is computed over this test's taint delta, but adopted-pool state
 leaks across tests (pre-state scan will then fail — correctly).
@@ -175,7 +175,7 @@ step 4 net ≈ −0.02% fee (sim: 99.98 WAL back) **iff**
 record `next_committee` state, not an S2 kill. Any abort *inside*
 Walrus `stake_with_pool` on step 1 contradicts the bytecode trace:
 record abort code + module verbatim; that is a finding about S2, not
-ForkSUI. Missing-object errors are ForkSUI seeding data: fix seed,
+SuiForge. Missing-object errors are SuiForge seeding data: fix seed,
 count it, rerun.
 
 ## Stamp expectation

@@ -1,12 +1,28 @@
 /**
  * Lazy loaders for the sibling areas (engine / sdk / report / runner).
  *
- * The CLI imports them per CONTRACTS.md, but dynamically: `help`, `init`
+ * The CLI imports them per the CLI reference, but dynamically: `help`, `init`
  * and the config half of `doctor` must work offline and instantly, without
  * loading the Sui SDK or requiring the engine binary to exist. The
  * structural types below mirror the contracts exactly; if a sibling
  * contract changes, this file is the one place the CLI adapts.
  */
+
+export type BinarySource = 'explicit' | 'env' | 'project' | 'home' | 'path';
+
+export interface ResolvedBinary {
+  path: string;
+  source: BinarySource;
+  sha256: string;
+  pinned: boolean;
+}
+
+export interface EnginePin {
+  tag: string;
+  manifestDigest: string;
+  layerDigest: string;
+  binarySha256: string;
+}
 
 export interface ForkConfig {
   network?: string;
@@ -16,6 +32,8 @@ export interface ForkConfig {
   seedAddresses?: string[];
   seedObjects?: string[];
   binaryPath?: string;
+  binarySource?: BinarySource;
+  binarySha256?: string;
 }
 
 export interface ForkStatus {
@@ -30,6 +48,7 @@ export interface ForkStatus {
 export interface EngineInstance {
   readonly rpcUrl: string;
   readonly config: ForkConfig;
+  readonly resolvedBinary: ResolvedBinary | null;
   start(): Promise<ForkStatus>;
   stop(): Promise<void>;
   status(): Promise<ForkStatus>;
@@ -39,19 +58,63 @@ export interface EngineInstance {
 }
 
 export interface EngineModule {
-  ENGINE_PIN: { tag: string; manifestDigest: string; layerDigest: string };
+  ENGINE_PIN: EnginePin;
+  ENGINE_PINS: Record<'linux-x64' | 'linux-arm64', EnginePin>;
   MainnetRefusalError: new (message?: string) => Error;
+  EngineTrustError: new (message?: string) => Error;
   assertLoopbackRpc(url: string): void;
   Engine: new (cfg: ForkConfig) => EngineInstance;
+  /** Discovery only — NOT authorisation. Use resolveBinary to execute. */
   findBinary(explicit?: string): string | null;
-  pullEngine(
-    destDir: string,
-  ): Promise<{ path: string; version: string; digest: string }>;
+  resolveBinary(
+    explicit?: string,
+    opts?: {
+      source?: BinarySource;
+      cwd?: string;
+      env?: Record<string, string | undefined>;
+      expectedSha256?: string;
+    },
+  ): ResolvedBinary | null;
+  engineEnv(
+    source?: Record<string, string | undefined>,
+  ): Record<string, string>;
+  pullEngine(destDir: string): Promise<{
+    path: string;
+    version: string;
+    digest: string;
+    tag: string;
+    manifestDigest: string;
+    layerDigest: string;
+    binarySha256: string;
+    sidecarPath: string;
+    platform: string;
+    arch: string;
+    pinned: true;
+  }>;
   readState(stateDir: string): Record<string, unknown> | null;
+  checkEngineHealth(opts?: {
+    binaryPath?: string;
+    binarySource?: BinarySource;
+    binarySha256?: string;
+    cwd?: string;
+    env?: Record<string, string | undefined>;
+    port?: number;
+    timeoutMs?: number;
+  }): Promise<{ name: string; ok: boolean; detail: string }[]>;
 }
 
 export interface TaintEntry {
-  kind: 'impersonate' | 'warp' | 'deal' | 'advance' | 'snapshot' | 'revert' | 'execute';
+  kind:
+    | 'impersonate'
+    | 'warp'
+    | 'deal'
+    | 'advance'
+    | 'snapshot'
+    | 'revert'
+    | 'execute'
+    | 'epoch'
+    | 'randomness'
+    | 'validator-read';
   phase: 'setup' | 'exploit';
   detail: string;
   at: string;
@@ -83,6 +146,8 @@ export interface SdkModule {
     seedAddresses?: string[];
     seedObjects?: string[];
     binaryPath?: string;
+    binarySource?: BinarySource;
+    binarySha256?: string;
     rpcUrl?: string;
     whale?: string;
     start?: boolean;
@@ -94,7 +159,14 @@ export interface RunRecord {
   startedAt: string;
   network: string;
   checkpoint: number;
+  /** Pinned checkpoint's own timestamp (epoch ms), captured pre-warp at
+   *  acquire; null/absent = unknown (stamp fails closed to YELLOW). */
+  pinTimestampMs?: number | null;
   engineVersion?: string;
+  engineBinaryPath?: string;
+  engineBinarySource?: BinarySource;
+  engineBinarySha256?: string;
+  engineBinaryPinned?: boolean;
   seedAddresses: string[];
   seedObjects: string[];
   journal: JournalEntry[];
@@ -124,6 +196,34 @@ export interface Stamp { color: 'GREEN'|'YELLOW'|'RED'; reasons: string[]; summa
 export interface StampModule {
   computeStamp(taint: unknown, opts?: Record<string, unknown>): Stamp;
   formatStamp(stamp: Stamp): string;
+  stampOptionsForPin(
+    pinTimestampMs: number | null | undefined,
+    judgedAtMs: number,
+  ): Record<string, unknown>;
+}
+
+export interface SuiCompilerInfo {
+  path: string;
+  source: 'explicit' | 'env' | 'path' | 'dev-fallback';
+  version: string | null;
+  raw: string | null;
+  error?: string;
+}
+
+export interface MoveModule {
+  SUI_COMPILER_PIN: string;
+  findSuiBinary(
+    explicit?: string,
+    opts?: { env?: Record<string, string | undefined> },
+  ): string | null;
+  probeSuiCompiler(
+    explicit?: string,
+    opts?: {
+      timeoutMs?: number;
+      env?: Record<string, string | undefined>;
+      allowDevFallback?: boolean;
+    },
+  ): Promise<SuiCompilerInfo | null>;
 }
 
 // Specifiers kept as plain strings so this file type-checks independently
@@ -133,6 +233,7 @@ const SDK_SPEC: string = '../sdk/index.js';
 const REPORT_SPEC: string = '../report/index.js';
 const RUNNER_SPEC: string = '../runner/index.js';
 const STAMP_SPEC: string = '../stamp/index.js';
+const MOVE_SPEC: string = '../move/index.js';
 
 export async function loadEngine(): Promise<EngineModule> {
   return (await import(ENGINE_SPEC)) as EngineModule;
@@ -149,4 +250,9 @@ export async function loadRunner(): Promise<RunnerModule> {
 
 export async function loadStamp(): Promise<StampModule> {
   return (await import(STAMP_SPEC)) as StampModule;
+}
+
+/** Lazy: move pulls @mysten/sui; doctor must not pay that for help/init. */
+export async function loadMove(): Promise<MoveModule> {
+  return (await import(MOVE_SPEC)) as MoveModule;
 }

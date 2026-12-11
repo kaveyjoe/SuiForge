@@ -1,11 +1,11 @@
 node_modules/
 dist/
-.forksui/
+.suiforge/
 coverage/
 *.log
 .DS_Store
 examples/**/build/
-**/.forksui/
+**/.suiforge/
 *.tgz
 templates/**/build/
 tests/**/build/

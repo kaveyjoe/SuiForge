@@ -1,9 +1,9 @@
 # Navi L-1 acceptance — `navi-l1.fork.js`
 
-ForkSUI Gate 0 **S4** acceptance scaffold. Source of truth:
-`~/workspace/forksui/gate0/S3-S4-runbooks.md` §3 (Navi leg, seed list §3.1,
+SuiForge Gate 0 **S4** acceptance scaffold. Source of truth:
+`~/workspace/suiforge/gate0/S3-S4-runbooks.md` §3 (Navi leg, seed list §3.1,
 entry-surface trap §3.2, PTB sequence §3.3, seed tally §3.4, pass/fail §3.5)
-and `~/workspace/forksui/product/CONTRACTS.md` (§B SDK, §D runner, §H stamp).
+
 
 **Status: scaffold, not yet run.** Prior Navi L-1 evidence is an executed
 Move test suite on pinned source (supply 10,000 ETH, cash 1,700 ETH, victim
@@ -39,7 +39,7 @@ It does **not** prove mainnet amounts/timing today (setup positions are
 manufactured), epoch/rewards behaviour, or that L-1 is unfixed at any later
 checkpoint. Exact state, exact execution — not exact network/time/economics.
 
-Guard: without `FORKSUI_ACCEPTANCE=1` the test throws `SKIP …`. The runner
+Guard: without `SUIFORGE_ACCEPTANCE=1` the test throws `SKIP …`. The runner
 has no skip status (a plain return renders `[PASS]`), so a skip surfaces as
 `[FAIL]` with a SKIP detail — deliberately never a fake pass. Missing
 fetch-at-pin config likewise throws `SETUP-BLOCKED …` listing every missing
@@ -48,7 +48,7 @@ env var.
 ## Seed list (runbook §3.1)
 
 Initial manifest — named on disk, seed before first boot (`seed_objects` in
-`forksui.toml`; also exported as `SEED_MANIFEST` in the test):
+`suiforge.toml`; also exported as `SEED_MANIFEST` in the test):
 
 | # | Object | ID |
 |---|---|---|
@@ -136,19 +136,19 @@ fix the one thing, count any seed discovery it caused.
 
 ## Exact rerun
 
-From `~/workspace/forksui/product` (Mac/CI with engine; loopback fork only —
+From `~/workspace/suiforge/product` (Mac/CI with engine; loopback fork only —
 never point `--execute`-style flows at a mainnet RPC):
 
 ```bash
 npm install
 npm run build
-node bin/forksui engine pull
+node bin/suiforge engine pull
 
-# 1. Pin + seed. Edit forksui.toml after init: seed_objects = initial
+# 1. Pin + seed. Edit suiforge.toml after init: seed_objects = initial
 #    manifest above + every fetched ID (incentiveV2, pools, actor coins,
 #    feeder cap); seed_addresses = [whale, coin owners, feeder holder];
 #    whale = "<seeded funded address>" (ephemeral/deal source).
-node bin/forksui init --checkpoint <PINNED_CHECKPOINT>
+node bin/suiforge init --checkpoint <PINNED_CHECKPOINT>
 
 # 2. Fetch-at-pin + sizing (above), then export config:
 export NAVI_PIN_CHECKPOINT=<PINNED_CHECKPOINT>
@@ -177,11 +177,11 @@ export NAVI_FEEDER_CAP_ID=0x… NAVI_FEEDER_HOLDER=0x… NAVI_FEEDER_PRICE=…
 #                     NAVI_ENTRY_MODULE NAVI_FEEDER_ASSET
 
 # 3. Start fork, run acceptance, report, stop.
-node bin/forksui start
-node bin/forksui status --json
-FORKSUI_ACCEPTANCE=1 node bin/forksui run tests/acceptance/navi-l1.fork.js
-node bin/forksui report --out navi-l1-report.md
-node bin/forksui stop
+node bin/suiforge start
+node bin/suiforge status --json
+SUIFORGE_ACCEPTANCE=1 node bin/suiforge run tests/acceptance/navi-l1.fork.js
+node bin/suiforge report --out navi-l1-report.md
+node bin/suiforge stop
 ```
 
 Persistence leg (runbook §3.3.10): restart/repin from the same checkpoint +
@@ -246,6 +246,6 @@ judged, leg re-attempted once before Gate 0 closes.
 - **No skip status in the runner**: SKIP/SETUP-BLOCKED throw and render as
   `[FAIL]` with that detail (honest, but noisy in CI summaries).
 - Stamp import is `../../dist/stamp/index.js` (no `./stamp` package export
-  in CONTRACTS §E); requires `npm run build` before the acceptance run.
+  in the packaging contract); requires `npm run build` before the acceptance run.
 - Sweep granularity is percent-of-max only; the true largest succeeding
   call between the last abort and first success is not bisected.

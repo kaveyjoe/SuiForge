@@ -24,7 +24,7 @@ test('GREEN: exploit execute only, no cheatcodes', () => {
   assert.deepEqual(stamp.reasons, []);
   assert.equal(
     stamp.summary,
-    'fork pass = mainnet pass at pinned checkpoint (permissionless exploit, no cheatcodes)',
+    'permissionless exploit at pinned checkpoint, no cheatcodes and no detected randomness/system/epoch dependence (transitive reads inside called packages are undetectable — see fidelity footer)',
   );
 });
 
@@ -228,7 +228,8 @@ test('kind normalisation: case and underscores', () => {
 
 test('formatStamp: emoji + summary + bulleted reasons', () => {
   const green = formatStamp(computeStamp([exploitTx()]));
-  assert.match(green, /^🟢 GREEN — fork pass = mainnet pass/);
+  assert.match(green, /^🟢 GREEN — permissionless exploit at pinned checkpoint/);
+  assert.match(green, /undetectable/);
   assert.ok(!green.includes('\n'));
 
   const yellow = formatStamp(
@@ -517,4 +518,24 @@ test('spoofing: crafted kind/detail/reasons cannot forge a green line', () => {
     formatStamp({ color: 'GREEN', reasons: ['exploit-phase impersonate'], summary: '' }),
     /^🟡 YELLOW/,
   );
+});
+
+// ---------------------------------------------------------- Wave 3 (GAP 4)
+
+test('GAP 4: stampOptionsForPin — fresh/stale/unknown/future', async () => {
+  const { stampOptionsForPin } = await import('../dist/stamp/index.js');
+  const now = Date.parse('2026-12-11T19:00:00.000Z');
+  const tx = { kind: 'execute', phase: 'exploit', detail: 'drain', at: '2026-12-11T19:00:00.000Z' };
+  assert.equal(computeStamp([tx], stampOptionsForPin(now - 3600_000, now)).color, 'GREEN');
+  const stale = computeStamp([tx], stampOptionsForPin(now - 25 * 3600_000, now));
+  assert.equal(stale.color, 'YELLOW');
+  assert.match(stale.reasons.join(' '), /stale pin/);
+  for (const bad of [null, undefined, 0, -1, NaN]) {
+    const s = computeStamp([tx], stampOptionsForPin(bad, now));
+    assert.equal(s.color, 'YELLOW', String(bad));
+    assert.match(s.reasons.join(' '), /cannot verify the pin is fresh/);
+  }
+  const future = computeStamp([tx], stampOptionsForPin(now + 3600_000, now));
+  assert.equal(future.color, 'YELLOW');
+  assert.match(future.reasons.join(' '), /in the future/);
 });

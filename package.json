@@ -1,15 +1,15 @@
 {
   "author": "Bibek Kandel (SuiZero)",
   "bin": {
-    "forksui": "bin/forksui"
+    "suiforge": "bin/suiforge"
   },
   "bugs": {
-    "url": "https://github.com/kaveyjoe/ForkSUI/issues"
+    "url": "https://github.com/kaveyjoe/SuiForge/issues"
   },
   "dependencies": {
     "@mysten/sui": "1.45.2"
   },
-  "description": "ForkSUI by SuiZero \u2014 exact mainnet fork for Sui: real mainnet state at a pinned checkpoint, persistent local writes, impersonation, warp, and submission-ready PoC reports. Exact state, exact execution \u2014 not exact network, time, randomness, or economics.",
+  "description": "SuiForge \u2014 The Sui Mainnet Testing Framework. Fork. Execute. Simulate. Verify. Exact state and exact execution at a pinned checkpoint: persistent local writes, impersonation, warp, Move publish-on-fork, and submission-ready PoC reports. Not exact network, time, randomness, or economics. ESM-only, Node >=20 (24 recommended).",
   "devDependencies": {
     "@types/node": "^20",
     "typescript": "^5"
@@ -62,13 +62,10 @@
     "examples/move-counter/Move.toml",
     "examples/move-counter/Move.lock",
     "examples/move-counter/README.md",
-    "examples/move-counter/ACCEPTANCE.md",
     "examples/move-counter/counter.fork.js",
     "examples/move-counter/sources",
     "templates",
     "docs",
-    "scripts",
-    "tests",
     "README.md",
     "LICENSE",
     "CHANGELOG.md",
@@ -77,7 +74,7 @@
     "CONTRIBUTING.md",
     "CODE_OF_CONDUCT.md"
   ],
-  "homepage": "https://github.com/kaveyjoe/ForkSUI",
+  "homepage": "https://github.com/kaveyjoe/SuiForge",
   "keywords": [
     "sui",
     "mainnet-fork",
@@ -93,19 +90,26 @@
   ],
   "license": "MIT",
   "main": "./dist/sdk/index.js",
-  "name": "forksui",
+  "name": "suiforge",
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/kaveyjoe/ForkSUI.git"
+    "url": "git+https://github.com/kaveyjoe/SuiForge.git"
   },
   "scripts": {
     "build": "tsc",
-    "start": "node bin/forksui start",
-    "test": "npm run build && node --test test/*.test.mjs",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "prepare": "npm run build",
+    "start": "node bin/suiforge start",
+    "test": "npm run build && node --test test/*.test.mjs"
   },
+  "sideEffects": [
+    "./bin/suiforge",
+    "./dist/cli/main.js"
+  ],
   "type": "module",
   "types": "./dist/sdk/index.d.ts",
-  "version": "0.1.0",
-  "sideEffects": false
+  "version": "0.1.0"
 }

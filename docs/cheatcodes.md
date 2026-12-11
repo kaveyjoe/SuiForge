@@ -1,8 +1,8 @@
-# ForkSUI cheatcodes
+# SuiForge cheatcodes
 
-ForkSUI is "Foundry for Sui" in workflow, not in mechanism. Ethereum
+SuiForge is "Foundry for Sui" in workflow, not in mechanism. Ethereum
 cheatcodes work because Anvil owns the EVM and can rewrite storage, balances,
-and `block.timestamp` at will. ForkSUI wraps Mysten's `sui-fork` engine
+and `block.timestamp` at will. SuiForge wraps Mysten's `sui-fork` engine
 running real Move execution against real mainnet state at a pinned
 checkpoint — so every cheatcode here is either a real transaction the fork
 accepts, a Clock/checkpoint operation the engine exposes, or an honest
@@ -17,26 +17,26 @@ seeding in [configuration.md](configuration.md); CLI in
 
 ## Foundry mapping
 
-| Foundry / Anvil | ForkSUI | Honest difference |
+| Foundry / Anvil | SuiForge | Honest difference |
 | --- | --- | --- |
-| `anvil --fork-url … --fork-block-number N` | `forksui init --checkpoint N`, seed in `forksui.toml`, `forksui start` — or `createFork({checkpoint, seedAddresses, seedObjects})` | The pin is a checkpoint **plus a seed manifest**. Enumeration/balance reads are bounded by what was seeded at boot; an unseeded address reads silently empty (see [Seeding](#seeding-is-not-a-cheatcode)). RPC is loopback-only, enforced. |
+| `anvil --fork-url … --fork-block-number N` | `suiforge init --checkpoint N`, seed in `suiforge.toml`, `suiforge start` — or `createFork({checkpoint, seedAddresses, seedObjects})` | The pin is a checkpoint **plus a seed manifest**. Enumeration/balance reads are bounded by what was seeded at boot; an unseeded address reads silently empty (see [Seeding](#seeding-is-not-a-cheatcode)). RPC is loopback-only, enforced. |
 | `vm.prank(addr)` / `vm.startPrank(addr)` | `const actor = fork.as(addr)` | Explicit actor object, no ambient prank state (ambient state is async-unsafe). Empty-signature execution: signature verification is skipped, Move input checks / ownership / capability semantics are **not**. Any address can be impersonated — multisig, zkLogin, UpgradeCap holders — which is exactly why it is taint-logged: consent was manufactured. |
-| `vm.deal(addr, amount)` | `await fork.deal(addr, amountMist)` / `await fork.ephemeral(amountMist?)` | **Not magic minting.** SUI is really transferred out of a seeded whale's coin objects by impersonation. No whale seeded ⇒ clear error, never a fake balance. Address-balance SUI cannot be split, so a whale can read rich and still be unable to deal. SUI only — arbitrary-coin `deal` has no uniform equivalent (see [Deal](#deal-is-a-transfer-not-a-mint--forkdeal--forkephemeral)). |
-| `vm.warp(timestamp)` | `await fork.warp(seconds)` / `forksui warp <seconds>` | Relative, not absolute. Moves the Clock object (`0x6`) only: epoch, validators, rewards, reference gas price, and deny-list do **not** move. Warping past epoch end does not advance the epoch. Oracle prices get staler, not fresher. |
-| `vm.roll(blockNumber)` | `await fork.advanceCheckpoint()` / `forksui advance` | Seals one new local checkpoint without moving the Clock. No jumping to an arbitrary number; post-fork checkpoint numbers are fork-local artifacts. There is no epoch-advance cheatcode at all. |
+| `vm.deal(addr, amount)` | `await fork.deal(addr, amountMist)` / `await fork.ephemeral(amountMist?)` | **Not magic minting.** SUI is really transferred out of a seeded whale's coin objects by impersonation. No whale seeded ⇒ clear error, never a fake balance. Address-balance SUI cannot be split, so a whale can read rich and still be unable to deal. For arbitrary coins use `fork.dealCoin` (whale-transfer or verified TreasuryCap mint; see [Deal](#deal-is-a-transfer-not-a-mint--forkdeal--forkephemeral)). |
+| `vm.warp(timestamp)` | `await fork.warp(seconds)` / `suiforge warp <seconds>` | Relative, not absolute. Moves the Clock object (`0x6`) only: epoch, validators, rewards, reference gas price, and deny-list do **not** move. Warping past epoch end does not advance the epoch. Oracle prices get staler, not fresher. |
+| `vm.roll(blockNumber)` | `await fork.advanceCheckpoint()` / `suiforge advance` | Seals one new local checkpoint without moving the Clock. No jumping to an arbitrary number; post-fork checkpoint numbers are fork-local artifacts. There is no epoch-advance cheatcode at all. |
 | `vm.snapshot()` / `vm.revert(id)` | `const id = await fork.snapshot(); await fork.revert(id)` | Owned-engine mode only (`createFork` without `rpcUrl`): stop engine → copy data dir → restart. In attach mode it throws rather than guessing. Slower than Anvil's in-memory snapshot; the snapshot is kept after revert, so reverting again works. |
 | `vm.expectRevert()` | `await expectAbort(actor.execute(tx), code?)` / `t.expectAbort(...)` | Distinguishes Move aborts (`TransactionAbortError`, result attached) from RPC/validation errors. Optional abort-code or description-substring match. Takes a promise (the `t.` form also takes a thunk). |
 | `vm.expectEmit()` | `expectEvent(result, typeIncludes)` / `t.expectEvent(...)` | Matches an event-type substring in the executed result. If the fork response carries no events at all, it throws saying so (with `eventsDigest` when present) instead of claiming nothing fired. |
-| `assertEq(addr.balance, x)` | `await expectBalance(fork, addr, coinType, expected)` / `t.expectBalance(...)`, `fork.balance(...)` | Reads through the balance surface that works on the fork (stock `getBalance`/`getCoins` throw against `sui-fork`). Still seed-bounded: unseeded reads empty. For a read that throws instead of returning a false zero, use `BalanceProxy` from `forksui/proxy`. |
-| `forge test` | `forksui test [dir]` | Discovers `*.fork.js` / `*.fork.mjs` / `*.fork.ts`, runs sequentially against one fork, per-test snapshot isolation when the fork is SDK-owned. Phase tagging (setup vs exploit) is the author's explicit claim — the runner never guesses it. |
-| `forge script` | `forksui run <file>` | Default-export `async (fork) => {}`. Writes the same run record + stamped report as `test`. |
-| Deploy in a test (`new Attacker()`) | `publishPackage(fork, actor, dir)` / `forksui publish <dir> --as <addr>`; `upgradePackage(...)` for upgrades | Real Move compilation (Sui CLI as compiler only, never `sui client publish`) + publish PTB on the fork. Package ID is fork-local; linkage is against real mainnet framework/dependencies at the pin. Records go to `.forksui/Pub.fork.toml`, never `Published.toml`. |
+| `assertEq(addr.balance, x)` | `await expectBalance(fork, addr, coinType, expected)` / `t.expectBalance(...)`, `fork.balance(...)` | Reads through the balance surface that works on the fork (stock `getBalance`/`getCoins` throw against `sui-fork`). Still seed-bounded: unseeded reads empty. For a read that throws instead of returning a false zero, use `BalanceProxy` from `suiforge/proxy`. |
+| `forge test` | `suiforge test [dir]` | Discovers `*.fork.js` / `*.fork.mjs` / `*.fork.ts`, runs sequentially against one fork, per-test snapshot isolation when the fork is SDK-owned. Phase tagging (setup vs exploit) is the author's explicit claim — the runner never guesses it. |
+| `forge script` | `suiforge run <file>` | Default-export `async (fork) => {}`. Writes the same run record + stamped report as `test`. |
+| Deploy in a test (`new Attacker()`) | `publishPackage(fork, actor, dir)` / `suiforge publish <dir> --as <addr>`; `upgradePackage(...)` for upgrades | Real Move compilation (Sui CLI as compiler only, never `sui client publish`) + publish PTB on the fork. Package ID is fork-local; linkage is against real mainnet framework/dependencies at the pin. Records go to `.suiforge/Pub.fork.toml`, never `Published.toml`. |
 | `vm.etch(addr, code)` | — | **No equivalent.** You cannot replace a mainnet package's bytecode. Publish your own package and call the real one; impersonate an UpgradeCap holder and upgrade on the fork if you need changed protocol code (taint-logged, and it proves the upgrade path, not permissionless exploitability). |
 | `vm.mockCall` / `vm.mockFunction` | — | **No equivalent.** Calls execute real Move against real objects. If a dependency's behaviour is the thing you need to change, that is a different (privileged) experiment — record it as such. |
-| `vm.store` / `vm.load` (storage slots) | — | **No equivalent.** Sui state is objects, not slots, and ForkSUI does not rewrite object contents. Arrange state with real transactions (impersonated setup if needed, taint-logged). |
-| `vm.ffi`, `vm.env*`, `vm.readFile` | Plain Node.js | Tests are ordinary Node modules; use `node:fs`, `process.env`, etc. directly. Nothing is sandboxed — and nothing you do outside the SDK is journal-logged unless you record it (see [Recording steps ForkSUI cannot see](#recording-steps-forksui-cannot-see)). |
+| `vm.store` / `vm.load` (storage slots) | — | **No equivalent.** Sui state is objects, not slots, and SuiForge does not rewrite object contents. Arrange state with real transactions (impersonated setup if needed, taint-logged). |
+| `vm.ffi`, `vm.env*`, `vm.readFile` | Plain Node.js | Tests are ordinary Node modules; use `node:fs`, `process.env`, etc. directly. Nothing is sandboxed — and nothing you do outside the SDK is journal-logged unless you record it (see [Recording steps SuiForge cannot see](#recording-steps-suiforge-cannot-see)). |
 | `vm.recordLogs` / traces | `fork.journal`, run record + report | Every SDK action is journal-logged (kind, detail, digest, net gas when reported). There is no step-level Move trace or `forge -vvvv` equivalent in 0.1.0. |
-| `deal(token, addr, amount)` (ERC-20) | — (planning layer only) | `planDeal()` from `forksui` models whale-transfer vs TreasuryCap-mint vs explicit failure for arbitrary coins, but `fork.deal()` executes only the SUI whale-transfer path in 0.1.0. Funding another coin today means impersonating a holder/cap owner yourself — taint-logged via `fork.as()` — or seeding the recipient's coins at boot. |
+| `deal(token, addr, amount)` (ERC-20) | `fork.dealCoin(addr, coinType, amount, opts?)` | Whale-transfer of real `Coin<T>` first, TreasuryCap mint (new supply) as fallback, explicit `DealError` otherwise — never a faked balance. One `deal` taint entry under the current phase (setup YELLOW, exploit RED). SUI delegates to `fork.deal()` and can never mint. |
 
 ## The cheatcodes, one by one
 
@@ -80,6 +80,12 @@ Consequences to plan around:
   deal is the normal pattern (YELLOW); deal inside the exploit phase means
   the attacker balance was manufactured mid-exploit (RED).
 
+`dealCoin(address, coinType, amount, opts?)` is the arbitrary-coin form:
+whale-transfer of real `Coin<T>` objects first, TreasuryCap mint as
+fallback (cap type/owner verified; minted supply diverges from mainnet),
+explicit `DealError` when neither works. Same taint rule — one `deal`
+entry under the current phase, so exploit-phase dealCoin stamps RED.
+
 ### Warp and advance — Clock and checkpoints
 
 `warp(seconds)` advances the Clock timestamp (fractions allowed, rounded to
@@ -89,7 +95,7 @@ protocol reading `Clock` sees the new time; a protocol reading epoch,
 validator set, or a price feed sees pin-time (or fictional-validator) state.
 Warping is therefore the right tool for timelocks, vesting, and expiry, and
 the wrong tool for epoch-based logic or stale oracles (re-pin fresh or
-replicate the keeper update in setup; `forksui/oracle` plans this).
+replicate the keeper update in setup; `suiforge/oracle` plans this).
 
 `advanceCheckpoint()` seals a new local checkpoint without moving the Clock
 — for logic that keys off checkpoint sequence rather than time. Each
@@ -97,7 +103,7 @@ executed transaction also seals locally; explicit advance is for when you
 need a checkpoint boundary with no transaction of your own.
 
 Taint: `warp` / `advance` entries under the current phase. CLI
-`forksui warp` / `forksui advance` act on the running fork outside any
+`suiforge warp` / `suiforge advance` act on the running fork outside any
 test's phase tagging — inside a test, use the SDK methods so the step is
 recorded.
 
@@ -106,7 +112,7 @@ recorded.
 Owned-engine mode only. `snapshot()` stops the engine, copies the data dir
 to `<dataDir>.snapshots/<id>`, restarts, and returns the id; `revert(id)`
 replaces the data dir with the copy and restarts (snapshot kept). This is
-what `forksui test` uses for per-test isolation when it booted the fork
+what `suiforge test` uses for per-test isolation when it booted the fork
 itself; attached forks cannot snapshot, so attached test runs share state.
 
 Taint: `snapshot` / `revert` entries — stamp-neutral housekeeping in either
@@ -120,7 +126,7 @@ the run used it.
 
 ### Publish / upgrade on the fork
 
-`publishPackage` / `upgradePackage` (and `forksui publish`) compile real
+`publishPackage` / `upgradePackage` (and `suiforge publish`) compile real
 Move and execute real publish/upgrade PTBs as the given actor. If the actor
 is impersonated (the CLI always impersonates `--as`), the impersonation and
 the impersonated execute are taint-logged under the current phase — publish
@@ -210,20 +216,20 @@ What gets recorded, and when:
 
 `fork.journal` is the wider record: every action (attach/create, phase
 switches, executes with digest and net gas, deals, warps, publishes via
-`forksui/move`, close) as `{kind, detail, at, digest?, gasUsed?}`. The run
-record written by `forksui test`/`run` carries both arrays, the pin, the
-seeds, and the stamp; `forksui report` renders them.
+`suiforge/move`, close) as `{kind, detail, at, digest?, gasUsed?}`. The run
+record written by `suiforge test`/`run` carries both arrays, the pin, the
+seeds, and the stamp; `suiforge report` renders them.
 
 Two integrity notes. First, on a live `Fork` the arrays are exposed directly
 (`fork.taint`, `fork.journal`) — treat them as read-only; rewriting history
 would only fool your own stamp, and the report shows the journal. Second,
-the standalone `TaintJournal` class (exported from `forksui`) is the
+the standalone `TaintJournal` class (exported from `suiforge`) is the
 append-only, validated form for recording steps yourself: copies out,
 unknown kinds throw, serialization round-trips, and it additionally accepts
 the `epoch` / `randomness` / `validator-read` kinds the stamp treats as
 privileged. `Fork` does not use it internally in 0.1.0.
 
-### Recording steps ForkSUI cannot see
+### Recording steps SuiForge cannot see
 
 Some privileged steps happen outside the SDK cheatcodes: refreshing an
 oracle by impersonating the feeder through your own PTB, reading validator
@@ -249,8 +255,8 @@ RED, as it should be — and so is the SDK's own impersonated-execute entry
 
 ## Stamp rules, exactly as computed
 
-`computeStamp(taint, opts?)` from `forksui/stamp` (see
-[sdk-reference.md](sdk-reference.md#forksuistamp--mainnet-equivalence-stamp))
+`computeStamp(taint, opts?)` from `suiforge/stamp` (see
+[sdk-reference.md](sdk-reference.md#suiforgestamp--mainnet-equivalence-stamp))
 is deliberately fail-closed: a stamp must never claim more than the journal
 proves.
 
@@ -267,10 +273,12 @@ proves.
   (`impersonate`, `deal`, `warp`, `advance`, `epoch`, `randomness`,
   `validator-read`, or an unrecognised setup kind); pin freshness that is
   stale or not positively verifiable (age over `staleAfterMs`, default 24h,
-  or an unparseable/negative/infinite/far-future pin age — only when pin
-  age is supplied via `pinnedAt`/`checkpointAgeMs`, and when both are
-  supplied the staler source wins; the CLI supplies neither, so CLI stamps
-  never downgrade for staleness); or **no exploit-phase steps recorded**
+  or an unparseable/negative/infinite/far-future pin age — when both
+  `pinnedAt`/`checkpointAgeMs` are supplied the staler source wins; the
+  CLI captures the pinned checkpoint's timestamp at acquire, persists it
+  in the run record, and judges age at run start, so stale or unknown
+  pins downgrade CLI stamps and regenerated reports alike); or
+  **no exploit-phase steps recorded**
   (nothing is proven yet — an empty journal is YELLOW, never GREEN).
 - 🔴 **RED** — payout path only, not proven permissionless. Triggers: any
   privileged kind in the exploit phase (`impersonate`, `deal`, `warp`,
@@ -318,7 +326,7 @@ Mechanics worth knowing:
   payout path for a given outcome (RED if recorded in exploit).
 - **Oracle freshness.** Prices are pin-time and go stale as the Clock moves.
   Re-pin fresh, replicate the keeper update PTB in setup, or impersonate the
-  feeder in setup (YELLOW) — `forksui/oracle` detects staleness and plans
+  feeder in setup (YELLOW) — `suiforge/oracle` detects staleness and plans
   the refresh. Never warp to fix staleness; warp makes it worse.
 - **Arbitrary-coin funding, storage rewriting, code replacement, call
   mocking.** No equivalents, by design (see the mapping table). Arrange the

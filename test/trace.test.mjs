@@ -279,7 +279,7 @@ test('missing sections say "not reported"; eventsDigest noted, not faked', () =>
 test('garbage input never throws', () => {
   for (const junk of [null, undefined, 42, 'nope', [], {}, { effects: 'x' }, { effects: { status: 7 } }]) {
     const out = formatTrace(junk);
-    assert.match(out, /ForkSUI trace/);
+    assert.match(out, /SuiForge trace/);
     assert.match(out, /digest:\s+\(not reported\)/);
   }
   assert.equal(decodeStatus(null).success, null);

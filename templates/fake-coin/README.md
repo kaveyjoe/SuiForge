@@ -14,13 +14,13 @@ forked mainnet state at a pinned checkpoint.
 
 ```sh
 # fork running, publisher address seeded at fork start
-forksui publish templates/fake-coin --as <seeded-addr>
+suiforge publish templates/fake-coin --as <seeded-addr>
 ```
 
-Or publish from a fork test with `publishPackage` (`forksui/move`), as in
+Or publish from a fork test with `publishPackage` (`suiforge/move`), as in
 `examples/move-counter/counter.fork.js`, so the publish is taint-logged.
 Build is compiler-only (`sui move build`; `sui` CLI on PATH or
-`FORKSUI_SUI=/path/to/sui`); the record lands in `.forksui/Pub.fork.toml`.
+`SUIFORGE_SUI=/path/to/sui`); the record lands in `.suiforge/Pub.fork.toml`.
 
 **Never run `sui client publish` / `sui client upgrade` against a fork** —
 the Sui CLI believes the fork is mainnet and can overwrite your real

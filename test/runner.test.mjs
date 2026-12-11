@@ -1,6 +1,6 @@
 // Builder G tests: per-test isolation, gas/duration, forge-style
 // formatting, extended t helpers. Imports from ../dist/... per
-// CONTRACTS.md; run `npm run build` first.
+// run `npm run build` first.
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,7 +14,7 @@ import {
 } from '../dist/runner/index.js';
 
 function writeTests(files) {
-  const dir = mkdtempSync(join(tmpdir(), 'forksui-runner-'));
+  const dir = mkdtempSync(join(tmpdir(), 'suiforge-runner-'));
   for (const [name, body] of Object.entries(files)) {
     writeFileSync(join(dir, name), body);
   }

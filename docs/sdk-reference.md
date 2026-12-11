@@ -1,6 +1,6 @@
-# ForkSUI SDK reference
+# SuiForge SDK reference
 
-Every public export of the `forksui` package (0.1.0), grounded in `src/` and
+Every public export of the `suiforge` package (0.1.0), grounded in `src/` and
 the `exports` map in `package.json`. Node ≥20 (Node 24 targeted; `.fork.ts`
 tests need its type stripping). The only runtime dependency is
 `@mysten/sui` 1.45.2.
@@ -17,13 +17,13 @@ reference. CLI: [cli-reference.md](cli-reference.md). Config file:
 
 | Import path | Module | Contents |
 | --- | --- | --- |
-| `forksui` | `src/sdk/index.ts` | `createFork`, `Fork`, `Actor`, assertions, impact assertions, deal planning, `TaintJournal` |
-| `forksui/test` | `src/runner/index.ts` | Test discovery/runner and the `t` helpers |
-| `forksui/move` | `src/move/index.ts` (+ `upgrade.ts`, `ptb-helpers.ts`) | Move build/publish/upgrade, Move-call and PTB argument helpers |
-| `forksui/stamp` | `src/stamp/index.ts` | `computeStamp`, `formatStamp` |
-| `forksui/proxy` | `src/proxy/index.ts` | Seed-guarded balance compat proxy |
-| `forksui/oracle` | `src/oracle/index.ts` | Oracle staleness detection and refresh planning |
-| `forksui/engine` | `src/engine/index.ts` (+ `autoseed.ts`, `seed-guard.ts`, `health.ts`) | Engine process manager, binary discovery/pull, seed helpers |
+| `suiforge` | `src/sdk/index.ts` | `createFork`, `Fork`, `Actor`, assertions, impact assertions, deal planning, `TaintJournal` |
+| `suiforge/test` | `src/runner/index.ts` | Test discovery/runner and the `t` helpers |
+| `suiforge/move` | `src/move/index.ts` (+ `upgrade.ts`, `ptb-helpers.ts`) | Move build/publish/upgrade, Move-call and PTB argument helpers |
+| `suiforge/stamp` | `src/stamp/index.ts` | `computeStamp`, `formatStamp` |
+| `suiforge/proxy` | `src/proxy/index.ts` | Seed-guarded balance compat proxy |
+| `suiforge/oracle` | `src/oracle/index.ts` | Oracle staleness detection and refresh planning |
+| `suiforge/engine` | `src/engine/index.ts` (+ `autoseed.ts`, `seed-guard.ts`, `health.ts`) | Engine process manager, binary discovery/pull, seed helpers |
 
 There are no other public entry points. In particular the report generator
 (`src/report/`), the CLI internals (`src/cli/` — including `validateConfig`
@@ -39,10 +39,10 @@ lowercase hex.
 
 ---
 
-## `forksui` — core SDK
+## `suiforge` — core SDK
 
 ```js
-import { createFork, expectAbort, expectBalance } from 'forksui';
+import { createFork, expectAbort, expectBalance } from 'suiforge';
 ```
 
 ### `createFork(opts?)`
@@ -54,7 +54,7 @@ interface CreateForkOptions {
   network?: string;          // default 'mainnet'
   checkpoint?: number;       // pin; omitted = engine forks latest at boot
   port?: number;             // default 9000 (owned mode)
-  dataDir?: string;          // default '.forksui/data' (owned mode)
+  dataDir?: string;          // default '.suiforge/data' (owned mode)
   seedAddresses?: string[];  // owned mode boot seeds
   seedObjects?: string[];    // owned mode boot seeds
   binaryPath?: string;       // explicit sui-fork binary
@@ -69,17 +69,17 @@ Two modes:
 - **Attach mode** (`rpcUrl` given): `assertLoopbackRpc` runs first — a
   mainnet or any non-loopback endpoint throws `MainnetRefusalError` before a
   client exists. The fork is assumed already running (e.g. via
-  `forksui start`). `checkpoint`/`port`/`dataDir`/`seed*` are ignored in this
+  `suiforge start`). `checkpoint`/`port`/`dataDir`/`seed*` are ignored in this
   mode (seeds are a boot-time property of the running fork); `whale`,
   `network`, and `binaryPath` are kept. `close()` is a no-op and
   `snapshot()`/`revert()` throw. `warp`/`advanceCheckpoint`/`status` shell
   out to the `sui-fork` binary, so attach mode still needs the binary
-  discoverable (`binaryPath`, `$FORKSUI_ENGINE`, `.forksui/bin/`, `PATH`)
+  discoverable (`binaryPath`, `$SUIFORGE_ENGINE`, `.suiforge/bin/`, `PATH`)
   for those three methods.
 - **Owned mode** (no `rpcUrl`): constructs an `Engine` (loopback
   `http://127.0.0.1:<port>`) and starts it unless `start: false`. The engine
   process is detached and persists its data in `dataDir`; `close()` stops it.
-  Starting requires the engine binary (see `forksui/engine` discovery);
+  Starting requires the engine binary (see `suiforge/engine` discovery);
   missing binary, invalid port/checkpoint/seeds, a different fork already
   pinned on the port, or a seed-manifest mismatch in an existing `dataDir`
   all throw `Error` with the cause in the message.
@@ -175,9 +175,56 @@ source === recipient throws; non-positive or unsafe amount throws; and only
 the source's SUI **coin objects** can be spent — SUI held as address balance
 (which balance reads include) cannot be split, so the pre-check requires
 coin-object total **strictly greater** than the amount (gas headroom) and
-names both numbers when it fails. `deal` is SUI-only; there is no
-arbitrary-coin `deal` in 0.1.0 (see deal planning below for the planning
-layer that models other coins — `fork.deal` does not execute it).
+names both numbers when it fails. `deal` is SUI-only; for arbitrary coins
+use `fork.dealCoin` below.
+
+#### `fork.dealCoin(address, coinType, amount, opts?)`
+
+```ts
+dealCoin(address: string, coinType: string, amount: bigint | number,
+         opts?: { from?: string; whale?: string; treasuryCapId?: string;
+                  treasuryCapOwner?: string;
+                  strategy?: 'auto' | 'whale-transfer' | 'treasurycap-mint';
+                  gasBudget?: bigint | number })
+  : Promise<{ digest: string; strategy: 'whale-transfer' | 'treasurycap-mint';
+              coinType: string; amount: bigint; recipient: string }>
+```
+
+Fund an arbitrary coin: whale-transfer of real `Coin<T>` objects first
+(single-coin split preferred, merge only when needed, exact normalized
+type match), TreasuryCap mint as fallback (cap type + address-owner
+verified, supply-overflow pre-checked, new supply diverges from mainnet),
+explicit `DealError` when neither works — never a faked balance. SUI
+delegates to `deal()`; SUI can never mint. `treasuryCapId` may also be
+configured on `createFork`/`Fork`. Exactly one `deal` taint entry under
+the **current** phase (setup ⇒ YELLOW, exploit ⇒ RED); failed attempts
+add no taint and throw `DealError` code `execution-failed` with the plan
+attached. Address-balance funds are not spendable coin objects.
+
+#### `fork.listDynamicFields(parentId, opts?)` / `fork.getDynamicField(parentId, name)` / `fork.dynamicFieldClosure(rootIds, opts?)`
+
+```ts
+listDynamicFields(parentId: string, opts?: { limit?: number; cursor?: string | null })
+  : Promise<{ fields: DynamicFieldEntry[]; cursor: string | null;
+              hasNextPage: boolean; warnings: string[] }>
+getDynamicField(parentId: string, name: { type: string; bcs: Uint8Array })
+  : Promise<GetDynamicFieldResult>  // + childId for dynamic-object fields
+dynamicFieldClosure(rootIds: string[], opts?: { maxDepth?: number; maxObjects?: number })
+  : Promise<{ seedObjects: string[]; fields: DynamicFieldEntry[];
+              truncated: boolean; warnings: string[] }>
+```
+
+Dynamic-field reads. Listing prefers raw `stateService.listDynamicFields`
+with readMask (kind/childId/valueType preserved); the core-client fallback
+drops its garbage synthesized plain-field `type`. Closure BFS-collects
+field + child ids into a `seedObjects` set for a re-boot; caps set
+`truncated: true` explicitly. **Local-writes-only enumeration (proven live):**
+mainnet children of a seeded parent enumerate empty even when seeded
+themselves — empty does not mean none. Results carry that warning;
+`getDynamicField` by name is the reliable mainnet path, and its value
+BCS is exact (ledger contents, not core's garbage-offset slice). Pure reads:
+no taint, no stamp effect. Standalone `listDynamicFields` /
+`getDynamicField` / `dynamicFieldClosure` are also exported.
 
 #### `fork.warp(seconds)`
 
@@ -227,7 +274,7 @@ balance(address: string, coinType?: string): Promise<bigint>
 Balance of one coin type (default SUI) via `fetchBalance` (below).
 Seed-bounded: an unseeded address reads empty, not zero-rich. For a
 seed-guarded read that throws instead of returning a false zero, use
-`forksui/proxy`.
+`suiforge/proxy`.
 
 #### `fork.snapshot()` / `fork.revert(id)`
 
@@ -236,7 +283,7 @@ snapshot(): Promise<string>   // snapshot id
 revert(id: string): Promise<void>
 ```
 
-**Owned-engine mode only** — in attach mode both throw `Error` (ForkSUI does
+**Owned-engine mode only** — in attach mode both throw `Error` (SuiForge does
 not own the process or its data). `snapshot()` stops the engine, copies
 `dataDir` to `<dataDir>.snapshots/<id>`, restarts, and returns the id
 (`snap-<ms>-<hex>`). `revert(id)` stops the engine, replaces `dataDir` with
@@ -256,7 +303,7 @@ seed lists empty.
 close(): Promise<void>
 ```
 
-Owned mode stops the engine; attach mode is a no-op (ForkSUI never kills a
+Owned mode stops the engine; attach mode is a no-op (SuiForge never kills a
 fork it did not start). Idempotent.
 
 #### `fork.logJournal(kind, detail, digest?, gasUsed?)` / `fork.logTaint(kind, detail)`
@@ -267,10 +314,10 @@ logTaint(kind: TaintEntry['kind'], detail: string): void
 ```
 
 Append to `journal` / `taint` (taint stamped with `currentPhase`). These are
-the same hooks the SDK itself uses; `forksui/move` journals through them when
+the same hooks the SDK itself uses; `suiforge/move` journals through them when
 present. Recording a privileged step you performed outside the SDK (e.g. a
 manual oracle refresh) via `logTaint` is the honest way to keep the stamp
-truthful — see [cheatcodes.md](cheatcodes.md#recording-steps-forksui-cannot-see).
+truthful — see [cheatcodes.md](cheatcodes.md#recording-steps-suiforge-cannot-see).
 `logTaint` does not validate `kind` at runtime; the stamp fails closed on
 unrecognised kinds.
 
@@ -320,11 +367,17 @@ taint-logged as `execute` under the current phase (unless the internal
 `_taintExecute: false` is passed, which `deal()` uses because it logs its
 own `deal` entry). Ephemeral actors' executions are journal-only.
 
-Note on object arguments: the transaction is built offline (no client
-resolution), so bare `tx.object(id)` for shared/owned objects fails at build
-time. Use fully-resolved refs — `resolveObjectArg` / `clockArg` /
-descriptor helpers from `forksui/move`, or `tx.sharedObjectRef` /
-`tx.objectRef` directly.
+Object arguments: bare `tx.object(id)` inputs auto-resolve against fork
+state at build time (shared/consensus → shared ref, mutability derived
+from MoveCall parameter types — `&T` immutable, `&mut`/by-value mutable;
+object-owned → Receiving ref; owned/immutable → owned ref). Preset
+mutability/version/digest/initialSharedVersion are honored and validated
+against fork state. Already-resolved PTBs trigger no RPC. Opt out per
+execute with `{ resolveObjects: false }`, or set shared mutability with
+`{ mutableObjects: false }`. Building bytes yourself: register
+`resolveUnresolvedObjects(fork, tx)` first. Raw `tx.pure(value)` without a
+type (UnresolvedPure) still fails at build. `resolveObjectArg` /
+`clockArg` from `suiforge/move` remain for explicit refs.
 
 #### `actor.transferSui(to, amountMist)`
 
@@ -469,14 +522,14 @@ interface JournalEntry {
 }
 ```
 
-`MainnetRefusalError` and `ForkStatus` are re-exported from `forksui/engine`
+`MainnetRefusalError` and `ForkStatus` are re-exported from `suiforge/engine`
 (see below).
 
 ### Impact assertions
 
 Drain / freeze / brick claims, measured exactly in bigint. All failures
 throw `ImpactAssertionError` (or `TypeError` for malformed inputs). Only the
-functions below are re-exported from `forksui`; newer helpers in
+functions below are re-exported from `suiforge`; newer helpers in
 `src/sdk/impact.ts` (balance-delta/gain/loss and works assertions) are not
 package exports in 0.1.0.
 
@@ -531,14 +584,14 @@ class ImpactAssertionError extends Error {
   — async `expectDrain`: read victim balance, run the exploit, read again,
   assert the drain, return the measurement plus `fn`'s return value.
 
-### Deal planning (pure; not executed by `fork.deal`)
+### Deal planning (pure planner behind `fork.dealCoin`)
 
 The planning layer behind funding an address with an arbitrary coin. Foundry's
 `vm.deal` conjures a balance; Sui has no equivalent — funding means moving
 real coins or minting through a real `TreasuryCap<T>`. These functions are
-pure (no client, no RPC, no I/O, input not mutated) and are exported for
-callers building their own funding executor. **In 0.1.0 `fork.deal()` does
-not call them**: it implements only the SUI whale-transfer path directly.
+pure (no client, no RPC, no I/O, input not mutated). `fork.dealCoin()`
+executes this plan; the functions are also exported for callers building
+their own funding executor.
 Planning availability means "worth attempting", not "guaranteed" — each
 strategy's `requires` list names the executor-side checks.
 
@@ -573,6 +626,7 @@ interface DealStrategy {
 }
 type DealErrorCode = 'invalid-coin-type' | 'invalid-amount' | 'invalid-address'
                    | 'invalid-strategy' | 'invalid-taint' | 'no-viable-strategy'
+                   | 'execution-failed'  // viable strategies all failed executing
 class DealError extends Error {
   readonly code: DealErrorCode
   readonly strategies?: DealStrategy[]  // full plan, for no-viable-strategy
@@ -600,9 +654,12 @@ class DealError extends Error {
   strategy throws `DealError` — taint must never claim a deal that did not
   run.
 
-Note: `DealPhase`, `DealTaintEntry`, `DealTaintLog`, and
-`RecordStrategyOptions` exist in the source types but are not re-exported
-from `forksui`; the shapes above are the contract.
+All planner types (`DealPlanInput`, `DealStrategy`, `DealStrategyKind`,
+`DealErrorCode`, `RecordStrategyOptions`, `DealPhase`, `DealTaintEntry`,
+`DealTaintLog`) are re-exported from `suiforge`. Note `recordStrategy`
+defaults `phase` to `'setup'` — executors must pass the fork's current
+phase explicitly or exploit-phase deals launder to YELLOW; `dealCoin`
+does.
 
 ### `class TaintJournal`
 
@@ -646,20 +703,20 @@ cannot be parsed never degrades into an empty, clean-looking one.
 
 `TAINT_KINDS`, `CHEATCODE_KINDS`, `SerializedTaintJournal`, and
 `TaintJournalOptions` are source-level exports of the taint module; only
-`TaintJournal` itself is re-exported from `forksui`. The cheatcode kinds are
+`TaintJournal` itself is re-exported from `suiforge`. The cheatcode kinds are
 `impersonate, deal, warp, advance, epoch, randomness, validator-read`;
 `execute` is the permissionless path and `snapshot`/`revert` are housekeeping.
 
 ---
 
-## `forksui/test` — test runner
+## `suiforge/test` — test runner
 
 ```js
 import { runForkTests, discoverForkTests, createTestHelpers, formatResults }
-  from 'forksui/test';
+  from 'suiforge/test';
 ```
 
-This is what `forksui test` uses. Test modules default-export
+This is what `suiforge test` uses. Test modules default-export
 `async (fork, t) => {}`, default-export an entry array, or export a named
 `tests` array; entries are functions, `[name, fn]` pairs, or
 `{name, run|fn|test}` objects (`ForkTestFn = (fork, t) => Promise<void> |
@@ -710,7 +767,7 @@ function discoverForkTests(dir: string): Promise<string[]>
 ```
 
 Recursive, sorted discovery of `*.fork.js` / `*.fork.mjs` / `*.fork.ts`
-files under `dir`, skipping `node_modules`, `.forksui`, `.git`, and `dist`.
+files under `dir`, skipping `node_modules`, `.suiforge`, `.git`, and `dist`.
 If `dir` is itself a `*.fork.*` file, returns just it; a non-matching file
 throws. A nonexistent path throws the underlying `ENOENT`. `.fork.ts` runs
 via Node 24 type stripping — erasable syntax only (no enums, namespaces, or
@@ -748,18 +805,18 @@ are omitted when the result carries no such data.
 
 ---
 
-## `forksui/move` — Move publish, upgrade, and PTB helpers
+## `suiforge/move` — Move publish, upgrade, and PTB helpers
 
 ```js
 import { publishPackage, moveCall, moveCallTx, u64, clock, objectId }
-  from 'forksui/move';
+  from 'suiforge/move';
 ```
 
 Safety model: the Sui CLI is used as **compiler only**
-(`sui move build --dump-bytecode-as-base64 --no-tree-shaking`); ForkSUI never
+(`sui move build --dump-bytecode-as-base64 --no-tree-shaking`); SuiForge never
 runs `sui client publish`/`upgrade`. Publish/upgrade PTBs are built by
-ForkSUI and executed through `actor.execute` (empty signatures) on the fork.
-Records go to `.forksui/Pub.fork.toml`, never `Published.toml` (hash-guarded).
+SuiForge and executed through `actor.execute` (empty signatures) on the fork.
+Records go to `.suiforge/Pub.fork.toml`, never `Published.toml` (hash-guarded).
 A package published here exists only on the fork; its ID is a fork-local
 artifact linked against real mainnet framework/dependencies at the pin.
 
@@ -789,7 +846,7 @@ interface BuiltPackage {
 }
 interface PublishOptions extends BuildPackageOptions {
   built?: BuiltPackage        // pre-built; skip compilation
-  recordPath?: string | null  // default <cwd>/.forksui/Pub.fork.toml; null = skip
+  recordPath?: string | null  // default <cwd>/.suiforge/Pub.fork.toml; null = skip
   gasBudget?: bigint | number // default DEFAULT_PUBLISH_GAS_BUDGET
 }
 interface PublishResult {
@@ -806,16 +863,21 @@ const CLOCK_OBJECT_ID: string             // padded 0x…06
 ```
 
 - `findSuiBinary(explicit?): string | null` — discover the compiler:
-  explicit argument → `$FORKSUI_SUI` → `sui` on `PATH` → a documented dev
-  fallback under `~/workspace/…` that only exists on the ForkSUI dev VM.
-  Returns `null` when nothing executable is found. Note the explicit/env
-  path is returned only if executable; a set-but-broken `$FORKSUI_SUI` falls
-  through to `PATH` here (unlike `$FORKSUI_ENGINE`).
+  explicit argument → `$SUIFORGE_SUI` → `sui` on `PATH` → a documented dev
+  fallback under `~/workspace/…` that only exists on the SuiForge dev VM.
+  Returns `null` when nothing is found. An explicit/env path is returned
+  unverified: a set-but-broken `$SUIFORGE_SUI` is reported as that binary
+  broken and does **not** fall through to `PATH` (same rule as
+  `$SUIFORGE_ENGINE`). `probeSuiCompiler(explicit?, opts?)` never throws:
+  `null` when no compiler is discoverable, else `{path, source, version,
+  raw, error?}`. The pinned compiler is `SUI_COMPILER_PIN = '1.85.3'`;
+  builds record `built.suiVersion`, and `expectedSuiVersion` opts into
+  strict matching (throws before compiling).
 - `buildPackage(dir, opts?): Promise<BuiltPackage>` — compile with
   `sui move build --dump-bytecode-as-base64 --no-tree-shaking --build-env
   mainnet --path <dir>`, retrying without `--build-env` only when the CLI
   rejects the flag. Throws `Error` when: no `Move.toml` in `dir`; no sui CLI
-  found (message names `FORKSUI_SUI`); compilation fails (compiler output
+  found (message names `SUIFORGE_SUI`); compilation fails (compiler output
   included, truncated); output has no modules / malformed dependencies; or
   compilation created/modified `<dir>/Published.toml` (refusal — restore it
   from version control).
@@ -898,7 +960,7 @@ interface UpgradeOptions extends BuildPackageOptions {
   built?: BuiltLike
   buildPackage?: (dir, opts?) => Promise<BuiltLike>  // override compiler
   policy?: UpgradePolicyName | number               // default 'compatible'
-  recordPath?: string | null  // default <cwd>/.forksui/Pub.fork.toml; null = skip
+  recordPath?: string | null  // default <cwd>/.suiforge/Pub.fork.toml; null = skip
   gasBudget?: bigint | number // forwarded to actor.execute
   preflight?: boolean | 'strict' // UpgradeCap preflight; default true
   onWarn?: (message: string) => void
@@ -1108,10 +1170,10 @@ interface MoveCallTxSpec {
 
 ---
 
-## `forksui/stamp` — mainnet-equivalence stamp
+## `suiforge/stamp` — mainnet-equivalence stamp
 
 ```js
-import { computeStamp, formatStamp } from 'forksui/stamp';
+import { computeStamp, formatStamp } from 'suiforge/stamp';
 ```
 
 ```ts
@@ -1159,11 +1221,11 @@ const STAMP_SUMMARIES: Record<StampColor, string>
 
 ---
 
-## `forksui/proxy` — seed-guarded balance proxy
+## `suiforge/proxy` — seed-guarded balance proxy
 
 ```js
 import { BalanceProxy, createBalanceProxy, UnseededAddressError }
-  from 'forksui/proxy';
+  from 'suiforge/proxy';
 ```
 
 Stock `getBalance`/`getCoins` throw against `sui-fork`, and enumeration of
@@ -1271,11 +1333,11 @@ export default BalanceProxy
 
 ---
 
-## `forksui/oracle` — oracle staleness and refresh helpers
+## `suiforge/oracle` — oracle staleness and refresh helpers
 
 ```js
 import { checkStaleness, assertPricesFresh, planOracleRefresh,
-         buildOracleRefreshTx } from 'forksui/oracle';
+         buildOracleRefreshTx } from 'suiforge/oracle';
 ```
 
 On a pinned fork, oracle prices go stale: keepers are not forked, prices
@@ -1461,10 +1523,10 @@ interface PlanOracleRefreshOptions {
 
 ---
 
-## `forksui/engine` — engine process manager and seed helpers
+## `suiforge/engine` — engine process manager and seed helpers
 
 ```js
-import { Engine, findBinary, pullEngine, assertLoopbackRpc } from 'forksui/engine';
+import { Engine, findBinary, pullEngine, assertLoopbackRpc } from 'suiforge/engine';
 ```
 
 Most users never import this directly (`createFork` and the CLI wrap it); it
@@ -1505,9 +1567,9 @@ function findBinary(explicit?: string): string | null
 function readState(stateDir: string): any | null
 ```
 
-`findBinary` discovery order: explicit argument → `$FORKSUI_ENGINE` →
-`./.forksui/bin/sui-fork` → `~/.forksui/bin/sui-fork` → `sui-fork` on
-`PATH` (`.exe` on Windows). An explicit path or set `$FORKSUI_ENGINE` that is
+`findBinary` discovery order: explicit argument → `$SUIFORGE_ENGINE` →
+`./.suiforge/bin/sui-fork` → `~/.suiforge/bin/sui-fork` → `sui-fork` on
+`PATH` (`.exe` on Windows). An explicit path or set `$SUIFORGE_ENGINE` that is
 not executable returns `null` rather than falling through to a different
 binary. `readState` reads `<stateDir>/state.json` (passing the file path
 itself also works); returns `null` when missing or corrupt.
@@ -1588,7 +1650,7 @@ GNU longname; nothing written to disk), or `null` when absent.
 ### Seed helpers (autoseed)
 
 Pure/offline helpers that make the seed set explicit before boot and turn
-missing-seed failures into a paste-ready `forksui.toml` fix. Canonical form
+missing-seed failures into a paste-ready `suiforge.toml` fix. Canonical form
 here strips leading zeros (`0x000…006` → `0x6`) so equivalent spellings
 dedupe. Types: `SeedKind`, `SeedListInput` (single id, iterable, or
 null/undefined), `SeedInput`, `SeedManifestInput`, `RequiredSeedsInput`,
@@ -1598,7 +1660,7 @@ functions below are the contract.
 
 - `isValidSeedId(value): value is string` — syntactic `0x` + 1–64 hex check.
 - `InvalidSeedError` — thrown by the strict helpers below. (The autoseed
-  module's `normalizeSeedId` is **not** re-exported from `forksui/engine` —
+  module's `normalizeSeedId` is **not** re-exported from `suiforge/engine` —
   see the seed-guard one below, which has different semantics.)
 - `SEED_OBJECTS_OVER_ADDRESSES_WARNING: string` — the standing guidance to
   prefer seeding object IDs over whole addresses.
@@ -1608,7 +1670,7 @@ functions below are the contract.
   `invalid` with `ok: false`, valid entries are still suggested, duplicates
   counted in `duplicatesRemoved`, order first-seen.
 - `formatSeedTomlSnippet({seedAddresses?, seedObjects?}): string` — render
-  `forksui.toml` lines for a seed set (only non-empty kinds), with header
+  `suiforge.toml` lines for a seed set (only non-empty kinds), with header
   comments carrying the merge-don't-duplicate-key and fresh-data-dir
   gotchas.
 - `preflightSeedCheck(manifest, required?): SeedPreflight` — check a boot
@@ -1658,7 +1720,7 @@ throws on bad user input; the numeric helpers throw on programmer error.
 The seed-guard module's `normalizeSeedId` (padded canonical form, `null` on
 invalid) and its `SeedManifestInput`/`SeedManifestResult`/`SeedCounts`/
 `SeedCostEstimate`/`WhaleCoinLike` types are source-level; the functions and
-constants above are what `forksui/engine` re-exports.
+constants above are what `suiforge/engine` re-exports.
 
 ### Engine health
 
@@ -1671,7 +1733,9 @@ constants above are what `forksui/engine` re-exports.
   (`{name, ok, detail}` per check): binary-exists, binary-executable,
   version-runs, version-matches-pin, port, platform. `opts`:
   `{binaryPath?, port? = 9000, timeoutMs? = 10_000}`. An explicitly named
-  binary (option or `$FORKSUI_ENGINE`) is checked as-is, even when broken.
-  Note `forksui doctor` does **not** call this in 0.1.0 — doctor's board is
-  the one in [cli-reference.md](cli-reference.md#forksui-doctor); this is the
-  deeper programmatic check.
+  binary (option or `$SUIFORGE_ENGINE`) is checked as-is, even when broken.
+  `suiforge doctor` runs this board (checks surfaced as
+  `engine <name>`) alongside config semantics and the warn-only
+  `sui compiler` check — see
+  [cli-reference.md](cli-reference.md#suiforge-doctor). An unverified
+  ambient binary is reported, never probe-executed.

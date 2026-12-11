@@ -1,7 +1,7 @@
-// haedal-s2.fork.js — ForkSUI acceptance scaffold: Haedal haWAL S2
+// haedal-s2.fork.js — SuiForge acceptance scaffold: Haedal haWAL S2
 // (missing validator allowlist), stake/adoption leg ONLY.
 //
-// Source runbook: ~/workspace/forksui/gate0/S3-S4-runbooks.md §2 (S3).
+// Source runbook: ~/workspace/suiforge/gate0/S3-S4-runbooks.md §2 (S3).
 // Companion: tests/acceptance/README-haedal.md (seeds, rerun, verdict).
 //
 // What this proves when it passes on a checkpoint-pinned fork:
@@ -25,13 +25,14 @@
 //   rewards/dilution leg as UNMEASURED. A clean fence is the honest
 //   Gate 0 outcome; do not soften it into a pass.
 //
-// Guard: nothing executes unless FORKSUI_E2E=1 (same convention as
-// test/*.test.mjs e2e). Without it this logs NOT EXECUTED and returns —
-// a green runner line in that state means "skipped", never "proven".
-// With FORKSUI_E2E=1, missing actor env is a hard failure, not a skip.
+// Guard: nothing executes unless SUIFORGE_E2E=1 (same convention as
+// test/*.test.mjs e2e). Without it this throws SKIP (like navi-l1) —
+// the runner has no skip status, so it renders FAIL with that detail;
+// a plain return would render [PASS] for a test that never ran.
+// With SUIFORGE_E2E=1, missing actor env is a hard failure, not a skip.
 //
-// Actor modes / stamp expectation (CONTRACTS.md §H):
-//   Preferred (YELLOW): FORKSUI_HAEDAL_WAL_HOLDER is impersonated in the
+// Actor modes / stamp expectation:
+//   Preferred (YELLOW): SUIFORGE_HAEDAL_WAL_HOLDER is impersonated in the
 //     SETUP phase only, to transfer WAL + gas SUI to a fresh address
 //     created by this test. The stake sequence then runs from that fresh
 //     address (non-impersonated Actor, like fork.ephemeral()), so the
@@ -39,25 +40,25 @@
 //     delta must be YELLOW (setup impersonation; amounts/starting state
 //     may differ from mainnet, path is real). Never GREEN: funding was
 //     manufactured in setup.
-//   Fallback (RED): FORKSUI_HAEDAL_ACTOR stakes directly as an
+//   Fallback (RED): SUIFORGE_HAEDAL_ACTOR stakes directly as an
 //     impersonated existing address. Adoption path still proven, but
 //     sender consent was manufactured inside the exploit phase, so the
 //     stamp must be RED (payout path only). Use only if the fresh-actor
 //     funding leg is blocked; record why in the verdict.
 //
-// Required env (with FORKSUI_E2E=1):
-//   FORKSUI_HAEDAL_WAL_COIN_ID  Coin<WAL> object ID, >= 4x stake amount,
+// Required env (with SUIFORGE_E2E=1):
+//   SUIFORGE_HAEDAL_WAL_COIN_ID  Coin<WAL> object ID, >= 4x stake amount,
 //                               owned by the holder/actor, seeded at boot
-//   FORKSUI_HAEDAL_WAL_HOLDER   (preferred) seeded address owning that
+//   SUIFORGE_HAEDAL_WAL_HOLDER   (preferred) seeded address owning that
 //                               coin + SUI coin objects for gas
-//   FORKSUI_HAEDAL_ACTOR        (fallback) seeded address owning both
+//   SUIFORGE_HAEDAL_ACTOR        (fallback) seeded address owning both
 // Optional env:
-//   FORKSUI_HAEDAL_TARGET_POOL      override primary pool (re-pin: if the
+//   SUIFORGE_HAEDAL_TARGET_POOL      override primary pool (re-pin: if the
 //                                   default was adopted since census)
-//   FORKSUI_HAEDAL_COMMITTEE_POOL   override committee control pool
-//   FORKSUI_HAEDAL_COMMISSION_POOL  override 100%-commission pool
-//   FORKSUI_HAEDAL_STAKE_WAL        whole WAL per stake (default 100)
-//   FORKSUI_HAEDAL_GAS_SUI_MIST     SUI dealt to fresh actor (default 1 SUI)
+//   SUIFORGE_HAEDAL_COMMITTEE_POOL   override committee control pool
+//   SUIFORGE_HAEDAL_COMMISSION_POOL  override 100%-commission pool
+//   SUIFORGE_HAEDAL_STAKE_WAL        whole WAL per stake (default 100)
+//   SUIFORGE_HAEDAL_GAS_SUI_MIST     SUI dealt to fresh actor (default 1 SUI)
 //
 // Census warning: pool IDs / counts below are 2026-12-04 (Walrus epoch
 // 45). Re-verify at the pinned checkpoint (README-haedal.md); the
@@ -136,7 +137,7 @@ function log(...args) {
 /**
  * Read one object's BCS content bytes via the fork client.
  * The gRPC core client returns content as BCS bytes only (no JSON), and
- * ForkSUI has no Haedal Staking BCS schema — so adoption is evidenced by
+ * SuiForge has no Haedal Staking BCS schema — so adoption is evidenced by
  * byte-scan (below), not field decode. That limitation is a recorded
  * gap (README-haedal.md), not silently papered over.
  */
@@ -230,56 +231,57 @@ const isSui = (coinType) => coinType.toLowerCase().endsWith(SUI_COIN_TYPE_SUFFIX
 const isMintedHawal = (coinType) => !isWal(coinType) && !isSui(coinType);
 
 export default async (fork, t) => {
-  if (process.env.FORKSUI_E2E !== '1') {
-    log(
-      'NOT EXECUTED — set FORKSUI_E2E=1 plus actor env (README-haedal.md) ' +
-        'against a seeded, checkpoint-pinned loopback fork. ' +
-        'Epoch/rewards leg: NOT EXECUTED (warp != epoch).',
+  if (process.env.SUIFORGE_E2E !== '1') {
+    throw new Error(
+      'SKIP haedal-s2: SUIFORGE_E2E != 1 — acceptance not run. ' +
+        'This is a skip, NOT a pass (runner has no skip status, so it ' +
+        'renders as FAIL with this detail). Set SUIFORGE_E2E=1 plus actor ' +
+        'env (README-haedal.md) against a seeded, checkpoint-pinned ' +
+        'loopback fork. Epoch/rewards leg: NOT EXECUTED (warp != epoch).',
     );
-    return;
   }
 
   // Env validation before dynamic imports: misconfiguration under E2E
   // must fail with the env message even on an unbuilt tree.
-  const walCoinId = envAddress('FORKSUI_HAEDAL_WAL_COIN_ID');
-  const holder = envAddress('FORKSUI_HAEDAL_WAL_HOLDER');
-  const directActor = envAddress('FORKSUI_HAEDAL_ACTOR');
+  const walCoinId = envAddress('SUIFORGE_HAEDAL_WAL_COIN_ID');
+  const holder = envAddress('SUIFORGE_HAEDAL_WAL_HOLDER');
+  const directActor = envAddress('SUIFORGE_HAEDAL_ACTOR');
   if (!walCoinId || (!holder && !directActor)) {
     throw new Error(
-      'haedal-s2: FORKSUI_E2E=1 requires FORKSUI_HAEDAL_WAL_COIN_ID and ' +
-        'FORKSUI_HAEDAL_WAL_HOLDER (preferred, YELLOW) or ' +
-        'FORKSUI_HAEDAL_ACTOR (fallback, RED). See README-haedal.md. ' +
+      'haedal-s2: SUIFORGE_E2E=1 requires SUIFORGE_HAEDAL_WAL_COIN_ID and ' +
+        'SUIFORGE_HAEDAL_WAL_HOLDER (preferred, YELLOW) or ' +
+        'SUIFORGE_HAEDAL_ACTOR (fallback, RED). See README-haedal.md. ' +
         'Refusing to skip silently under E2E.',
     );
   }
   const mode = holder ? 'fresh-actor' : 'direct-actor';
   const expectedStamp = holder ? 'YELLOW' : 'RED';
 
-  const stakeWalWhole = process.env.FORKSUI_HAEDAL_STAKE_WAL ?? '100';
+  const stakeWalWhole = process.env.SUIFORGE_HAEDAL_STAKE_WAL ?? '100';
   if (!/^\d+$/.test(stakeWalWhole) || BigInt(stakeWalWhole) === 0n) {
     throw new Error(
-      `haedal-s2: FORKSUI_HAEDAL_STAKE_WAL must be a positive whole-WAL integer, got ${JSON.stringify(stakeWalWhole)}`,
+      `haedal-s2: SUIFORGE_HAEDAL_STAKE_WAL must be a positive whole-WAL integer, got ${JSON.stringify(stakeWalWhole)}`,
     );
   }
   const stakeAmount = BigInt(stakeWalWhole) * WAL_DECIMALS;
   const gasMist = BigInt(
-    process.env.FORKSUI_HAEDAL_GAS_SUI_MIST ?? '1000000000',
+    process.env.SUIFORGE_HAEDAL_GAS_SUI_MIST ?? '1000000000',
   );
 
   const pools = {
     primary:
-      envAddress('FORKSUI_HAEDAL_TARGET_POOL') ?? HAEDAL.pools.primary,
+      envAddress('SUIFORGE_HAEDAL_TARGET_POOL') ?? HAEDAL.pools.primary,
     committee:
-      envAddress('FORKSUI_HAEDAL_COMMITTEE_POOL') ?? HAEDAL.pools.committee,
+      envAddress('SUIFORGE_HAEDAL_COMMITTEE_POOL') ?? HAEDAL.pools.committee,
     commission100:
-      envAddress('FORKSUI_HAEDAL_COMMISSION_POOL') ??
+      envAddress('SUIFORGE_HAEDAL_COMMISSION_POOL') ??
       HAEDAL.pools.commission100,
   };
 
   // Dynamic imports after guard+env: a guard-off run must not require a
   // built dist/. Rerun instructions include `npm run build` first.
   const { Transaction } = await import('@mysten/sui/transactions');
-  const { Actor, extractAbort } = await import('forksui');
+  const { Actor, extractAbort } = await import('suiforge');
   const { computeStamp, formatStamp } = await import(
     '../../dist/stamp/index.js'
   );
@@ -317,7 +319,7 @@ export default async (fork, t) => {
       !stakingContainsPool(pre.bytes, poolId),
       `${label} pool ${poolId} is ALREADY present in Haedal Staking BCS ` +
         'at this pin (adopted/active since census?). Re-pin or override ' +
-        'via FORKSUI_HAEDAL_*_POOL with a re-verified non-adopted pool; ' +
+        'via SUIFORGE_HAEDAL_*_POOL with a re-verified non-adopted pool; ' +
         'do not assert adoption of an already-adopted pool.',
     );
   }

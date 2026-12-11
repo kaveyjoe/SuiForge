@@ -1,7 +1,7 @@
 /**
- * ForkSUI taint journal: the phase-tagged record of every privileged
+ * SuiForge taint journal: the phase-tagged record of every privileged
  * cheatcode used against a fork, and the input to the mainnet-equivalence
- * stamp (src/stamp, CONTRACTS.md §H).
+ * stamp (src/stamp).
  *
  * Model: a run has two phases. 'setup' arranges the starting state
  * (funding an attacker, moving the clock, impersonating a position
@@ -27,7 +27,7 @@ export type Phase = 'setup' | 'exploit';
 /**
  * Recordable kinds. The first seven are the SDK cheatcodes/execution;
  * 'epoch', 'randomness' and 'validator-read' are the extra privileged
- * steps the stamp (CONTRACTS.md §H) treats as RED in exploit — they are
+ * steps the stamp treats as RED in exploit — they are
  * recordable here so those steps have somewhere honest to go instead of
  * being shoehorned into 'execute'.
  */
@@ -112,7 +112,7 @@ const DETAIL_MARKERS = ['randomness:', 'validator-read:', 'validator_read:'];
 function assertPhase(p: unknown): Phase {
   if (p !== 'setup' && p !== 'exploit') {
     throw new TypeError(
-      `ForkSUI: phase must be 'setup' or 'exploit', got ${JSON.stringify(p)}`,
+      `SuiForge: phase must be 'setup' or 'exploit', got ${JSON.stringify(p)}`,
     );
   }
   return p;
@@ -126,7 +126,7 @@ function normalizeKind(kind: unknown): TaintKind {
       : '';
   if (!KIND_SET.has(normalized)) {
     throw new TypeError(
-      `ForkSUI: unknown taint kind ${JSON.stringify(kind)}; ` +
+      `SuiForge: unknown taint kind ${JSON.stringify(kind)}; ` +
         `expected one of ${TAINT_KINDS.join(', ')}`,
     );
   }
@@ -156,12 +156,12 @@ function copy(entry: TaintEntry): TaintEntry {
 function parseEntry(raw: unknown, index: number): TaintEntry {
   const where = `taint entry ${index}`;
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new TypeError(`ForkSUI: ${where} must be an object`);
+    throw new TypeError(`SuiForge: ${where} must be an object`);
   }
   const e = raw as Record<string, unknown>;
   for (const key of Object.keys(e)) {
     if (key !== 'kind' && key !== 'phase' && key !== 'detail' && key !== 'at') {
-      throw new TypeError(`ForkSUI: ${where} has unknown field ${JSON.stringify(key)}`);
+      throw new TypeError(`SuiForge: ${where} has unknown field ${JSON.stringify(key)}`);
     }
   }
   let kind: TaintKind;
@@ -170,13 +170,13 @@ function parseEntry(raw: unknown, index: number): TaintEntry {
     kind = normalizeKind(e.kind);
     phase = assertPhase(e.phase);
   } catch (err) {
-    throw new TypeError(`ForkSUI: ${where}: ${(err as Error).message}`);
+    throw new TypeError(`SuiForge: ${where}: ${(err as Error).message}`);
   }
   if (typeof e.detail !== 'string') {
-    throw new TypeError(`ForkSUI: ${where}.detail must be a string`);
+    throw new TypeError(`SuiForge: ${where}.detail must be a string`);
   }
   if (typeof e.at !== 'string' || Number.isNaN(Date.parse(e.at))) {
-    throw new TypeError(`ForkSUI: ${where}.at must be an ISO-8601 timestamp string`);
+    throw new TypeError(`SuiForge: ${where}.at must be an ISO-8601 timestamp string`);
   }
   return { kind, phase, detail: e.detail, at: e.at };
 }
@@ -190,7 +190,7 @@ export class TaintJournal {
     this.currentPhase =
       opts.phase === undefined ? 'setup' : assertPhase(opts.phase);
     if (opts.now !== undefined && typeof opts.now !== 'function') {
-      throw new TypeError('ForkSUI: TaintJournal now option must be a function');
+      throw new TypeError('SuiForge: TaintJournal now option must be a function');
     }
     this.now = opts.now ?? (() => new Date());
   }
@@ -214,7 +214,7 @@ export class TaintJournal {
     const normalizedKind = normalizeKind(kind);
     if (typeof detail !== 'string') {
       throw new TypeError(
-        `ForkSUI: taint detail must be a string, got ${JSON.stringify(detail)}`,
+        `SuiForge: taint detail must be a string, got ${JSON.stringify(detail)}`,
       );
     }
     const rawAt = this.now();
@@ -226,7 +226,7 @@ export class TaintJournal {
           : rawAt;
     if (typeof at !== 'string' || Number.isNaN(Date.parse(at))) {
       throw new TypeError(
-        `ForkSUI: TaintJournal clock returned an invalid time: ${JSON.stringify(rawAt)}`,
+        `SuiForge: TaintJournal clock returned an invalid time: ${JSON.stringify(rawAt)}`,
       );
     }
     const entry: TaintEntry = {
@@ -293,7 +293,7 @@ export class TaintJournal {
       try {
         parsed = JSON.parse(data);
       } catch {
-        throw new TypeError('ForkSUI: cannot deserialize taint journal: invalid JSON');
+        throw new TypeError('SuiForge: cannot deserialize taint journal: invalid JSON');
       }
     }
 
@@ -305,19 +305,19 @@ export class TaintJournal {
       const obj = parsed as Record<string, unknown>;
       if (obj.version !== undefined && obj.version !== 1) {
         throw new TypeError(
-          `ForkSUI: unsupported taint journal version ${JSON.stringify(obj.version)}`,
+          `SuiForge: unsupported taint journal version ${JSON.stringify(obj.version)}`,
         );
       }
       rawEntries = obj.entries;
       rawPhase = obj.phase;
     } else {
       throw new TypeError(
-        'ForkSUI: cannot deserialize taint journal: expected a JSON string, ' +
+        'SuiForge: cannot deserialize taint journal: expected a JSON string, ' +
           '{ version, phase, entries } object, or TaintEntry array',
       );
     }
     if (!Array.isArray(rawEntries)) {
-      throw new TypeError('ForkSUI: taint journal entries must be an array');
+      throw new TypeError('SuiForge: taint journal entries must be an array');
     }
 
     const entries = rawEntries.map((raw, i) => parseEntry(raw, i));

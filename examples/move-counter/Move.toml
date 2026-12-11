@@ -1,7 +1,7 @@
 [package]
 name = "counter"
 edition = "2024"
-# ForkSUI worked example: publish this on a mainnet FORK only, via
+# SuiForge worked example: publish this on a mainnet FORK only, via
 # publishPackage() (src/move) — never `sui client publish`, which believes
 # the fork is mainnet and can overwrite your real Published.toml [mainnet].
 #

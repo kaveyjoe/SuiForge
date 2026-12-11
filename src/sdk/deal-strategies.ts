@@ -1,5 +1,5 @@
 /**
- * ForkSUI deal strategies: the pure planning layer behind `fork.deal()`.
+ * SuiForge deal strategies: the pure planning layer behind `fork.deal()`.
  *
  * Foundry's `vm.deal` conjures a balance. Sui has no equivalent cheatcode:
  * a fork executes real Move against real mainnet state, so funding an
@@ -58,7 +58,9 @@ export type DealErrorCode =
   | 'invalid-address'
   | 'invalid-strategy'
   | 'invalid-taint'
-  | 'no-viable-strategy';
+  | 'no-viable-strategy'
+  /** Strategies were viable but every execution attempt failed. */
+  | 'execution-failed';
 
 /**
  * Thrown for invalid deal inputs and, via `noViableStrategyError`, when the
@@ -186,7 +188,7 @@ function normalizeAddress(
   const a = typeof address === 'string' ? address.trim() : '';
   if (!ADDRESS_RE.test(a)) {
     throw new DealError(
-      `ForkSUI: invalid ${label} ${JSON.stringify(address)} ` +
+      `SuiForge: invalid ${label} ${JSON.stringify(address)} ` +
         '(expected 0x-prefixed hex, <= 32 bytes)',
       'invalid-address',
     );
@@ -194,7 +196,7 @@ function normalizeAddress(
   const normalized = `0x${a.slice(2).toLowerCase().padStart(64, '0')}`;
   if (opts.allowZero === false && normalized === ZERO_ADDRESS) {
     throw new DealError(
-      `ForkSUI: invalid ${label} ${JSON.stringify(address)} ` +
+      `SuiForge: invalid ${label} ${JSON.stringify(address)} ` +
         '(the zero address is not a valid object id / package)',
       'invalid-address',
     );
@@ -301,7 +303,7 @@ function normalizeCoinType(coinType: string): string {
   const raw = typeof coinType === 'string' ? coinType.trim() : '';
   const invalid = (): DealError =>
     new DealError(
-      `ForkSUI: invalid coin type ${JSON.stringify(coinType)} ` +
+      `SuiForge: invalid coin type ${JSON.stringify(coinType)} ` +
         '(expected 0x<package>::<module>::<Type>, optionally with <…> type arguments)',
       'invalid-coin-type',
     );
@@ -315,7 +317,7 @@ function normalizeCoinType(coinType: string): string {
   if (pkg === FRAMEWORK_PACKAGE && WRAPPER_TYPES.has(`${moduleName}::${typeName}`)) {
     const inner = lt === -1 ? '' : normalized.slice(lt + 1, -1);
     throw new DealError(
-      `ForkSUI: invalid coin type ${JSON.stringify(coinType)}: ` +
+      `SuiForge: invalid coin type ${JSON.stringify(coinType)}: ` +
         `${moduleName}::${typeName}<…> is a wrapper, not a coin type` +
         (inner !== '' && !inner.includes(',')
           ? ` — pass the inner type instead: ${inner}`
@@ -351,20 +353,20 @@ function toAmount(amount: bigint | number, label: string): bigint {
     value = BigInt(amount);
   } else {
     throw new DealError(
-      `ForkSUI: ${label} must be a bigint or safe-integer number ` +
+      `SuiForge: ${label} must be a bigint or safe-integer number ` +
         `(smallest unit), got ${String(amount)}`,
       'invalid-amount',
     );
   }
   if (value <= 0n) {
     throw new DealError(
-      `ForkSUI: ${label} must be positive, got ${value}`,
+      `SuiForge: ${label} must be positive, got ${value}`,
       'invalid-amount',
     );
   }
   if (value > MAX_U64) {
     throw new DealError(
-      `ForkSUI: ${label} ${value} exceeds the u64 coin-balance maximum ${MAX_U64}`,
+      `SuiForge: ${label} ${value} exceeds the u64 coin-balance maximum ${MAX_U64}`,
       'invalid-amount',
     );
   }
@@ -379,14 +381,14 @@ function toBalance(balance: bigint | number): bigint {
     value = BigInt(balance);
   } else {
     throw new DealError(
-      'ForkSUI: whaleBalance must be a bigint or safe-integer number ' +
+      'SuiForge: whaleBalance must be a bigint or safe-integer number ' +
         `(smallest unit), got ${String(balance)}`,
       'invalid-amount',
     );
   }
   if (value < 0n) {
     throw new DealError(
-      `ForkSUI: whaleBalance must not be negative, got ${value}`,
+      `SuiForge: whaleBalance must not be negative, got ${value}`,
       'invalid-amount',
     );
   }
@@ -394,7 +396,7 @@ function toBalance(balance: bigint | number): bigint {
   // unit/decimal error in the caller, not a rich whale.
   if (value > MAX_U64) {
     throw new DealError(
-      `ForkSUI: whaleBalance ${value} exceeds the u64 coin-supply maximum ${MAX_U64}`,
+      `SuiForge: whaleBalance ${value} exceeds the u64 coin-supply maximum ${MAX_U64}`,
       'invalid-amount',
     );
   }
@@ -419,7 +421,7 @@ function toBalance(balance: bigint | number): bigint {
 export function planDeal(input: DealPlanInput): DealStrategy[] {
   if (input === null || typeof input !== 'object') {
     throw new DealError(
-      `ForkSUI: planDeal input must be an object, got ${JSON.stringify(input)}`,
+      `SuiForge: planDeal input must be an object, got ${JSON.stringify(input)}`,
       'invalid-coin-type',
     );
   }
@@ -582,9 +584,9 @@ export function planDeal(input: DealPlanInput): DealStrategy[] {
     : `Seed a whale holding Coin<${coinType}> objects and pass { whale }, ` +
       `or seed the TreasuryCap<${coinType}> and pass { treasuryCapId }.`;
   const failureMessage =
-    `ForkSUI: cannot deal ${amount} of ${coinType}: no viable strategy. ` +
+    `SuiForge: cannot deal ${amount} of ${coinType}: no viable strategy. ` +
     `${blockers.join('; ')}. ${remediation} ` +
-    'ForkSUI never fakes a balance.';
+    'SuiForge never fakes a balance.';
   const failureStrategy: DealStrategy = {
     ...shared,
     kind: 'explicit-failure',
@@ -610,7 +612,7 @@ function assertStrategyArray(
 ): DealStrategy[] {
   if (!Array.isArray(strategies)) {
     throw new DealError(
-      `ForkSUI: ${fn} strategies must be the array returned by planDeal, ` +
+      `SuiForge: ${fn} strategies must be the array returned by planDeal, ` +
         `got ${JSON.stringify(strategies)}`,
       'invalid-strategy',
     );
@@ -648,7 +650,7 @@ export function noViableStrategyError(strategies: DealStrategy[]): DealError {
   const viable = firstViableStrategy(strategies);
   if (viable !== null) {
     throw new DealError(
-      `ForkSUI: noViableStrategyError called but ${viable.kind} is viable`,
+      `SuiForge: noViableStrategyError called but ${viable.kind} is viable`,
       'invalid-strategy',
       strategies,
     );
@@ -658,8 +660,8 @@ export function noViableStrategyError(strategies: DealStrategy[]): DealError {
   );
   return new DealError(
     failure?.message ??
-      'ForkSUI: cannot deal: no viable strategy and no explicit-failure ' +
-        'strategy in the plan. ForkSUI never fakes a balance.',
+      'SuiForge: cannot deal: no viable strategy and no explicit-failure ' +
+        'strategy in the plan. SuiForge never fakes a balance.',
     'no-viable-strategy',
     strategies,
   );
@@ -683,13 +685,13 @@ export function recordStrategy(
 ): DealTaintEntry {
   if (!Array.isArray(taint) || Object.isFrozen(taint)) {
     throw new DealError(
-      'ForkSUI: recordStrategy taint must be a mutable array (fork.taint)',
+      'SuiForge: recordStrategy taint must be a mutable array (fork.taint)',
       'invalid-taint',
     );
   }
   if (opts === null || typeof opts !== 'object' || Array.isArray(opts)) {
     throw new DealError(
-      `ForkSUI: recordStrategy opts must be an object, got ${JSON.stringify(opts)}`,
+      `SuiForge: recordStrategy opts must be an object, got ${JSON.stringify(opts)}`,
       'invalid-strategy',
     );
   }
@@ -699,21 +701,21 @@ export function recordStrategy(
     !DEAL_STRATEGY_ORDER.includes(strategy.kind)
   ) {
     throw new DealError(
-      `ForkSUI: recordStrategy strategy kind must be one of ` +
+      `SuiForge: recordStrategy strategy kind must be one of ` +
         `${DEAL_STRATEGY_ORDER.join(', ')}, got ${JSON.stringify(strategy?.kind)}`,
       'invalid-strategy',
     );
   }
   if (strategy.kind === 'explicit-failure') {
     throw new DealError(
-      'ForkSUI: explicit-failure executed nothing and must not be ' +
+      'SuiForge: explicit-failure executed nothing and must not be ' +
         'recorded as deal taint',
       'invalid-strategy',
     );
   }
   if (strategy.available !== true) {
     throw new DealError(
-      `ForkSUI: ${strategy.kind} was not available (${String(strategy.reason)}) ` +
+      `SuiForge: ${strategy.kind} was not available (${String(strategy.reason)}) ` +
         'and must not be recorded as executed deal taint',
       'invalid-strategy',
     );
@@ -721,7 +723,7 @@ export function recordStrategy(
   const phase = opts.phase ?? 'setup';
   if (phase !== 'setup' && phase !== 'exploit') {
     throw new DealError(
-      `ForkSUI: recordStrategy phase must be 'setup' or 'exploit', ` +
+      `SuiForge: recordStrategy phase must be 'setup' or 'exploit', ` +
         `got ${JSON.stringify(opts.phase)}`,
       'invalid-strategy',
     );
@@ -736,7 +738,7 @@ export function recordStrategy(
   if (strategy.kind === 'whale-transfer') {
     if (strategy.whale === undefined || strategy.whale === null) {
       throw new DealError(
-        'ForkSUI: whale-transfer strategy carries no whale address; ' +
+        'SuiForge: whale-transfer strategy carries no whale address; ' +
           'refusing to record unattributed deal taint',
         'invalid-strategy',
       );
@@ -745,14 +747,14 @@ export function recordStrategy(
   } else {
     if (isSuiCoinType(coinType)) {
       throw new DealError(
-        'ForkSUI: SUI has no TreasuryCap; a treasurycap-mint of SUI ' +
+        'SuiForge: SUI has no TreasuryCap; a treasurycap-mint of SUI ' +
           'cannot have executed and must not be recorded',
         'invalid-strategy',
       );
     }
     if (strategy.treasuryCapId === undefined || strategy.treasuryCapId === null) {
       throw new DealError(
-        'ForkSUI: treasurycap-mint strategy carries no treasuryCapId; ' +
+        'SuiForge: treasurycap-mint strategy carries no treasuryCapId; ' +
           'refusing to record unattributed mint taint',
         'invalid-strategy',
       );
@@ -775,14 +777,14 @@ export function recordStrategy(
     plannedRecipient !== recipient
   ) {
     throw new DealError(
-      `ForkSUI: recordStrategy recipient ${recipient} does not match the ` +
+      `SuiForge: recordStrategy recipient ${recipient} does not match the ` +
         `planned recipient ${plannedRecipient}; refusing to misattribute deal taint`,
       'invalid-strategy',
     );
   }
   if (whale !== undefined && recipient !== undefined && whale === recipient) {
     throw new DealError(
-      `ForkSUI: whale and recipient are both ${whale}: a self-transfer ` +
+      `SuiForge: whale and recipient are both ${whale}: a self-transfer ` +
         'funds nothing and must not be recorded as a deal',
       'invalid-strategy',
     );
@@ -790,7 +792,7 @@ export function recordStrategy(
   const at = opts.at ?? new Date().toISOString();
   if (typeof at !== 'string' || Number.isNaN(Date.parse(at))) {
     throw new DealError(
-      `ForkSUI: recordStrategy at must be an ISO-8601 timestamp, got ${JSON.stringify(opts.at)}`,
+      `SuiForge: recordStrategy at must be an ISO-8601 timestamp, got ${JSON.stringify(opts.at)}`,
       'invalid-strategy',
     );
   }
@@ -802,7 +804,7 @@ export function recordStrategy(
       !/^[1-9A-HJ-NP-Za-km-z]{1,64}$/.test(opts.digest))
   ) {
     throw new DealError(
-      `ForkSUI: recordStrategy digest must be a base58 transaction digest, ` +
+      `SuiForge: recordStrategy digest must be a base58 transaction digest, ` +
         `got ${JSON.stringify(opts.digest)}`,
       'invalid-strategy',
     );
@@ -821,7 +823,7 @@ export function recordStrategy(
     taint.push(entry);
   } catch {
     throw new DealError(
-      'ForkSUI: recordStrategy taint log rejected the entry (frozen/sealed?)',
+      'SuiForge: recordStrategy taint log rejected the entry (frozen/sealed?)',
       'invalid-taint',
     );
   }
