@@ -50,7 +50,10 @@ function mockClient({ coinsByAddress = {}, balances = [], abort = null } = {}) {
     core: {
       async getOwnedObjects({ address, cursor }) {
         calls.owned.push({ address, cursor });
-        const objects = coinsByAddress[address] ?? coinsByAddress['*'] ?? [];
+        // A real client returns objects owned by the queried address;
+        // stamp that owner (selectCoinObjects now refuses foreign coins).
+        const objects = (coinsByAddress[address] ?? coinsByAddress['*'] ?? [])
+          .map((o) => ({ ...o, owner: { AddressOwner: address } }));
         // Two pages when a cursor is requested back, to exercise pagination.
         if (objects.length > 2 && !cursor) {
           return { objects: objects.slice(0, 2), hasNextPage: true, cursor: 'page2' };
@@ -182,7 +185,7 @@ test('attach mode offline: taint/journal shapes, phase, dedupe, close no-op', as
 
   assert.equal(fork.taint.length, 2);
   for (const entry of fork.taint) {
-    assert.deepEqual(Object.keys(entry).sort(), ['at', 'detail', 'kind', 'phase']);
+    assert.deepEqual(Object.keys(entry).sort(), ['at', 'detail', 'kind', 'phase', 'seq']);
     assert.equal(entry.kind, 'impersonate');
     assert.ok(!Number.isNaN(Date.parse(entry.at)), 'taint at is ISO time');
   }

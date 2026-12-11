@@ -10,11 +10,15 @@ edition = "2024"
 # are recorded in .suiforge/Pub.fork.toml only. See README.md.
 #
 # No [dependencies] entry for the Sui framework: with edition 2024 the
-# framework (MoveStdlib 0x1 / Sui 0x2) is an implicit, compiler-bundled
-# dependency, so `sui move build` needs no git fetch and works offline.
+# framework (MoveStdlib 0x1 / Sui 0x2) is an implicit dependency, so
+# this package declares no git dependency and needs no git fetch for
+# framework linkage. (A cold Move package cache can still make the
+# compiler resolve the implicit framework; builds are not guaranteed
+# network-free. Declared git dependencies warn pre-build and are
+# refused under SUIFORGE_OFFLINE=1.)
 # Do NOT add a git Sui-framework dependency here — it would pin a possibly
-# different framework revision than the fork's protocol version and break
-# offline builds.
+# different framework revision than the fork's protocol version, and
+# trigger the git-dependency fetch warning / SUIFORGE_OFFLINE refusal.
 
 [dependencies]
 

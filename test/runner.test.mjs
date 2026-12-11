@@ -254,7 +254,8 @@ test('t.expectBalance: listBalances fallback, coin-type normalization, paginatio
         }
         return {
           balances: [
-            { coinType: '0x2::sui::SUI', balance: 400 },
+            // Distinct type on page 2: a second SUI entry would be a
+            // malformed duplicate and throw (see wave9 tests), not sum.
             { coinType: '0xabc::coin::COIN', balance: '9' },
           ],
           hasNextPage: false,
@@ -264,11 +265,12 @@ test('t.expectBalance: listBalances fallback, coin-type normalization, paginatio
     },
   };
   const t = createTestHelpers(fork);
-  await t.expectBalance(fork, '0xattacker', '0x2::sui::SUI', 1000n);
-  await t.expectBalance('0xattacker', padded, 1000); // bound-fork form
+  await t.expectBalance(fork, '0xattacker', '0x2::sui::SUI', 600n);
+  await t.expectBalance('0xattacker', padded, 600); // bound-fork form
+  await t.expectBalance(fork, '0xattacker', '0xabc::coin::COIN', 9n);
   await assert.rejects(
     t.expectBalance(fork, '0xattacker', '0x2::sui::SUI', 999n),
-    /expected 999, got 1000/,
+    /expected 999, got 600/,
   );
   await assert.rejects(
     createTestHelpers().expectBalance('0xattacker', '0x2::sui::SUI', 1n),

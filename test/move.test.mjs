@@ -393,7 +393,7 @@ test('resolveObjectArg / clockArg produce offline-buildable refs', async () => {
               : {
                   id,
                   version: '3',
-                  digest: 'OwnedDigest',
+                  digest: 'Digest111aaa',
                   owner: { $kind: 'AddressOwner', AddressOwner: ACTOR },
                   type: '0x2::coin::Coin<0x2::sui::SUI>',
                 },
@@ -423,11 +423,20 @@ test('resolveObjectArg / clockArg produce offline-buildable refs', async () => {
 
 test('real compiler builds examples/move-counter (skips without sui CLI)', async (t) => {
   if (!findSuiBinary()) {
-    t.skip('no sui CLI discoverable (PATH / SUIFORGE_SUI / dev fallback)');
+    t.skip('no sui CLI discoverable (PATH / SUIFORGE_SUI / dev fallback) — real-compiler build NOT verified, NOT passed');
     return;
   }
   const published = join(EXAMPLE_DIR, 'Published.toml');
   const before = await hashFileIfExists(published);
+  // Wave 9: the real compiler leaves build/ (and, if absent, Move.lock)
+  // in the example tree. Remove only what this test created, mirroring
+  // the templates test below, so a compiler run leaves the tree clean.
+  const hadBuild = existsSync(join(EXAMPLE_DIR, 'build'));
+  const hadLock = existsSync(join(EXAMPLE_DIR, 'Move.lock'));
+  t.after(() => {
+    if (!hadBuild) rmSync(join(EXAMPLE_DIR, 'build'), { recursive: true, force: true });
+    if (!hadLock) rmSync(join(EXAMPLE_DIR, 'Move.lock'), { force: true });
+  });
   const built = await buildPackage(EXAMPLE_DIR);
   assert.equal(built.modules.length, 1, 'one counter module');
   assert.ok(

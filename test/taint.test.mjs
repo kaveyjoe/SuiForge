@@ -127,11 +127,13 @@ test('privilegedExploit: exploit cheatcodes only; execute/snapshot/revert are cl
     j.setPhase('exploit');
     j.record('execute', 'first step');
     j.record(kind, `${kind} mid-exploit`);
-    // validator-read (0x5) is YELLOW in exploit, not privileged.
+    // validator-read (0x5) / denylist-read (0x403) are YELLOW in
+    // exploit, not privileged; bridge-read (0x9) is RED.
+    const yellow = kind === 'validator-read' || kind === 'denylist-read';
     assert.equal(
       j.privilegedExploit(),
-      kind !== 'validator-read',
-      `${kind} in exploit privileged=${kind !== 'validator-read'}`,
+      !yellow,
+      `${kind} in exploit privileged=${!yellow}`,
     );
   }
 });

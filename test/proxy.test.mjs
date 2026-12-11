@@ -71,26 +71,28 @@ test('normalize: 0x2::sui::SUI == padded form; names keep case; garbage throws',
   assert.throws(() => normalizeAddress('0xzz'), /invalid Sui address/);
 });
 
-test('getBalance: synthesized from listBalances, short/padded SUI unified, pages aggregated', async () => {
+test('getBalance: synthesized from listBalances, short/padded SUI unified, pages collected', async () => {
   const { client, calls } = fakeClient({
     pages: [
       [
         { coinType: '0x2::sui::SUI', balance: '1000' },
         { coinType: USDC_SHORT, balance: '55' },
       ],
-      // Duplicate SUI entry in padded form on page 2 must sum, not replace.
-      [{ coinType: SUI_COIN_TYPE, balance: 250n }],
+      // Distinct coin type on page 2 (a duplicate SUI entry here would
+      // be malformed upstream data and throw — see wave9 tests).
+      [{ coinType: `${OTHER}::tok::TOK`, balance: 250n }],
     ],
   });
   const proxy = new BalanceProxy(client, { seedAddresses: [SEEDED] });
 
   assert.deepEqual(await proxy.getBalance(SEEDED, '0x2::sui::SUI'), {
     coinType: SUI_COIN_TYPE,
-    balance: '1250',
-    totalBalance: '1250',
+    balance: '1000',
+    totalBalance: '1000',
   });
   // Default coin type is SUI; object-arg form works too.
-  assert.equal((await proxy.getBalance({ owner: SEEDED })).balance, '1250');
+  assert.equal((await proxy.getBalance({ owner: SEEDED })).balance, '1000');
+  assert.equal((await proxy.getBalance(SEEDED, `${OTHER}::tok::TOK`)).balance, '250');
   assert.equal((await proxy.getBalance(SEEDED, USDC)).balance, '55');
   assert.ok(calls.listBalances.length >= 2, 'paginated upstream');
   assert.ok(calls.listBalances.every((c) => c.address === SEEDED));
@@ -160,7 +162,7 @@ test('seed matching is normalization-insensitive (short / uppercase seeds)', asy
   assert.throws(() => proxy.addSeedAddress('nope'), /invalid Sui address/);
 });
 
-test('listBalances: normalized aggregated entries + limit/cursor paging over the aggregate', async () => {
+test('listBalances: normalized entries + limit/cursor paging over the collected list', async () => {
   const { client } = fakeClient({
     pages: [
       [
@@ -258,11 +260,15 @@ test('no usable upstream surface: loud unavailable error, not zero', async () =>
 });
 
 test('upstream pagination pathology fails loudly instead of truncating', async () => {
+  // Distinct coin type per page: repeating one type would (correctly)
+  // trip the duplicate-entry refusal before the cursor pathology.
+  let loopN = 0;
   const looping = {
     core: {
       async listBalances() {
+        loopN += 1;
         return {
-          balances: [{ coinType: '0x2::sui::SUI', balance: '1' }],
+          balances: [{ coinType: `0x${loopN.toString(16)}::tok::TOK`, balance: '1' }],
           hasNextPage: true,
           cursor: 'same-forever',
         };
@@ -280,7 +286,7 @@ test('upstream pagination pathology fails loudly instead of truncating', async (
       async listBalances() {
         n += 1;
         return {
-          balances: [{ coinType: '0x2::sui::SUI', balance: '1' }],
+          balances: [{ coinType: `0x${n.toString(16)}::tok::TOK`, balance: '1' }],
           hasNextPage: true,
           cursor: `page-${n}`,
         };
@@ -387,7 +393,8 @@ test('hardening: malformed upstream pages/entries fail loudly, never empty/zero'
     const proxy = new BalanceProxy(balanceClient(onePage(entries)), [SEEDED]);
     await assert.rejects(() => proxy.getBalance(SEEDED), BalanceProxyUnavailableError, JSON.stringify(entries));
   }
-  // u64 max itself is legal; duplicates summing past it are not.
+  // u64 max itself is legal; a duplicate entry (even one that would
+  // sum past u64) is malformed and refused as a duplicate, not summed.
   const max = (2n ** 64n - 1n).toString();
   const ok = new BalanceProxy(balanceClient(onePage([{ coinType: '0x2::sui::SUI', balance: max }])), [SEEDED]);
   assert.equal((await ok.getBalance(SEEDED)).balance, max);
@@ -395,7 +402,7 @@ test('hardening: malformed upstream pages/entries fail loudly, never empty/zero'
     { coinType: '0x2::sui::SUI', balance: max },
     { coinType: SUI_COIN_TYPE, balance: '1' },
   ])), [SEEDED]);
-  await assert.rejects(() => over.getBalance(SEEDED), /exceeds u64/);
+  await assert.rejects(() => over.getBalance(SEEDED), /duplicate balance entry/);
 });
 
 test('hardening: hasNextPage without cursor / non-boolean hasNextPage is truncation, refused', async () => {
@@ -428,14 +435,14 @@ test('hardening: coin-type grammar fully parsed; spacing variants unify', async 
   const lp = normalizeCoinType('0xabc::pool::LP<0x2::sui::SUI,0xdba34672e30cb80736381cd2bf43cf89544b89232a9788e2b148410f1d6b404::usdc::USDC>');
   assert.equal(lp, normalizeCoinType('0xabc::pool::LP< 0x2::sui::SUI , 0xdba34672e30cb80736381cd2bf43cf89544b89232a9788e2b148410f1d6b404::usdc::USDC >'));
   assert.match(normalizeCoinType('0xabc::x::Y<vector<u8>, bool>'), /Y<vector<u8>, bool>$/);
-  // Spacing variants from upstream aggregate into one entry, not two.
+  // Spacing variants normalize to the same coin type, so two such
+  // entries in one enumeration are a duplicate and throw (never summed
+  // into one entry, never kept as two).
   const proxy = new BalanceProxy(balanceClient(onePage([
     { coinType: '0xabc::pool::LP<0x2::sui::SUI,0x2::sui::SUI>', balance: '3' },
     { coinType: '0xabc::pool::LP<0x2::sui::SUI, 0x2::sui::SUI>', balance: '4' },
   ])), [SEEDED]);
-  const all = await proxy.listBalances(SEEDED);
-  assert.equal(all.balances.length, 1);
-  assert.equal(all.balances[0].balance, '7');
+  await assert.rejects(() => proxy.listBalances(SEEDED), /duplicate balance entry/);
   // A garbage coin type queried directly throws instead of reading 0.
   await assert.rejects(() => proxy.getBalance(SEEDED, '0x2::coin::Coin<garbage>'), /invalid coin type/);
 });

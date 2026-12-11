@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -312,10 +313,15 @@ test('GAP 4: adopt + warp preserve pinTimestampMs/startedAt in state.json', asyn
     binaryPath: bin,
     binarySource: 'explicit',
   });
+  // Recorded fork pid must be a real other process: state pid == our
+  // own pid is invalid and never trusted/signalled (wave8).
+  const sleeper = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });
+  sleeper.unref();
+  t.after(() => { try { process.kill(sleeper.pid, 'SIGKILL'); } catch {} });
   writeFileSync(
     join(stateDir, 'state.json'),
     JSON.stringify({
-      pid: process.pid,
+      pid: sleeper.pid,
       rpcUrl: engine.rpcUrl,
       dataDir,
       forkedAtCheckpoint: 1000,

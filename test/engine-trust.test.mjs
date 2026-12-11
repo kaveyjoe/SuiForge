@@ -45,9 +45,13 @@ function tempDir(t, prefix = 'suiforge-trust-') {
 
 function writeExe(path, content) {
   mkdirSync(dirname(path), { recursive: true });
-  // Simulate pull's layout: bin dir not group/other-writable (this VM's
-  // umask would otherwise create 0770 dirs the ambient gate refuses).
+  // Simulate pull's layout: .suiforge + bin dirs not group/other-
+  // writable (this VM's umask would otherwise create 0770 dirs the
+  // ambient gate refuses).
   chmodSync(dirname(path), 0o755);
+  if (dirname(dirname(path)).endsWith('.suiforge')) {
+    chmodSync(dirname(dirname(path)), 0o755);
+  }
   writeFileSync(path, content);
   chmodSync(path, 0o755);
   return path;
@@ -388,6 +392,8 @@ test(
     const target = writeExe(join(project, 'real-sui-fork'), script);
     const binDir = join(project, '.suiforge', 'bin');
     mkdirSync(binDir, { recursive: true });
+    chmodSync(join(project, '.suiforge'), 0o755);
+    chmodSync(binDir, 0o755);
     symlinkSync(target, join(binDir, 'sui-fork'));
     const opts = {
       cwd: project,
@@ -675,6 +681,11 @@ const FAKE_BINARY = '#!/bin/sh\necho "sui-fork 1.85.3-abc123"\n';
 test('pullEngine: verified install + sidecar, version probed after verify', async (t) => {
   const dir = tempDir(t);
   const dest = join(dir, '.suiforge', 'bin');
+  // Pre-existing restrictive bin dir + lax .suiforge: pull clears
+  // group/other-write on .suiforge but never loosens bin 0700 -> 0755.
+  mkdirSync(dest, { recursive: true });
+  chmodSync(dest, 0o700);
+  chmodSync(join(dir, '.suiforge'), 0o777);
   const { fetchImpl, pin } = stubRegistry({ binary: FAKE_BINARY });
   const result = await pullEngine(dest, {
     platform: 'linux',
@@ -709,6 +720,14 @@ test('pullEngine: verified install + sidecar, version probed after verify', asyn
   });
   assert.equal(resolved.pinned, true);
   assert.equal(resolved.source, 'project');
+  if (process.platform !== 'win32') {
+    const { statSync } = await import('node:fs');
+    assert.equal(statSync(dest).mode & 0o777, 0o700, 'restrictive dest preserved');
+    assert.equal(
+      statSync(join(dir, '.suiforge')).mode & 0o022, 0,
+      '.suiforge group/other-write cleared for the ambient gate',
+    );
+  }
 });
 
 test('pullEngine: manifest/layer/binary digest mismatch installs nothing, executes nothing', async (t) => {

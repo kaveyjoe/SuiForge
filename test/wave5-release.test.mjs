@@ -49,9 +49,11 @@ function mockFork(forkOpts = {}) {
   const calls = { execute: [] };
   const client = {
     core: {
-      async getOwnedObjects() {
+      async getOwnedObjects({ address }) {
         return {
-          objects: [coinObject(id(0x9001), 1_000_000_000n)],
+          // Owner is the queried address, as a real client returns
+          // (selectCoinObjects refuses foreign-owned coins).
+          objects: [coinObject(id(0x9001), 1_000_000_000n, address)],
           hasNextPage: false,
           cursor: null,
         };
