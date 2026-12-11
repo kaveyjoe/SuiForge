@@ -437,7 +437,8 @@ See [docs/security.md](docs/security.md) and [SECURITY.md](SECURITY.md).
 ## Limitations
 
 The honest list — none of it hidden behind the word "exact". Full
-guarantees, non-guarantees, and the coverage matrix:
+detail: [docs/limitations.md](docs/limitations.md); guarantees,
+non-guarantees, and the coverage matrix:
 [docs/fidelity.md](docs/fidelity.md).
 
 1. **No consensus** — no races, congestion, or equivocation; ordering
@@ -491,6 +492,7 @@ Start at [docs/index.md](docs/index.md).
 | [Cheatcodes](docs/cheatcodes.md) | Foundry mapping and honest differences |
 | [Configuration](docs/configuration.md) | `suiforge.toml`, seeding, environment variables |
 | [Fidelity](docs/fidelity.md) | Guarantees, non-guarantees, coverage matrix |
+| [Limitations](docs/limitations.md) | The 12 hard limits, and what each means for your PoC |
 | [Security](docs/security.md) | Loopback rails, key hygiene, replay footgun |
 | [Architecture](docs/architecture.md) | Engine boundary, taint, stamp, report pipeline |
 | [Troubleshooting](docs/troubleshooting.md) | Empty reads, stale oracles, engine problems, FAQ |
