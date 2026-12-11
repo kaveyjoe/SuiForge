@@ -1,0 +1,262 @@
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { gzipSync } from 'node:zlib';
+
+import {
+  ENGINE_PIN,
+  Engine,
+  MainnetRefusalError,
+  assertLoopbackRpc,
+  assertLoopbackRpcAddr,
+  extractTarGzEntry,
+  findBinary,
+  readState,
+} from '../dist/engine/index.js';
+
+test('ENGINE_PIN shape: pinned tag and sha256 digests', () => {
+  assert.equal(ENGINE_PIN.tag, 'mainnet-v1.85.3');
+  assert.equal(
+    ENGINE_PIN.manifestDigest,
+    'sha256:14b9567daae9a0551a5a3e80023fb530dc6c67fd78a43fc55d02ac5491c3fa14',
+  );
+  assert.equal(
+    ENGINE_PIN.layerDigest,
+    'sha256:7733b197e9174a4d0d83624e4addd543bd38423f1a6ccf8da37dc0878a5b4e16',
+  );
+  for (const digest of [ENGINE_PIN.manifestDigest, ENGINE_PIN.layerDigest]) {
+    assert.match(digest, /^sha256:[0-9a-f]{64}$/);
+  }
+});
+
+test('assertLoopbackRpc accepts loopback endpoints', () => {
+  for (const url of [
+    'http://127.0.0.1:9000',
+    'http://127.0.0.1:19000/',
+    'http://localhost:9000',
+    'https://localhost:9000',
+    'http://[::1]:9000',
+  ]) {
+    assert.doesNotThrow(() => assertLoopbackRpc(url), url);
+  }
+});
+
+test('assertLoopbackRpc refuses mainnet and every non-loopback endpoint', () => {
+  for (const url of [
+    'https://fullnode.mainnet.sui.io:443',
+    'https://fullnode.testnet.sui.io:443',
+    'http://0.0.0.0:9000',
+    'http://192.168.1.10:9000',
+    'http://10.0.0.5:9000',
+    'http://127.0.0.2:9000', // loopback /8 but not in the exact allowlist
+    'https://example.com:9000',
+    'ws://127.0.0.1:9000',
+    'not-a-url',
+    '',
+  ]) {
+    assert.throws(
+      () => assertLoopbackRpc(url),
+      (err) => err instanceof MainnetRefusalError && err.name === 'MainnetRefusalError',
+      url,
+    );
+  }
+});
+
+test('assertLoopbackRpcAddr refuses non-loopback binds', () => {
+  assert.deepEqual(assertLoopbackRpcAddr('127.0.0.1:9000'), {
+    host: '127.0.0.1',
+    port: 9000,
+  });
+  assert.deepEqual(assertLoopbackRpcAddr('[::1]:9001'), { host: '::1', port: 9001 });
+  for (const addr of ['0.0.0.0:9000', '192.168.0.2:9000', 'fullnode.mainnet.sui.io:443', '127.0.0.1:0', '127.0.0.1']) {
+    assert.throws(() => assertLoopbackRpcAddr(addr), MainnetRefusalError, addr);
+  }
+});
+
+test('findBinary: explicit path and $FORKSUI_ENGINE win; broken named binary -> null', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'forksui-engine-test-'));
+  const fake = join(dir, 'sui-fork');
+  writeFileSync(fake, '#!/bin/sh\necho sui-fork 1.85.3-test\n');
+  chmodSync(fake, 0o755);
+  const saved = process.env.FORKSUI_ENGINE;
+  try {
+    process.env.FORKSUI_ENGINE = fake;
+    assert.equal(findBinary(), fake);
+    assert.equal(findBinary(fake), fake);
+    // Explicit beats env.
+    process.env.FORKSUI_ENGINE = join(dir, 'does-not-exist');
+    assert.equal(findBinary(fake), fake);
+    // Named-but-broken must not silently fall through to another binary.
+    assert.equal(findBinary(), null);
+    assert.equal(findBinary(join(dir, 'nope')), null);
+    const notExecutable = join(dir, 'not-executable');
+    writeFileSync(notExecutable, 'x');
+    chmodSync(notExecutable, 0o644);
+    assert.equal(findBinary(notExecutable), null);
+  } finally {
+    if (saved === undefined) delete process.env.FORKSUI_ENGINE;
+    else process.env.FORKSUI_ENGINE = saved;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Engine config: default port 9000, custom port, loopback-only rpcAddr, seed dedupe', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'forksui-engine-test-'));
+  try {
+    const def = new Engine({ dataDir: join(dir, '.forksui', 'data') });
+    assert.equal(def.rpcUrl, 'http://127.0.0.1:9000');
+    assert.equal(def.config.network, 'mainnet');
+
+    const custom = new Engine({
+      dataDir: join(dir, '.forksui', 'data'),
+      port: 19001,
+      checkpoint: 354795672,
+      seedAddresses: ['0xabc', '0xABC', '0x123'],
+      seedObjects: ['0x6'],
+    });
+    assert.equal(custom.rpcUrl, 'http://127.0.0.1:19001');
+    assert.deepEqual(custom.config.seedAddresses, ['0xabc', '0x123']);
+    assert.deepEqual(custom.config.seedObjects, ['0x6']);
+
+    assert.throws(
+      () => new Engine({ dataDir: join(dir, 'd'), rpcAddr: '0.0.0.0:9000' }),
+      MainnetRefusalError,
+    );
+    assert.throws(
+      () => new Engine({ dataDir: join(dir, 'd'), rpcAddr: '192.168.1.5:9000' }),
+      MainnetRefusalError,
+    );
+    assert.throws(() => new Engine({ dataDir: join(dir, 'd'), port: 0 }), /invalid port/);
+    assert.throws(
+      () => new Engine({ dataDir: join(dir, 'd'), seedAddresses: ['not-hex'] }),
+      /invalid seed address/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('readState: reads <dir>/state.json, null when missing/corrupt', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'forksui-engine-test-'));
+  try {
+    assert.equal(readState(dir), null);
+    writeFileSync(join(dir, 'state.json'), JSON.stringify({ pid: 123, rpcUrl: 'http://127.0.0.1:9000' }));
+    assert.equal(readState(dir).pid, 123);
+    assert.equal(readState(join(dir, 'state.json')).pid, 123);
+    writeFileSync(join(dir, 'state.json'), '{corrupt');
+    assert.equal(readState(dir), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Build a minimal ustar archive in memory (no deps), like an image layer. */
+function makeTarGz(entries) {
+  const blocks = [];
+  for (const { name, data, prefix } of entries) {
+    const body = Buffer.isBuffer(data) ? data : Buffer.from(data);
+    const header = Buffer.alloc(512);
+    header.write(name, 0, 100, 'utf8');
+    header.write('0000755\0', 100, 8, 'ascii');
+    header.write('0000000\0', 108, 8, 'ascii');
+    header.write('0000000\0', 116, 8, 'ascii');
+    header.write(body.length.toString(8).padStart(11, '0') + '\0', 124, 12, 'ascii');
+    header.write('00000000000\0', 136, 12, 'ascii');
+    header.write('        ', 148, 8, 'ascii');
+    header.write('0', 156, 1, 'ascii');
+    header.write('ustar\0', 257, 6, 'ascii');
+    if (prefix) header.write(prefix, 345, 155, 'utf8');
+    let checksum = 0;
+    for (const b of header) checksum += b;
+    header.write(checksum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii');
+    blocks.push(header, body);
+    const pad = (512 - (body.length % 512)) % 512;
+    if (pad) blocks.push(Buffer.alloc(pad));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
+}
+
+test('extractTarGzEntry: finds usr/local/bin/sui-fork, ignores decoys, null when absent', () => {
+  const payload = Buffer.from('\x7fELF-fake-sui-fork-binary');
+  const layer = makeTarGz([
+    { name: 'usr/local/bin/other-tool', data: 'decoy' },
+    { name: './usr/local/bin/sui-fork', data: payload },
+    { name: 'etc/hosts', data: '127.0.0.1 localhost' },
+  ]);
+  assert.deepEqual(extractTarGzEntry(layer, 'usr/local/bin/sui-fork'), payload);
+  assert.equal(extractTarGzEntry(layer, 'usr/local/bin/missing'), null);
+
+  // ustar prefix field (long paths split prefix/name).
+  const prefixed = makeTarGz([
+    { name: 'sui-fork', prefix: 'usr/local/bin', data: payload },
+  ]);
+  assert.deepEqual(extractTarGzEntry(prefixed, 'usr/local/bin/sui-fork'), payload);
+});
+
+async function freePort() {
+  const server = createServer();
+  await new Promise((resolvePromise) => server.listen(0, '127.0.0.1', resolvePromise));
+  const { port } = server.address();
+  await new Promise((resolvePromise) => server.close(resolvePromise));
+  return port;
+}
+
+const e2eEnabled = process.env.FORKSUI_E2E === '1';
+
+test(
+  'e2e: boot pinned fork, warp, advance checkpoint, stop',
+  { skip: e2eEnabled ? false : 'set FORKSUI_E2E=1 (and FORKSUI_ENGINE) to run', timeout: 240_000 },
+  async () => {
+    assert.ok(
+      process.env.FORKSUI_ENGINE,
+      'FORKSUI_E2E=1 requires FORKSUI_ENGINE pointing at a sui-fork binary',
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'forksui-engine-e2e-'));
+    const dataDir = join(dir, '.forksui', 'data');
+    mkdirSync(dataDir, { recursive: true });
+    const port = await freePort();
+    const engine = new Engine({
+      network: 'mainnet',
+      checkpoint: 354795672,
+      port,
+      dataDir,
+      binaryPath: process.env.FORKSUI_ENGINE,
+    });
+    try {
+      const status = await engine.start();
+      assert.equal(status.forkedAtCheckpoint, 354795672);
+      assert.ok(status.epoch > 0, `epoch ${status.epoch}`);
+      assert.ok(status.checkpoint >= 354795672);
+      assert.ok(status.timestampMs > 0);
+      assert.equal(status.rpcUrl, `http://127.0.0.1:${port}`);
+      assert.ok(status.pid > 0);
+      assert.equal(await engine.isRunning(), true);
+
+      const state = readState(join(dir, '.forksui'));
+      assert.ok(state, 'state.json written beside dataDir');
+      assert.equal(state.pid, status.pid);
+      assert.equal(state.forkedAtCheckpoint, 354795672);
+      assert.equal(state.rpcUrl, engine.rpcUrl);
+
+      const before = await engine.status();
+      const warped = await engine.warp(60);
+      assert.ok(warped.status.timestampMs >= before.timestampMs + 59_000,
+        `warp moved clock ${before.timestampMs} -> ${warped.status.timestampMs}`);
+      assert.ok(warped.status.checkpoint > before.checkpoint);
+      // Warp must not advance epoch (DECISION N3).
+      assert.equal(warped.status.epoch, before.epoch);
+
+      const advanced = await engine.advanceCheckpoint();
+      assert.ok(advanced.checkpoint > warped.status.checkpoint);
+    } finally {
+      await engine.stop();
+    }
+    assert.equal(await engine.isRunning(), false);
+    assert.equal(existsSync(join(dir, '.forksui', 'state.json')), false);
+    rmSync(dir, { recursive: true, force: true });
+  },
+);
