@@ -133,7 +133,7 @@ test('help exits 0 and lists commands; no args / unknown exits 2', async (t) => 
 
   c = capture();
   assert.equal(await main(['--version'], c.opts(dir)), 0);
-  assert.match(c.out.join('\n'), /suiforge 0\.1\.4/);
+  assert.match(c.out.join('\n'), /suiforge 0\.1\.5/);
 });
 
 test('usage errors exit 2', async (t) => {
@@ -242,7 +242,7 @@ test('bin/suiforge shim self-executes', async (t) => {
     [join(productRoot, 'bin', 'suiforge'), '--help'],
     { cwd: dir },
   );
-  assert.match(stdout, /SuiForge 0\.1\.4/);
+  assert.match(stdout, /SuiForge 0\.1\.5/);
 });
 
 test('test with engine dying during start exits 3 loud, never silent 0', async (t) => {
@@ -269,7 +269,7 @@ test('renamed bin symlink does not exit 0 silently (silent-0 regression)', async
   const { stdout } = await execFileAsync(process.execPath, [renamed, '--version'], {
     cwd: dir,
   });
-  assert.match(stdout, /suiforge 0\.1\.4/);
+  assert.match(stdout, /suiforge 0\.1\.5/);
   // And `test` with no engine reachable fails loud (exit 3), not 0.
   mkdirSync(join(dir, 'tests'), { recursive: true });
   writeFileSync(join(dir, 'suiforge.toml'), 'network = "mainnet"\nport = 19099\n');

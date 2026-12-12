@@ -127,12 +127,14 @@ export interface BalanceClientLike {
   listBalances?: (options: any) => Promise<any>;
   getAllBalances?: (options: any) => Promise<any>;
   getOwnedObjects?: (options: any) => Promise<any>;
+  listOwnedObjects?: (options: any) => Promise<any>;
 }
 
 export interface BalanceCoreLike {
   listBalances?: (options: any) => Promise<any>;
   getAllBalances?: (options: any) => Promise<any>;
   getOwnedObjects?: (options: any) => Promise<any>;
+  listOwnedObjects?: (options: any) => Promise<any>;
 }
 
 export interface BalanceProxyOptions {
@@ -605,7 +607,7 @@ export class BalanceProxy {
     }
   }
 
-  #method(name: 'listBalances' | 'getAllBalances' | 'getOwnedObjects'):
+  #method(name: 'listBalances' | 'getAllBalances' | 'getOwnedObjects' | 'listOwnedObjects'):
     | ((options: any) => Promise<any>)
     | null {
     const core: any = (this.#client as any)?.core;
@@ -737,7 +739,7 @@ export class BalanceProxy {
         }
         return res;
       });
-    } else if (this.#method('getOwnedObjects')) {
+    } else if (this.#method('listOwnedObjects') ?? this.#method('getOwnedObjects')) {
       // Fallback only: object enumeration misses SIP-58 address balances.
       for (const obj of await this.#ownedObjects(owner)) {
         const coinType = coinTypeOfObject(obj);
@@ -760,22 +762,32 @@ export class BalanceProxy {
   }
 
   async #ownedObjects(owner: string): Promise<any[]> {
+    // @mysten/sui 3.x renamed core.getOwnedObjects({address}) to
+    // core.listOwnedObjects({owner, include}); content is opt-in there.
+    const listOwnedObjects = this.#method('listOwnedObjects');
     const getOwnedObjects = this.#method('getOwnedObjects');
-    if (!getOwnedObjects) {
+    if (!listOwnedObjects && !getOwnedObjects) {
       throw new BalanceProxyUnavailableError(
         'SuiForge BalanceProxy: wrapped client exposes no ' +
-          'core.getOwnedObjects, so coin objects cannot be enumerated.',
+          'core.listOwnedObjects/getOwnedObjects, so coin objects cannot be enumerated.',
       );
     }
     const objects: any[] = [];
     const seenById = new Map<string, string>();
     await this.#paginate(async (cursor) => {
-      const res: any = await getOwnedObjects({
-        address: owner,
-        owner,
-        limit: this.#pageSize,
-        cursor,
-      });
+      const res: any = listOwnedObjects
+        ? await listOwnedObjects({
+            owner,
+            limit: this.#pageSize,
+            cursor,
+            include: { content: true },
+          })
+        : await getOwnedObjects!({
+            address: owner,
+            owner,
+            limit: this.#pageSize,
+            cursor,
+          });
       for (const obj of pageEntries(res, ['objects', 'data'], 'owned-object')) {
         const inner = unwrapObject(obj);
         assertObjectOwner(inner, owner);

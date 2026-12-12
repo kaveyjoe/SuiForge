@@ -1,7 +1,7 @@
 // SuiForge report export.
 //
 // Turns a RunRecord (written by the CLI/runner into .suiforge/runs/<id>.json)
-// into a submission-ready Markdown report in Bibek's format: title, summary,
+// into a submission-ready Markdown report in SuiZero format: title, summary,
 // pinned checkpoint, exact rerun command, journal table, cheatcode-taint
 // split (setup vs exploit, watermarked when the exploit phase itself used
 // privileged cheatcodes), balance-change table, auto-drafted
@@ -2103,7 +2103,7 @@ export function generateReport(rec: RunRecord): string {
       ...(hasProvenance
         ? { provenance: testProvenanceRaw as TestProvenance[] }
         : {}),
-      customClientUsed: customClientUsed ? true : undefined,
+      customClientUsed, // explicit false: unknown provenance must never grade GREEN (Wave 11 G3)
     },
   );
   // Integrity failure fails closed: RED + watermark, never a silent

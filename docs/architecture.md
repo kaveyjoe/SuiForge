@@ -24,7 +24,7 @@ flowchart TB
         SDKU["SDK consumer code"]
     end
 
-    subgraph suiforge["SuiForge (Node ≥ 20, TypeScript)"]
+    subgraph suiforge["SuiForge (Node ≥ 22, TypeScript)"]
         RUNNER["Test runner<br/>src/runner/"]
         SDK["SDK: Fork / Actor, cheatcodes,<br/>taint journal, impact assertions<br/>src/sdk/"]
         MOVE["Move publish / upgrade<br/>src/move/ (compiler-only sui CLI)"]
@@ -329,7 +329,7 @@ fake-pass), `docs/`, `scripts/bench.mjs` (live-engine bench) and
 [performance.md](performance.md)). npm exports: `.` (SDK),
 `./test` (runner), `./move`, `./stamp`, `./proxy`, `./oracle`,
 `./engine`, `./report`. SuiForge is published to npm as `suiforge`
-(0.1.4 current); see
+(0.1.5 current); see
 [troubleshooting.md](troubleshooting.md#is-suiforge-on-npm-how-do-i-install-it).
 
 ## Boundaries and non-goals

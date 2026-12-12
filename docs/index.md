@@ -19,7 +19,7 @@ and in the footer of every exported report. SuiForge is an
 execution-and-state fork, not a network fork. "Exact" only ever appears
 with its object — every document below is written against that line.
 
-> **Status:** SuiForge 0.1.4 is the current release line, published on npm as `suiforge`
+> **Status:** SuiForge 0.1.5 is the current release line, published on npm as `suiforge`
 > (`npm install -D suiforge`). The pulled engine binary is
 > Linux (x86-64 or arm64, both digest-pinned) — on macOS, run the fork
 > in a Linux VM/CI or set `SUIFORGE_ENGINE` to a native `sui-fork`
@@ -52,6 +52,8 @@ with its object — every document below is written against that line.
 | [fidelity.md](fidelity.md) | Guarantees, non-guarantees, stamp, coverage matrix (SUPPORTED / PARTIAL / MISSING / IMPOSSIBLE-UPSTREAM) |
 | [security.md](security.md) | Loopback rail, replay hazard, key hygiene, `Published.toml` protection, engine binary integrity |
 | [architecture.md](architecture.md) | Component map, data flow, on-disk layout, boundaries and non-goals |
+| [exploit-reproduction.md](exploit-reproduction.md) | Wave 11 (0.1.5): liquidation boundaries, oracle manipulation, cross-object transitions, reproducible scenarios, invariants, PTB fuzzing, ownership, contention |
+| [security-evidence.md](security-evidence.md) | Wave 11 (0.1.5): evidence bundles, offline `suiforge verify`, signing trust model |
 
 ## Help
 

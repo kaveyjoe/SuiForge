@@ -26,7 +26,7 @@ documentation map, see [index.md](index.md).
 
 ## 1. Requirements and safety rails
 
-- **Node.js ≥ 20.**
+- **Node.js ≥ 22.**
 - **Network access on first run** — to pull the pinned engine binary and
   to lazy-fetch mainnet state at your pinned checkpoint.
 - **No Docker required.** `suiforge engine pull` extracts the native

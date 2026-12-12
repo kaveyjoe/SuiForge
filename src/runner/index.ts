@@ -541,11 +541,11 @@ async function fetchObject(fork: any, id: string): Promise<any> {
     const client = fork?.client ?? fork;
     const core = client?.core ?? client;
     if (typeof core?.getObject === 'function') {
-      res = await core.getObject({ objectId: id });
+      res = await core.getObject({ objectId: id, include: { content: true } });
     } else if (typeof client?.getObject === 'function') {
       res = await client.getObject({ objectId: id });
     } else if (typeof core?.getObjects === 'function') {
-      res = await core.getObjects({ objectIds: [id] });
+      res = await core.getObjects({ objectIds: [id], include: { content: true } });
       res = Array.isArray(res?.objects) ? res.objects[0] : res;
       if (res instanceof Error) throw res;
     } else if (typeof fork?.getObject === 'function') {

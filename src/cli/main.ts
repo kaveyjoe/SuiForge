@@ -53,6 +53,7 @@ import {
   networkCaveat,
 } from '../network.js';
 import { runPublishCommand } from './publish-cmd.js';
+import { verifyEvidenceBundleText } from '../evidence/verify.js';
 import {
   actualSeedManifest,
   attachIdentityMismatch,
@@ -69,7 +70,7 @@ import {
   SafeWriteError,
 } from '../fs/safe-write.js';
 
-export const VERSION = '0.1.4';
+export const VERSION = '0.1.5';
 
 export const FIDELITY_BANNER =
   'Exact state, exact execution — not exact network, time, randomness, or economics.';
@@ -127,6 +128,10 @@ Commands:
   doctor                check node, engine binary, config, port
   engine pull           download the pinned sui-fork engine
   engine status         engine binary + pin status
+  verify <bundle.json> [--allow-unsigned]
+        [--expected-fingerprint <sha256hex>] [--expected-bundle-id <id>]
+                        offline-verify a security evidence bundle
+                        (exit 1 on any tamper / verification failure)
 
 Global: --json (machine-readable stdout), --help, --version
 Signing (optional, test/run): SUIFORGE_SIGNING_KEY_PATH=<key file> or
@@ -1151,7 +1156,7 @@ async function writeRecord(
     seedManifestVerified: acq.seedManifestVerified,
     engineBinaryPinned: acq.binary ? acq.binary.pinned : false,
     network: acq.loaded.config.network,
-    customClientUsed: customClientUsed ? true : undefined,
+    customClientUsed, // explicit false: unknown provenance must never grade GREEN (Wave 11 G3)
     attached: acq.attached,
     provenance: testProvenance,
   });
@@ -2093,15 +2098,49 @@ async function cmdEngine(ctx: Ctx, args: string[]): Promise<number> {
 
 // ---------------------------------------------------------------- main
 
+async function cmdVerify(ctx: Ctx, args: string[]): Promise<number> {
+  const { positionals, flags } = parseArgs(args, {
+    'allow-unsigned': 'bool',
+    'expected-fingerprint': 'value',
+    'expected-bundle-id': 'value',
+  }, 'verify');
+  if (positionals.length !== 1) throw usage('usage: suiforge verify <bundle.json> [--allow-unsigned] [--expected-fingerprint <hex>] [--expected-bundle-id <id>]');
+  const file = resolve(ctx.cwd, positionals[0]);
+  let text: string;
+  try { text = readFileSync(file, 'utf8'); }
+  catch { throw usage(`suiforge verify: no such file: ${positionals[0]}`); }
+  const result = verifyEvidenceBundleText(text, {
+    requireSigned: flags['allow-unsigned'] !== true,
+    ...(typeof flags['expected-fingerprint'] === 'string' ? { expectedFingerprint: flags['expected-fingerprint'] } : {}),
+    ...(typeof flags['expected-bundle-id'] === 'string' ? { expectedBundleId: flags['expected-bundle-id'] } : {}),
+  });
+  if (ctx.json) {
+    ctx.out(JSON.stringify({ ...result }, null, 2));
+  } else if (result.ok) {
+    ctx.out(`suiforge verify: OK (${result.status}) bundle ${result.bundleId ?? 'unknown'} stamp ${result.stampColor ?? 'unknown'}`);
+    for (const w of result.warnings) ctx.out(`  warning: ${w}`);
+  } else {
+    ctx.err(`suiforge verify: FAILED (${result.status})`);
+    for (const f of result.failures) ctx.err(`  ${f.code} ${f.path}: ${f.message}`);
+  }
+  return result.ok ? EXIT.OK : EXIT.TEST_FAIL;
+}
+
 export async function main(argv: string[], opts: MainOptions = {}): Promise<number> {
+  // Global --json is recognised only before a `--` separator: after
+  // it, `--json` is a positional (e.g. `verify -- --json` names a
+  // bundle file literally called --json) and must reach the command.
+  const sep = argv.indexOf('--');
+  const head = sep === -1 ? argv : argv.slice(0, sep);
+  const tail = sep === -1 ? [] : argv.slice(sep);
   const ctx: Ctx = {
     cwd: opts.cwd ?? process.cwd(),
-    json: argv.includes('--json'),
+    json: head.includes('--json'),
     out: opts.stdout ?? ((s) => process.stdout.write(s + '\n')),
     err: opts.stderr ?? ((s) => process.stderr.write(s + '\n')),
     env: opts.env ?? process.env,
   };
-  const args = argv.filter((a) => a !== '--json');
+  const args = [...head.filter((a) => a !== '--json'), ...tail];
   const [cmd, ...rest] = args;
 
   try {
@@ -2159,6 +2198,8 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
         return await cmdDoctor(ctx, rest);
       case 'engine':
         return await cmdEngine(ctx, rest);
+      case 'verify':
+        return await cmdVerify(ctx, rest);
       default:
         throw usage(`suiforge: unknown command "${cmd}"\n\n${USAGE}`);
     }

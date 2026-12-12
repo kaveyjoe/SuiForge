@@ -775,6 +775,39 @@ export function expectEvent(result: any, typeIncludes: string): any {
 
 const MAX_U64_BALANCE = (1n << 64n) - 1n;
 
+/**
+ * One owned-objects page across @mysten/sui generations: 3.x core
+ * exposes `listOwnedObjects({ owner, include })` (content only when
+ * requested); 1.x core exposed `getOwnedObjects({ address })` with
+ * content always present. Prefer the 3.x name, fall back to the
+ * legacy name for custom clients/mocks. Returns null when neither
+ * exists so callers keep their own unavailable-error wording.
+ */
+async function ownedObjectsPage(
+  core: any,
+  owner: string,
+  opts: { limit: number; cursor: string | null; type?: string },
+): Promise<any | null> {
+  if (core && typeof core.listOwnedObjects === 'function') {
+    return core.listOwnedObjects({
+      owner,
+      ...(opts.type !== undefined ? { type: opts.type } : {}),
+      limit: opts.limit,
+      cursor: opts.cursor,
+      include: { content: true },
+    });
+  }
+  if (core && typeof core.getOwnedObjects === 'function') {
+    return core.getOwnedObjects({
+      address: owner,
+      ...(opts.type !== undefined ? { type: opts.type } : {}),
+      limit: opts.limit,
+      cursor: opts.cursor,
+    });
+  }
+  return null;
+}
+
 /** Strict u64 balance parse (mirrors BalanceProxy): no hex/negative/float. */
 function parseU64Balance(value: unknown, label: string): bigint {
   let amount: bigint;
@@ -1078,16 +1111,21 @@ export async function selectCoinObjects(
     );
   }
   const core = coreOf(clientOfForkOrClient(forkOrClient));
-  if (!core || typeof core.getOwnedObjects !== 'function') {
-    throw new Error('SuiForge: client.core.getOwnedObjects is unavailable');
+  if (
+    !core ||
+    (typeof core.listOwnedObjects !== 'function' &&
+      typeof core.getOwnedObjects !== 'function')
+  ) {
+    throw new Error(
+      'SuiForge: client.core.listOwnedObjects/getOwnedObjects is unavailable',
+    );
   }
   const coins: GasCoin[] = [];
   const seenById = new Map<string, string>();  const seenCursors = new Set<string>();
   let cursor: string | null = null;
   let truncated = false;
   for (let page = 0; page < 20; page++) {
-    const res: any = await core.getOwnedObjects({
-      address: owner,
+    const res: any = await ownedObjectsPage(core, owner, {
       limit: 50,
       cursor,
     });
@@ -4473,14 +4511,23 @@ export class Fork {
       let balances: number | null = null;
       let error: string | undefined;
       try {
-        if (typeof core?.getOwnedObjects === 'function') {
-          const res: any = await core.getOwnedObjects({ address, limit: 1, cursor: null });
-          objects = Array.isArray(res?.objects) ? res.objects.length : null;
-          if (res?.hasNextPage) objects = Math.max(objects ?? 0, 1);
+        const ownedRes: any = await ownedObjectsPage(core, address, {
+          limit: 1,
+          cursor: null,
+        });
+        if (ownedRes !== null) {
+          objects = Array.isArray(ownedRes?.objects)
+            ? ownedRes.objects.length
+            : null;
+          if (ownedRes?.hasNextPage) objects = Math.max(objects ?? 0, 1);
         }
-        const getAll = core?.getAllBalances ?? this.#client?.getAllBalances;
+        const getAll =
+          core?.listBalances ??
+          this.#client?.listBalances ??
+          core?.getAllBalances ??
+          this.#client?.getAllBalances;
         if (typeof getAll === 'function') {
-          const res: any = await getAll.call(core ?? this.#client, { address, limit: 50, cursor: null });
+          const res: any = await getAll.call(core ?? this.#client, { address, owner: address, limit: 50, cursor: null });
           balances = Array.isArray(res?.balances)
             ? res.balances.filter((b: any) => { try { return BigInt(b?.balance ?? 0) > 0n; } catch { return true; } }).length
             : null;
@@ -4602,18 +4649,19 @@ export class Fork {
       );
     }
     const core = coreOf(this.#client);
-    if (!core || typeof core.getOwnedObjects !== 'function') {
-      throw new Error('SuiForge: client.core.getOwnedObjects is unavailable');
-    }
-    const res: any = await core.getOwnedObjects({
-      address: owner,
+    const res: any = await ownedObjectsPage(core, owner, {
       ...(opts?.type !== undefined ? { type: opts.type } : {}),
       limit: opts?.limit ?? 50,
       cursor: opts?.cursor ?? null,
     });
+    if (res === null) {
+      throw new Error(
+        'SuiForge: client.core.listOwnedObjects/getOwnedObjects is unavailable',
+      );
+    }
     if (!res || !Array.isArray(res.objects)) {
       throw new Error(
-        'SuiForge: client.core.getOwnedObjects returned no objects array; ' +
+        'SuiForge: client.core.listOwnedObjects/getOwnedObjects returned no objects array; ' +
           'refusing to treat a malformed page as empty',
       );
     }

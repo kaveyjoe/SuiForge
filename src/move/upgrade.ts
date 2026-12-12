@@ -816,7 +816,7 @@ export async function inspectUpgradeCap(
   const id = normalizePackageId(capId);
   try {
     if (typeof core.getObjects === 'function') {
-      const res = await core.getObjects({ objectIds: [id] });
+      const res = await core.getObjects({ objectIds: [id], include: { content: true } });
       const obj = (res?.objects ?? [])[0];
       if (!obj || obj instanceof Error || obj.error) return null;
       const info = await parseUpgradeCapObject(obj, id);
@@ -826,7 +826,7 @@ export async function inspectUpgradeCap(
       return info.type || info.owner || info.packageId ? info : null;
     }
     if (typeof core.getObject === 'function') {
-      const res = await core.getObject({ objectId: id });
+      const res = await core.getObject({ objectId: id, include: { content: true } });
       const obj = res?.object ?? res?.data ?? res;
       if (!obj || obj instanceof Error || obj.error) return null;
       const info = await parseUpgradeCapObject(obj, id);

@@ -4,6 +4,65 @@ All notable changes to SuiForge are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-12
+
+By SuiZero. Advanced exploit reproduction + security evidence,
+demonstrated against locally forked Sui mainnet state at pinned
+checkpoints. Exact state, exact execution — not exact network, time,
+randomness, or economics. Only mainnet can stamp GREEN; labels alone
+never GREEN.
+
+### Added
+- `suiforge/exploit`: liquidation boundary finder (exact
+  last-safe/first-liquidatable bracket, monotonicity check, per-probe
+  evidence), oracle manipulation records (price/staleness/confidence,
+  before/after, taint caps), flash-loan PTB composition
+  (borrow → logic → repay, repayment/fee/profit accounting),
+  cross-object transition tracker, reproducible exploit scenarios,
+  invariant framework, seeded PTB fuzzer with shrinking, ownership
+  checks (classification, transitions, unauthorized-mutation harness,
+  capability-leak scan), and shared-object contention modelling
+  (interleaving explorer; sequential ordering model, not consensus).
+- `suiforge/evidence` + `suiforge verify` CLI: content-addressed,
+  Ed25519-signed evidence bundles (hash-chain + Merkle root, engine
+  identity, reproducible inputs) with offline independent verification;
+  stamp recomputed from the bundle's own journal. Tamper-evidence is
+  relative to a pinned bundle id / signer fingerprint.
+- Real-fork demonstrations: Navi liquidation boundary bracket
+  (last-safe 2.999 / first-liquidatable 3.000 SUI vs 4 SUI collateral,
+  pin 355078000), Scallop real-lender flash loan (10 SUI exact, fee
+  0 MIST at pin, YELLOW), PTB fuzzing vs real Navi deposit PTB,
+  invariants/cross-object/ownership/contention on real state,
+  byte-identical scenario replay, evidence bundle verify/tamper.
+
+### Fixed
+- @mysten/sui 3.1.2 compatibility: core API renames
+  (`listOwnedObjects({owner, include:{content}})`,
+  `listDynamicFields`) with legacy-name fallback for custom clients;
+  `getObject(s)` now requests content explicitly. Previously
+  deal/ephemeral/coin enumeration broke at runtime on 3.x despite
+  green unit tests.
+- Oracle records: zero-price rendering, non-finite bps rejection,
+  fake evidence digest / non-canonical spelling validation.
+- Provenance-enum laundering and record-id collisions (SHA-256 ids);
+  fake repayment / record tamper / mock receipt forgery pinned by tests.
+- CI pack-smoke now imports and typechecks `suiforge/exploit` and
+  `suiforge/evidence` from the installed tarball.
+
+### Changed
+- Dependencies reconciled with main: @mysten/sui 3.1.2,
+  TypeScript ^7, @types/node ^26; homepage https://forge.suizero.xyz.
+- Unknown provenance never grades GREEN (tightening).
+- Node floor raised to >=22 (@mysten/sui 3.1.2 requires Node >=22);
+  CI matrix is now Node 22/24.
+
+### Fence (accepted for 0.1.5)
+- Liquidation *execution* is not proven: boundary proven exact, but
+  execution is unreachable honestly at current pins (Navi price
+  validity 15s vs interest decay ~0.54yr to cross threshold; all
+  reserves LTV below threshold; Suilend obligations scanned, none
+  liquidatable). Documented, not faked.
+
 ## [0.1.4] - 2026-12-12
 
 ### Changed
@@ -13,14 +72,12 @@ All notable changes to SuiForge are documented here. The format follows
   (old URLs redirect). Package metadata (repository, bugs,
   homepage, author) updated accordingly; attribution is
   SuiZero throughout.
-- `@mysten/sui` dependency updated 1.45.2 -> 3.1.2
-  (Dependabot major bump, now shipped and test-verified).
-- No SuiForge API changes in this release.
+- No functional or API changes in this release — version
+  strings, links, and metadata only.
 
 ### Added
-- Official SuiForge website live at
-  [forge.suizero.xyz](https://forge.suizero.xyz)
-  (source in the suizero/Website repository).
+- Official SuiForge website under `website/` in the
+  repository, for deployment at forge.suizero.xyz.
 
 ## [0.1.3] - 2026-12-12
 
