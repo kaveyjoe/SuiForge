@@ -4,7 +4,7 @@
 
 # SuiForge
 
-### The Sui Fork Testing Framework — Mainnet · Testnet · Devnet
+### The Sui Mainnet & Testnet Fork Testing Framework
 
 **Fork. Execute. Simulate. Verify.**
 
@@ -17,17 +17,17 @@
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](package.json)
 [![ESM](https://img.shields.io/badge/module-ESM-blue.svg)](package.json)
 
-**Real chain state at a pinned checkpoint — mainnet, testnet, or devnet.
+**Real mainnet and testnet state at a pinned checkpoint.
 Real Mysten Move execution. Persistent multi-transaction writes.
 Impersonation, Clock warp, Move publish-on-fork — and a report draft
 that states exactly what your proof of concept proves, and what it
 does not.**
 
-Multi-network since 0.1.2: `network = "mainnet" | "testnet" | "devnet"`
-forks that chain's state end-to-end. Mainnet is the flagship — only
-mainnet carries the GREEN equivalence stamp; testnet/devnet cap at
-YELLOW and prove nothing about mainnet, and devnet is bounded by
-resets and the pinned engine's protocol ceiling (see
+Fork **mainnet or testnet** end-to-end: `network = "mainnet" | "testnet"`
+(devnet also wired, bounded by resets and the pinned engine's protocol
+ceiling). Mainnet is the flagship — only mainnet carries the GREEN
+equivalence stamp; testnet caps at YELLOW and proves nothing about
+mainnet (see
 [Limitations](docs/limitations.md#23-multi-network-bounds-testnetdevnet)).
 
 ```bash
@@ -560,7 +560,7 @@ their owners.
 
 <div align="center">
 
-**SuiForge** — The Sui Fork Testing Framework (mainnet · testnet · devnet)
+**SuiForge** — The Sui Mainnet & Testnet Fork Testing Framework
 
 **Fork. Execute. Simulate. Verify.**
 
