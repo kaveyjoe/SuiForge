@@ -872,7 +872,7 @@ async function lookupObjectTypes(
       // how a non-cap object acquired UpgradeCap type.
       for (let i = 0; i < uniqueIds.length; i += 50) {
         const chunk = uniqueIds.slice(i, i + 50);
-        const res = await core.getObjects({ objectIds: chunk });
+        const res = await core.getObjects({ objectIds: chunk, include: { content: true } });
         const entries = Array.isArray(res?.objects) ? res.objects : [];
         if (entries.length > chunk.length) continue;
         entries.forEach((obj: any, index: number) => {
@@ -894,7 +894,7 @@ async function lookupObjectTypes(
       }
     } else if (typeof core.getObject === 'function') {
       for (const id of uniqueIds) {
-        const res = await core.getObject({ objectId: id });
+        const res = await core.getObject({ objectId: id, include: { content: true } });
         const obj = res?.object ?? res;
         const declared = [obj?.id, obj?.objectId].filter(
           (v) => v !== undefined && v !== null,
