@@ -8,7 +8,7 @@
     "suiforge": "bin/suiforge"
   },
   "bugs": {
-    "url": "https://github.com/kaveyjoe/SuiForge/issues"
+    "url": "https://github.com/suizero/SuiForge/issues"
   },
   "dependencies": {
     "@mysten/sui": "3.1.2"
@@ -80,7 +80,7 @@
     "CONTRIBUTING.md",
     "CODE_OF_CONDUCT.md"
   ],
-  "homepage": "https://github.com/kaveyjoe/SuiForge",
+  "homepage": "https://github.com/suizero/SuiForge",
   "keywords": [
     "sui",
     "mainnet-fork",
@@ -105,7 +105,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/kaveyjoe/SuiForge.git"
+    "url": "git+https://github.com/suizero/SuiForge.git"
   },
   "scripts": {
     "build": "tsc",
