@@ -279,9 +279,9 @@ export async function fetchObjects(
     const objects: [string, FetchedObject][] = [];
     const missing: { objectId: string; error?: string }[] = [];
     const res: any = typeof core.getObjects === 'function'
-      ? await core.getObjects({ objectIds: chunk })
+      ? await core.getObjects({ objectIds: chunk, include: { content: true } })
       : { objects: await Promise.all(chunk.map(async (objectId) => {
-          try { const r = await core.getObject({ objectId }); return r?.object ?? r; }
+          try { const r = await core.getObject({ objectId, include: { content: true } }); return r?.object ?? r; }
           catch (e) { return e instanceof Error ? e : new Error(String(e)); }
         })) };
     // Wave 8 Track 6: a malformed/over-long page is not a partial
