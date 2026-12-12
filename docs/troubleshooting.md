@@ -389,13 +389,13 @@ the package is published, the intended shape is a single npm package
 `./oracle`, `./engine` subpath exports). Until then, treat any registry
 package of that name as not this project.
 
-Requirements: Node.js ≥ 20, network access on first run (engine pull +
+Requirements: Node.js ≥ 22, network access on first run (engine pull +
 lazy mainnet state fetch), no Docker for the engine. A `sui` CLI is
 needed only if you publish Move packages, and then as a compiler only.
 
 ## Does it work on macOS?
 
-The CLI and SDK are Node.js and run anywhere Node ≥ 20 runs. The
+The CLI and SDK are Node.js and run anywhere Node ≥ 22 runs. The
 **engine binary is the constraint**: upstream `sui-fork` ships as a
 Linux ELF (`mysten/sui-tools:mainnet-v1.85.3`; the `-arm64` variant is
 linux/aarch64, still Linux; both arches are digest-pinned). A Linux
