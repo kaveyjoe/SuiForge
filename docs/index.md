@@ -3,8 +3,7 @@
 **SuiForge — The Sui Mainnet & Testnet Fork Testing Framework.**
 **Fork. Execute. Simulate. Verify.**
 
-Open-source developer infrastructure by [SuiZero](https://suizero.xyz),
-built by Bibek Kandel ([@kaveyjoe](https://github.com/kaveyjoe)): real
+Open-source developer infrastructure by [SuiZero](https://suizero.xyz): real
 mainnet state at a pinned checkpoint, real Mysten Move execution,
 persistent local writes, multi-transaction sequences, impersonation of
 any address, and Clock control — for turning a suspected mainnet
@@ -20,7 +19,7 @@ and in the footer of every exported report. SuiForge is an
 execution-and-state fork, not a network fork. "Exact" only ever appears
 with its object — every document below is written against that line.
 
-> **Status:** SuiForge 0.1.3 is the current release line, published on npm as `suiforge`
+> **Status:** SuiForge 0.1.4 is the current release line, published on npm as `suiforge`
 > (`npm install -D suiforge`). The pulled engine binary is
 > Linux (x86-64 or arm64, both digest-pinned) — on macOS, run the fork
 > in a Linux VM/CI or set `SUIFORGE_ENGINE` to a native `sui-fork`

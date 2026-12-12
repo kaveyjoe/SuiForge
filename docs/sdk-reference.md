@@ -1,6 +1,6 @@
 # SuiForge SDK reference
 
-Every public export of the `suiforge` package (0.1.3), grounded in `src/` and
+Every public export of the `suiforge` package (0.1.4), grounded in `src/` and
 the `exports` map in `package.json`. Node ≥20 (Node 24 targeted; `.fork.ts`
 tests need its type stripping). The only runtime dependency is
 `@mysten/sui` 1.45.2.

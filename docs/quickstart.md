@@ -77,7 +77,7 @@ npx suiforge status --json
 ```
 
 From a source checkout instead: `git clone
-https://github.com/kaveyjoe/SuiForge.git && cd SuiForge && npm install &&
+https://github.com/suizero/SuiForge.git && cd SuiForge && npm install &&
 npm run build`, then substitute `node bin/suiforge` for `npx suiforge`.
 
 Notes that matter:

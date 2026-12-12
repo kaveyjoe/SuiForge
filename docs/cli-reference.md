@@ -1,6 +1,6 @@
 # SuiForge CLI reference
 
-`suiforge` 0.1.3 — mainnet-fork testing for Sui.
+`suiforge` 0.1.4 — mainnet-fork testing for Sui.
 
 > Exact state, exact execution — not exact network, time, randomness, or
 > economics.
@@ -79,13 +79,13 @@ command parsing. In JSON mode:
 
 - `suiforge --help`, `suiforge -h`, and `suiforge help` print the synopsis above
   to stdout, exit 0. With `--json` they print
-  `{"ok": true, "version": "0.1.3", "usage": "<synopsis>"}`.
+  `{"ok": true, "version": "0.1.4", "usage": "<synopsis>"}`.
 - **There is no per-command help.** `--help`/`-h` anywhere after a command
   (`suiforge init --help`, `suiforge publish --help`) prints the same global
   synopsis and exits 0 without running the command. This document is the
   per-command reference.
-- `suiforge --version`, `-v`, and `version` print `suiforge 0.1.3`
-  (`{"ok": true, "version": "0.1.3"}` with `--json`), exit 0.
+- `suiforge --version`, `-v`, and `version` print `suiforge 0.1.4`
+  (`{"ok": true, "version": "0.1.4"}` with `--json`), exit 0.
 - No command at all prints the synopsis to stderr, exit 2. An unknown command
   prints `suiforge: unknown command "<cmd>"` plus the synopsis to stderr,
   exit 2.
