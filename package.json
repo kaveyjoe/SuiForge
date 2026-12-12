@@ -16,7 +16,7 @@
   "description": "SuiForge \u2014 The Sui Mainnet & Testnet Fork Testing Framework. Fork. Execute. Simulate. Verify. Exact state and exact execution at a pinned checkpoint: persistent local writes, impersonation, warp, Move publish-on-fork, and submission-ready PoC reports. Not exact network, time, randomness, or economics. ESM-only, Node >=20 (24 recommended).",
   "devDependencies": {
     "@types/node": "^26",
-    "typescript": "^5"
+    "typescript": "^7"
   },
   "engines": {
     "node": ">=20"
