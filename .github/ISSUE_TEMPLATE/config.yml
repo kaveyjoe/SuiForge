@@ -1,13 +1,13 @@
 blank_issues_enabled: false
 contact_links:
   - name: Security vulnerability (private)
-    url: https://github.com/kaveyjoe/SuiForge/security/advisories/new
+    url: https://github.com/suizero/SuiForge/security/advisories/new
     about: >-
       Loopback-guard bypass, real-key exposure, publish writing outside the
       fork, fail-open GREEN stamp, or any other vulnerability. Report
       privately — see SECURITY.md. Never include real keys or mnemonics.
   - name: Questions and usage help
-    url: https://github.com/kaveyjoe/SuiForge/blob/main/docs/quickstart.md
+    url: https://github.com/suizero/SuiForge/blob/main/docs/quickstart.md
     about: >-
       Start with the quickstart, README non-guarantees, and docs/ first.
       Empty enumeration usually means "not seeded", warp does not advance

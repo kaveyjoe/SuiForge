@@ -10,7 +10,7 @@ assignees: ''
 Security-sensitive? A loopback-guard bypass, real-key exposure, publish
 writing outside the fork, or a fail-open GREEN stamp must NOT be filed
 publicly — report privately per SECURITY.md:
-https://github.com/kaveyjoe/SuiForge/security/advisories/new
+https://github.com/suizero/SuiForge/security/advisories/new
 
 Never paste a real private key, mnemonic, or keystore contents.
 -->
