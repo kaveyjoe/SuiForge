@@ -34,8 +34,8 @@ mainnet (see
 npm install -D suiforge
 ```
 
-*SuiForge by [SuiZero](https://suizero.xyz), built by Bibek Kandel
-([@kaveyjoe](https://github.com/kaveyjoe)).*
+*By [SuiZero](https://suizero.xyz).*
+
 
 </div>
 
@@ -568,7 +568,7 @@ their owners.
 
 *Prove it on the fork. Stamp it honestly. Then file it.*
 
-By [SuiZero](https://suizero.xyz) · Built by Bibek Kandel
-([@kaveyjoe](https://github.com/kaveyjoe))
+By [SuiZero](https://suizero.xyz)
+
 
 </div>
