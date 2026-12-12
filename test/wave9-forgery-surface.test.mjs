@@ -89,7 +89,7 @@ test('wave9: currentPhase is getter-only; phase() is the only way to move it', (
   // Entries logged after the failed flip keep the real phase.
   fork.logTaint('warp', 'warp +1s');
   assert.equal(fork.taint.at(-1).phase, 'exploit');
-  assert.ok(fork.journal.some((j) => j.kind === 'phase' && j.detail === 'phase=exploit'));
+  assert.ok(fork.journal.some((j) => j.kind === 'phase' && j.detail === 'phase setup->exploit'));
 });
 
 test('wave9: taint/journal/currentPhase cannot be replaced, deleted, or shadowed', () => {

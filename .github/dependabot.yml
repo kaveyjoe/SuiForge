@@ -1,0 +1,14 @@
+# Keep CI actions and the single runtime dependency from going stale
+# silently. Updates land as PRs and must pass CI like any other change;
+# the pinned sui CLI / engine digests in ci.yml are NOT dependabot-managed
+# (they move only with SUI_COMPILER_PIN / ENGINE_PINS, deliberately).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly

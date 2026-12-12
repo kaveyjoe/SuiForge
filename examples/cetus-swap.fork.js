@@ -182,7 +182,7 @@ export default async (fork, t) => {
   // Second tx against the modified pool: swap half the USDC back to SUI.
   const half = usdcBal / 2n;
   const suiBefore = await fetchBalance(fork, attacker.address, CETUS.sui);
-  const usdcCoins = await selectCoinObjects(fork.client, attacker.address, CETUS.usdc);
+  const usdcCoins = await selectCoinObjects(fork, attacker.address, CETUS.usdc);
   const usdcCoinId = usdcCoins[0].objectId;
   const swap2 = new Transaction();
   const [usdcBalRem, suiBalOut2, receipt2] = swap2.moveCall({

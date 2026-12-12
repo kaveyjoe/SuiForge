@@ -112,6 +112,9 @@ const opContext = new AsyncLocalStorage<OpContext>();
 
 class ForkOpLock {
   private held = false;
+  // Head index into queue (shift() is O(waiters) per release, O(n^2)
+  // for n queued operations — Wave 10). Compacted when drained.
+  private queueHead = 0;
   private readonly queue: Array<{
     fn: () => Promise<unknown>;
     resolve: (v: any) => void;
@@ -155,10 +158,17 @@ class ForkOpLock {
   }
 
   private release(): void {
-    const next = this.queue.shift();
+    const next = this.queue[this.queueHead];
     if (!next) {
+      this.queue.length = 0;
+      this.queueHead = 0;
       this.held = false;
       return;
+    }
+    this.queueHead++;
+    if (this.queueHead >= 1024 && this.queueHead * 2 >= this.queue.length) {
+      this.queue.splice(0, this.queueHead);
+      this.queueHead = 0;
     }
     // Held stays true across the handoff: submissions arriving before
     // the microtask runs queue behind `next`, preserving FIFO.
@@ -190,4 +200,65 @@ export function runForkOperation<T>(
     locks.set(fork, lock);
   }
   return lock.run(fn, reentrant);
+}
+
+// ---------------------------------------------------------------------------
+// Private RPC client registry (Wave 10 SFR-01)
+//
+// Fork#client is a #private field: there is no public `fork.client`
+// read any more, because handing out the live stock client let a PoC
+// execute/read entirely outside Actor.execute — invisible to the
+// journal, taint and stamp, beside an otherwise clean GREEN. SDK-
+// internal modules that legitimately need the client for instrumented
+// paths (Actor.execute, balance/object/dynamic-field reads, Move
+// publish/upgrade gas selection) resolve it through this WeakMap,
+// keyed by the Fork object with a getter so custom-client assignment
+// and stock-client recreation are always seen current. Like the lock
+// WeakMap above, no property/symbol reflection on a Fork reaches it,
+// and this module is not in package.json "exports", so npm consumers
+// cannot import the resolver. The only public raw access left is
+// Fork.rawClient(), which journals + caps the stamp at YELLOW.
+//
+// Foreign fork-shaped objects (plain-object mocks in tests, duck-typed
+// publish/upgrade forks) are not registered: clientOfFork falls back
+// to their own `.client` property (undefined when absent — the caller
+// decides whether that is fatal), and clientOfForkOrClient falls back
+// to `.client ?? itself` for helpers documented as fork-or-client.
+// ---------------------------------------------------------------------------
+
+const forkClients = new WeakMap<object, () => any>();
+
+/** Register a real Fork's private-client getter. SDK-internal only. */
+export function registerForkClient(fork: object, getter: () => any): void {
+  forkClients.set(fork, getter);
+}
+
+/** True when `fork` is a real Fork with a registered private client. */
+export function hasForkClient(fork: unknown): boolean {
+  return (
+    fork !== null &&
+    (typeof fork === 'object' || typeof fork === 'function') &&
+    forkClients.has(fork as object)
+  );
+}
+
+/**
+ * The RPC client behind a Fork-shaped value: a real Fork's #private
+ * client, else a foreign object's own `.client` (possibly undefined).
+ */
+export function clientOfFork(fork: any): any {
+  if (hasForkClient(fork)) return forkClients.get(fork as object)!();
+  return fork?.client;
+}
+
+/**
+ * The RPC client behind a fork-or-client value: a real Fork's
+ * #private client, else `.client` when present, else the value
+ * itself (a bare client/mock passed directly).
+ */
+export function clientOfForkOrClient(forkOrClient: any): any {
+  if (hasForkClient(forkOrClient)) {
+    return forkClients.get(forkOrClient as object)!();
+  }
+  return forkOrClient?.client ?? forkOrClient;
 }

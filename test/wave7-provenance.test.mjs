@@ -11,16 +11,19 @@ import { join } from 'node:path';
 
 const at = '2026-12-11T16:40:02.000Z';
 const taint = [
-  { kind: 'deal', phase: 'setup', detail: 'deal 10000000 MIST 0xwhale -> 0xattacker', at, strategy: 'whale-transfer' },
-  { kind: 'impersonate', phase: 'setup', detail: 'impersonate 0xwhale', at },
-  { kind: 'deal', phase: 'setup', detail: 'deal 1000000000 MIST 0xwhale -> 0xattacker', at, strategy: 'whale-transfer' },
-  { kind: 'warp', phase: 'setup', detail: 'warp +3600s', at },
+  { kind: 'deal', phase: 'setup', detail: 'deal 10000000 MIST 0xwhale -> 0xattacker', at, seq: 0, strategy: 'whale-transfer' },
+  { kind: 'impersonate', phase: 'setup', detail: 'impersonate 0xwhale', at, seq: 2 },
+  { kind: 'deal', phase: 'setup', detail: 'deal 1000000000 MIST 0xwhale -> 0xattacker', at, seq: 3, strategy: 'whale-transfer' },
+  { kind: 'warp', phase: 'setup', detail: 'warp +3600s', at, seq: 4 },
 ];
 const journal = [
-  { kind: 'execute', phase: 'setup', sender: '0xwhale', impersonated: true, digest: 'DealDigest1111111111111111111111111111111', detail: 'sender=0xwhale', at },
-  { kind: 'execute', phase: 'exploit', sender: '0xattacker', impersonated: false, status: 'success', digest: 'ExploitDigest111111111111111111111111111', targets: ['0x2::clock::timestamp_ms'], gasUsed: '1000', detail: 'sender=0xattacker', at },
-  { kind: 'execute', phase: 'exploit', sender: '0xrecipient', impersonated: false, status: 'success', digest: 'ExploitDigest222222222222222222222222222', detail: 'sender=0xrecipient', at },
-  { kind: 'execute', phase: 'exploit', sender: '0xattacker', impersonated: false, status: 'abort', digest: 'ExploitDigest333333333333333333333333333', detail: 'sender=0xattacker status=abort', at },
+  { kind: 'execute', phase: 'setup', sender: '0xwhale', impersonated: true, digest: 'DealDigest1111111111111111111111111111111', detail: 'sender=0xwhale', at, seq: 1 },
+  // SFR-02: a real run journals the phase transition; exploit steps
+  // are corroborated by it, not by their labels alone.
+  { kind: 'phase', phase: 'exploit', detail: 'phase setup->exploit', phaseFrom: 'setup', phaseTo: 'exploit', at, seq: 5 },
+  { kind: 'execute', phase: 'exploit', sender: '0xattacker', impersonated: false, status: 'success', digest: 'ExploitDigest111111111111111111111111111', targets: ['0x2::clock::timestamp_ms'], gasUsed: '1000', detail: 'sender=0xattacker', at, seq: 6 },
+  { kind: 'execute', phase: 'exploit', sender: '0xrecipient', impersonated: false, status: 'success', digest: 'ExploitDigest222222222222222222222222222', detail: 'sender=0xrecipient', at, seq: 7 },
+  { kind: 'execute', phase: 'exploit', sender: '0xattacker', impersonated: false, status: 'abort', digest: 'ExploitDigest333333333333333333333333333', detail: 'sender=0xattacker status=abort', at, seq: 8 },
 ];
 const fresh = { pinnedAt: Date.parse(at) - 60_000, now: Date.parse(at), forkedAtCheckpoint: 354846261 };
 
@@ -43,7 +46,7 @@ test('mint deal wording says supply manufactured', () => {
 });
 
 test('unpinned / unrecorded pin can never be GREEN', () => {
-  const exploitOnly = [{ kind: 'execute', phase: 'exploit', detail: 'drain', at }];
+  const exploitOnly = [{ kind: 'execute', phase: 'exploit', detail: 'drain', at, seq: 9 }];
   assert.equal(computeStamp(exploitOnly, { journal }).color, 'YELLOW');
   assert.equal(computeStamp(exploitOnly, { ...fresh, journal, forkedAtCheckpoint: null }).color, 'YELLOW');
   // Wave 8: the shared journal fixture contains a setup impersonated
@@ -108,7 +111,7 @@ test('readRunRecord rejects newer schema and bad checkpoint', () => {
 
 test('validator-read exploit + journal steps: YELLOW, counted, no false nothing-proven', () => {
   const stamp = computeStamp(
-    [{ kind: 'validator-read', phase: 'exploit', detail: 'validator-read: execute touches 0x5', at }],
+    [{ kind: 'validator-read', phase: 'exploit', detail: 'validator-read: execute touches 0x5', at, seq: 9 }],
     { ...fresh, journal },
   );
   assert.equal(stamp.color, 'YELLOW');

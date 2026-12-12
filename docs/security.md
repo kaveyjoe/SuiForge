@@ -109,7 +109,9 @@ accidents:
 - Publish records go to `.suiforge/Pub.fork.toml` by default. An
   explicit `recordPath` is allowed, but it is **refused before any
   compilation or execution** if it names `Published.toml` (any case),
-  resolves to it through a symlink, or is a hardlink to it — and a
+  resolves to it through a symlink, is a hardlink to it, or is any
+  multi-linked file (another name for the same inode cannot be
+  proven not to be some package's `Published.toml`) — and a
   leaf-symlink record target (including a planted
   `.suiforge/Pub.fork.toml -> ../Published.toml` in a cloned repo) is
   never followed. There is no opt-out; pass `recordPath: null` to skip
@@ -155,10 +157,22 @@ to reinstall the pinned binary, or `SUIFORGE_ENGINE=/path/to/sui-fork`
 to explicitly trust a file you named.
 
 Explicit/`$SUIFORGE_ENGINE` binaries are user-named and trusted as-is
-(native builds, locally built engines); their sha256 and source are
-recorded in `state.json` and run records so a report never quotes the
-pin for a non-pin binary, and `$SUIFORGE_ENGINE_SHA256` can pin one in
-CI. The spawned engine also receives an environment allowlist
+(native builds, locally built engines) — explicitly labelled
+**untrusted-by-pin** (`trust: 'untrusted-by-pin'` on the resolved
+binary, `engineBinaryTrust` in the run record, a warning block and
+`trust=untrusted-by-pin` row in the report): trusted because you
+named it, never because the pin vouches for it. An untrusted-by-pin
+binary caps the stamp at YELLOW (never GREEN), as does an unknown or
+malformed pin status; report regeneration re-derives the label from
+source/sha256/pinned and cross-checks the sha256 against the
+compile-time pins, so a record claiming `pinned` over a non-pin
+digest grades untrusted-by-pin/YELLOW, and `writeRunRecord` refuses
+to persist such a claim. On attach, the currently resolved binary is
+claimed in the record only when a belonging `state.json` records the
+same sha256 — otherwise the running engine is unknown and labelled
+untrusted-by-pin. Their sha256 and source are recorded in
+`state.json` and run records so a report never quotes the pin for a
+non-pin binary, and `$SUIFORGE_ENGINE_SHA256` can pin one in CI. The spawned engine also receives an environment allowlist
 (`PATH`, `HOME`, locale, `RUST_*`, proxy/CA vars), never your whole
 shell environment.
 
@@ -178,9 +192,16 @@ portably (a shebang interpreter re-opens the path), so they exec by
 path after a synchronous identity recheck with no await before spawn;
 and in-place modification of the verified inode itself remains
 possible for a writer who already has write access to the binary.
-That writer is the same uid (or root) under the ambient gate's
-ownership/writability checks — someone who could ptrace the process
-anyway. The planted-checkout, replaced-after-pull, and other-user
+The exec gate therefore refuses — for every source, explicit/env
+included — a group/other-writable binary, a binary owned by neither
+your uid nor root, and (exec-by-path fallback) a parent directory
+another user can rename entries in (sticky-bit directories such as
+`/tmp` are exempt: only the owner can rename there). Copy a
+user-named binary into a directory only you can write and
+`chmod go-w` it, or pull the pinned engine. The remaining writer is
+the same uid (or root) — someone who could ptrace the process
+anyway; POSIX ACLs and ancestors above the parent directory are not
+checked, and Windows mode bits carry no such meaning. The planted-checkout, replaced-after-pull, and other-user
 replacement cases are closed. `suiforge doctor` reports the binary's
 source, sha256, and pin match (or the refusal); the programmatic
 `checkEngineHealth` board additionally reports format/arch and
@@ -218,17 +239,101 @@ report marks them **unverified-legacy**: their contents cannot be
 checked for post-run edits.
 
 Honest boundary: this is tamper-**evidence**, not authenticity.
-There is no signing key, so anyone can forge a wholly new record
+Unsigned, anyone can forge a wholly new record
 with a self-consistent chain and digest, and downgrading a v2
 record to a legacy-looking one (schema version edited down, chain
 removed) is caught only by the unverified-legacy marking, not
 prevented. Verification detects edits made after the digest was
+There is no signing key, so anyone can forge a wholly new record
+with a self-consistent chain and digest. Downgrading a v2 record
+removed) is detected and fails closed RED while the record still
+claims a suiforge version that always writes v2+chain (>= 0.1.2);
+stripping that version claim too is indistinguishable from a
+genuine pre-v2 record and is caught only by the unverified-legacy
+marking, not prevented. Verification detects edits made after the digest was
 computed only against a digest/head the reviewer trusts out-of-band
 — quoted in the original report, a commit, or a submission. It
 never proves the run happened. Reviewers who care should compare
 the digest printed in the report against such a trusted copy.
 
+## Rail 6: optional Ed25519 record signing (authenticity)
+
+The hash-chain above is tamper-evidence, not authenticity: unsigned,
+anyone can forge a wholly new self-consistent record (verified
+against 0.1.2 — a fabricated record written with `writeRunRecord`
+reads back `verified`). Signing closes that gap when a reviewer
+needs to know *who* attested to a record. It is **optional and
+additive within schema v2**: no key configured = unsigned record,
+valid exactly as before, labelled **unsigned** in every report and
+CLI summary. Unsigned is never silently upgraded, and a
+configured-but-broken key fails before the run/record is written —
+never a silent unsigned fallback.
+
+With a key, `writeRunRecord` (and CLI `test`/`run`) adds a
+`signature` block: Ed25519 over the canonical serialization of the
+whole record except the signature block — integrity chain and
+record digest included — plus signer metadata (algorithm, version,
+public key, fingerprint, `signedAt`), domain-separated as
+`suiforge:run-record-signature:v1`. The record carries the public
+key (SPKI DER, base64), the signature (base64), and the signer
+**fingerprint** (sha256 of the SPKI DER, hex). The private key is
+never stored in the record/report, logged, or echoed in errors.
+`readRunRecord` and report regeneration verify a present signature
+and fail closed (refusal / RED + signature-failure watermark) on
+any post-signing edit — including an edit whose hash-chain was
+recomputed self-consistently, which is exactly the forgery the
+chain alone cannot catch. Caller-supplied signature blocks are
+stripped at write, never trusted.
+
+Key sources (exactly one; unencrypted PKCS#8 PEM or base64 DER):
+
+- CLI: `SUIFORGE_SIGNING_KEY_PATH=/path/to/key.pem` (key file), or
+  `SUIFORGE_SIGNING_KEY_ENV=NAME` where `NAME` is another env var
+  holding the key (CI secret; literal `\n` PEM escapes accepted).
+  Both set is an error.
+- API (`suiforge/report`): `writeRunRecord(dir, rec, { signingKey |
+  signingKeyPath | signingKeyEnv })`, plus `signRunRecord`,
+  `verifyRecordSignature`, `signerFingerprint`,
+  `recordSigningOptionsFromEnv`.
+
+### CI attestation guidance
+
+1. Generate a dedicated Ed25519 key per signing identity (repo /
+   release line), never a personal or chain key:
+   `openssl genpkey -algorithm ed25519 -out suiforge-signing.key`,
+   `chmod 600`. Store it only in the CI secret store; inject as a
+   file (`SUIFORGE_SIGNING_KEY_PATH`) or secret env var
+   (`SUIFORGE_SIGNING_KEY_ENV`). Never commit it, print it, or pass
+   it on a command line.
+2. **Pin the fingerprint out-of-band** — a repo variable, release
+   notes, or the submission itself, obtained through a channel the
+   record author cannot rewrite. Verification against the embedded
+   public key alone proves only that *some* key signed; a forged
+   record re-signed with an attacker's key verifies embedded and
+   fails only against the pinned fingerprint.
+3. Verify in a separate job/step that does **not** hold the private
+   key, with policy enforced:
+   `SUIFORGE_REQUIRE_SIGNED_RECORD=1
+   SUIFORGE_EXPECTED_SIGNER_FINGERPRINT=<pinned hex> suiforge report`
+   (or `readRunRecord(path, { requireSigned: true,
+   expectedFingerprint })`). Requiring a signature is what catches
+   signature stripping (downgrade to unsigned); without a policy,
+   unsigned remains valid-by-design for local runs.
+4. Rotate by generating a new key and updating the pinned
+   fingerprint through the same out-of-band channel; treat any
+   record signed by a retired/compromised fingerprint as unsigned.
+   There is no revocation list or transparency log — the pin *is*
+   the trust root, so protect its update path like a release key.
+5. Honest boundary: a verified signature proves the key holder
+   signed this exact record. It does not prove the run happened as
+   recorded, the CI machine was honest, the key was uncompromised,
+   or `signedAt` is trusted time (signer-asserted; no timestamp
+   authority). Signing attests to the record, not to mainnet
+   exploitability — the stamp and fidelity footer still govern
+   that claim.
+
 ## Rail 5: seed manifest vs actual state
+## Rail 6: seed manifest vs actual state
 
 Seeds are a boot-time claim, not proof. On a fresh boot (owned
 `createFork`, CLI `suiforge start`; adopted/resumed forks are exempt
@@ -305,10 +410,15 @@ disclosed, never silent:
   `custom-client` entry caps the stamp even if a record claims
   `customClientUsed: false` — journal evidence wins over the flag.
 
-Reading `fork.client` and calling it directly (stock or custom) also
-bypasses journal and stamp entirely: raw-client executes/reads are
-invisible to the taint log. Use `Actor.execute` for anything the
-report should claim.
+The client itself is private (SFR-01): `fork.client` is write-only
+(reading it is `undefined`), so there is no silent raw path around
+`Actor.execute`. The disclosed escape hatch `fork.rawClient()`
+returns the live client but is journal-logged (`raw-client`),
+latched (`rawClientUsed`/`customClientUsed`), disclosed in the
+report, and caps the stamp at YELLOW. Use the instrumented reads
+(`fork.balance(s)`/`getObject(s)`/`ownedObjects`/`coins`/`gasCoins`/
+`listDynamicFields`/`balanceProxy`) and `Actor.execute` for anything
+the report should claim as GREEN.
 
 **PoC code runs in-process, unsandboxed — the stamp is not proof
 against a malicious PoC author.** The runner `import()`s fork tests
@@ -317,7 +427,8 @@ deliberate (PoCs build `Transaction`s, call arbitrary `fork.*`
 helpers, publish packages), and it means a PoC is arbitrary Node.js
 with your filesystem, network and credentials. Frozen taint/journal
 views stop casual history-rewriting (`fork.taint.length = 0` throws);
-they cannot stop in-process code that uses the raw client, calls the
+they cannot stop in-process code that uses `fork.rawClient()`
+(journalled/YELLOW, but still raw), calls the
 public journal APIs, or simply writes its own record. There is no
 worker/child-process isolation mode: a child process under the same
 user would give crash isolation only — same filesystem, same network,

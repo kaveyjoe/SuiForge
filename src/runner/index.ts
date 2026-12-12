@@ -116,8 +116,10 @@ export interface TestHelpers {
   expectEvent(result: any, typeIncludes: string): any;
   /**
    * Assert an exact balance (smallest unit) for a coin type. Delegates
-   * to the SDK's expectBalance when importable; falls back to
-   * listBalances/getAllBalances via `fork.client`. The bound-fork form
+   * to the SDK's expectBalance when importable (a real Fork's client
+   * is private — SFR-01); falls back to fork.balance(), then to
+   * listBalances/getAllBalances on a plain-object fork's client. The
+   * bound-fork form
    * `t.expectBalance(address, coinType, expected)` also works inside
    * runForkTests / createTestHelpers(fork).
    */
@@ -133,8 +135,9 @@ export interface TestHelpers {
     expected: bigint | number | string,
   ): Promise<void>;
   /**
-   * Fetch an object by id via `fork.client` (core.getObject, then
-   * getObject/getObjects) and assert `predicate` holds: a function
+   * Fetch an object by id via the fork's instrumented getObject()
+   * read (plain-object forks: their client's getObject/getObjects)
+   * and assert `predicate` holds: a function
    * `(obj) => boolean`, or an expected-subset object matched deeply.
    * Returns the fetched (unwrapped) object.
    */
@@ -321,9 +324,11 @@ function toExpectedBigInt(expected: bigint | number | string): bigint {
 }
 
 /**
- * Balance fallback when the SDK helper is unavailable (or the client only
- * exposes listBalances): page through listBalances/getAllBalances on
- * fork.client (core first, then top-level). Missing entry means 0 — but
+ * Balance fallback when the SDK helper is unavailable: a real Fork
+ * answers via its instrumented balance() read (its client is private,
+ * SFR-01); a plain-object fork pages through listBalances/
+ * getAllBalances on its client (core first, then top-level). Missing
+ * entry means 0 — but
  * reads are seed-bounded on the fork: an unseeded address reads empty.
  * Duplicate semantics match SDK fetchBalance / BalanceProxy exactly: a
  * balance enumeration carries at most one entry per coin type (each is
@@ -336,6 +341,17 @@ async function expectBalanceViaClient(
   coinType: string,
   expected: bigint,
 ): Promise<void> {
+  if (typeof fork?.balance === 'function') {
+    const total = BigInt(await fork.balance(address, coinType));
+    if (total !== expected) {
+      throw new Error(
+        `SuiForge expectBalance: ${address} ${normalizeCoinTypeLocal(coinType)} ` +
+          `expected ${expected}, got ${total} (balance reads are ` +
+          'seed-bounded on the fork: an unseeded address reads empty, not zero)',
+      );
+    }
+    return;
+  }
   const client = fork?.client ?? fork;
   const core = client?.core ?? client;
   const listBalances =
@@ -353,10 +369,13 @@ async function expectBalanceViaClient(
   const fetchPage = listBalances ?? getAllBalances;
   if (!fetchPage) {
     throw new Error(
-      'expectBalance: SDK helper unavailable and fork.client exposes ' +
-        'neither listBalances nor getAllBalances',
+      'expectBalance: SDK helper unavailable and the fork exposes ' +
+        'neither balance() nor listBalances/getAllBalances',
     );
   }
+  // STATE_COMPLETENESS: same warn/strict semantics as SDK expectBalance
+  // (this fallback bypasses it). Throws in strict mode.
+  fork?.noteBalanceAssertion?.(address);
   const wanted = normalizeCoinTypeLocal(coinType);
   let total = 0n;
   const seenTypes = new Set<string>();
@@ -467,8 +486,11 @@ async function expectBalanceImpl(
   sdk: SdkHelpers | null | undefined,
 ): Promise<void> {
   const wanted = toExpectedBigInt(expected);
-  // A listBalances-only client goes straight to the fallback below;
-  // both paths now enforce identical strict pagination semantics.
+  // A listBalances-only plain-object client goes straight to the
+  // fallback below (it does not normalize addresses the SDK way);
+  // a real Fork exposes no client at all (private, SFR-01), so
+  // hasList/hasGetAll are both false and the SDK path — which
+  // resolves the private client internally — is taken.
   const client = fork?.client ?? fork;
   const core = client?.core ?? client;
   const hasGetAll =
@@ -507,24 +529,34 @@ function isSubset(actual: any, expected: any): boolean {
 }
 
 async function fetchObject(fork: any, id: string): Promise<any> {
-  const client = fork?.client ?? fork;
-  const core = client?.core ?? client;
   let res: any;
-  if (typeof core?.getObject === 'function') {
-    res = await core.getObject({ objectId: id });
-  } else if (typeof client?.getObject === 'function') {
-    res = await client.getObject({ objectId: id });
-  } else if (typeof core?.getObjects === 'function') {
-    res = await core.getObjects({ objectIds: [id] });
-    res = Array.isArray(res?.objects) ? res.objects[0] : res;
-    if (res instanceof Error) throw res;
-  } else if (typeof fork?.getObject === 'function') {
+  if (typeof fork?.getObject === 'function' && typeof fork?.balance === 'function') {
+    // Real Fork instrumented read (client is private, SFR-01).
+    // FetchedObject.raw is the client-shaped object predicates were
+    // written against; a plain-object fork's getObject may return the
+    // object directly.
     res = await fork.getObject(id);
+    res = res?.raw ?? res;
   } else {
-    throw new Error(
-      'expectObject: fork.client exposes neither core.getObject, ' +
-        'getObject nor core.getObjects',
-    );
+    const client = fork?.client ?? fork;
+    const core = client?.core ?? client;
+    if (typeof core?.getObject === 'function') {
+      res = await core.getObject({ objectId: id });
+    } else if (typeof client?.getObject === 'function') {
+      res = await client.getObject({ objectId: id });
+    } else if (typeof core?.getObjects === 'function') {
+      res = await core.getObjects({ objectIds: [id] });
+      res = Array.isArray(res?.objects) ? res.objects[0] : res;
+      if (res instanceof Error) throw res;
+    } else if (typeof fork?.getObject === 'function') {
+      res = await fork.getObject(id);
+      res = res?.raw ?? res;
+    } else {
+      throw new Error(
+        'expectObject: fork exposes neither getObject() nor a client ' +
+          'with core.getObject, getObject or core.getObjects',
+      );
+    }
   }
   const obj =
     res && typeof res === 'object' && 'object' in res
@@ -561,7 +593,14 @@ async function expectObjectImpl(
   id: string,
   predicate: ObjectPredicate,
 ): Promise<any> {
-  const obj = await fetchObject(fork, id);
+  let obj: any;
+  try {
+    obj = await fetchObject(fork, id);
+  } catch (err) {
+    // STATE_COMPLETENESS: missing-object read tracked on the fork.
+    try { fork?.noteObjectReadMissing?.(id); } catch { /* tracking only */ }
+    throw err;
+  }
   let ok: boolean;
   if (typeof predicate === 'function') {
     try {

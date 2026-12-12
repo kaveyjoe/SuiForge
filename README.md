@@ -495,7 +495,8 @@ Start at [docs/index.md](docs/index.md).
 | [Cheatcodes](docs/cheatcodes.md) | Foundry mapping and honest differences |
 | [Configuration](docs/configuration.md) | `suiforge.toml`, seeding, environment variables |
 | [Fidelity](docs/fidelity.md) | Guarantees, non-guarantees, coverage matrix |
-| [Limitations](docs/limitations.md) | The 12 hard limits, and what each means for your PoC |
+| [Limitations](docs/limitations.md) | The 23 hard limits, and what each means for your PoC |
+| [Performance](docs/performance.md) | Measured scaling at 10k journal entries / seeds, benchmark harnesses, performance bounds |
 | [Security](docs/security.md) | Loopback rails, key hygiene, replay footgun |
 | [Architecture](docs/architecture.md) | Engine boundary, taint, stamp, report pipeline |
 | [Troubleshooting](docs/troubleshooting.md) | Empty reads, stale oracles, engine problems, FAQ |

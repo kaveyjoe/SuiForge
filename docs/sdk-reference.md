@@ -1,6 +1,6 @@
 # SuiForge SDK reference
 
-Every public export of the `suiforge` package (0.1.2), grounded in `src/` and
+Every public export of the `suiforge` package (0.1.3), grounded in `src/` and
 the `exports` map in `package.json`. Node ≥20 (Node 24 targeted; `.fork.ts`
 tests need its type stripping). The only runtime dependency is
 `@mysten/sui` 1.45.2.
@@ -127,8 +127,10 @@ Network helpers are exported: `NETWORKS`, `assertNetwork`,
 class Fork {
   constructor(opts: ForkOptions)
   readonly rpcUrl: string
-  client: any                 // stock SuiGrpcClient unless custom (below)
-  readonly customClientUsed: boolean    // latched: any custom client this run
+  set client(next: any)       // WRITE-ONLY custom-client install; read is undefined
+  rawClient(reason?: string): any  // disclosed raw access: journalled, YELLOW cap
+  readonly rawClientUsed: boolean       // latched: rawClient() used this run
+  readonly customClientUsed: boolean    // latched: any custom/raw client this run
   readonly customClientActive: boolean  // currently installed client is custom
   engine: Engine | null       // null in attach mode
   readonly taint: readonly TaintEntry[]     // frozen snapshot copy per read
@@ -172,7 +174,24 @@ latched on `fork.customClientUsed`, written to the run record as
 stamp at YELLOW** because its digests/balances are client-asserted, not
 engine-verified. Executes through it carry `customClient: true` in the
 journal. Omit `client` (stock loopback client) for a GREEN-eligible
-run. Calling `fork.client` directly bypasses journal/stamp either way.
+run.
+
+**The RPC client is private (SFR-01).** There is no `fork.client`
+read — it is `undefined`; assignment is the write-only custom-client
+install above. Handing out the live stock client let PoCs
+execute/read outside `Actor.execute`, invisible to journal/taint/
+stamp beside a clean GREEN. Use the instrumented reads —
+`fork.balance` / `fork.balances` / `fork.getObject` /
+`fork.getObjects` / `fork.ownedObjects` / `fork.coins` /
+`fork.gasCoins` / `fork.listDynamicFields` / `fork.getDynamicField` /
+`fork.balanceProxy` / `fork.status` — and `Actor.execute` for
+execution. Helpers `selectCoinObjects` / `selectGasCoins` /
+`fetchObjects` / `fetchBalance` / `fetchAllBalances` /
+`listDynamicFields` take the `Fork` itself. The one raw escape hatch,
+`fork.rawClient(reason?)`, returns the live client for reads SuiForge
+does not instrument, but every call is journal-logged as kind
+`raw-client` (`customClient: true`), latched on `fork.rawClientUsed`
+(and `customClientUsed`), and **caps the stamp at YELLOW**.
 See [security.md](security.md#trust-boundary-custom-rpc-clients-and-in-process-pocs).
 
 #### `fork.phase(p)`
@@ -181,10 +200,15 @@ See [security.md](security.md#trust-boundary-custom-rpc-clients-and-in-process-p
 phase(p: 'setup' | 'exploit'): void
 ```
 
-Sets the phase subsequent taint entries are recorded under; journal-logged.
-Throws `Error` for any other value. Starts at `'setup'`; there is no
-automatic switching — tagging is the author's claim. Synchronous and
-unlocked: it relabels only future submissions (see operation lock below).
+Sets the phase subsequent entries are recorded under. Every actual
+transition is journalled immutably (`kind: 'phase'`, `phaseFrom`/
+`phaseTo`); a redundant call journals nothing. Throws `Error` for any
+other value. Starts at `'setup'`; there is no automatic switching —
+tagging is the author's claim. Synchronous and unlocked: it relabels
+only future submissions (see operation lock below). Entries are
+stamped with `phaseSeq`; `logTaint`/`logJournal` throw on a phase
+that does not match the current phase, and only `fork.phase()` may
+journal a transition.
 
 #### Operation lock (concurrency semantics)
 
@@ -242,6 +266,35 @@ no magic minting. The funding `deal` is taint-logged under the current phase;
 the ephemeral actor's own `execute()` is **not** taint-logged as `execute`
 (it spends only funds dealt to a fresh address — the permissionless sequence
 a report must show).
+
+#### `fork.signedEphemeral(amountMist?)` / `fork.signedActor(keypair)`
+
+```ts
+signedEphemeral(amountMist?: bigint | number): Promise<Actor> // signed === true
+signedActor(keypair: Ed25519Keypair): Actor                    // signed === true
+```
+
+Real Ed25519 keypair actors. `execute()` signs the exact tx bytes
+(verified locally before submission) and submits the signature to the
+fork RPC — **real-signed-tx** tier, the highest sender-consent
+evidence; empty-signature impersonation is never used, and
+other-sender/sponsored bytes are refused rather than downgraded.
+`signedEphemeral` generates a fresh keypair and funds it via `deal()`
+from the whale (setup taint, like `ephemeral()`; the generated secret
+is held only inside the actor and never journalled).
+`signedActor(keypair)` registers a keypair the author holds (fresh or
+already-funded; no funding, no taint). Replay fence: Sui txs carry no
+chain-id, so a signed fork tx is replayable on the forked network —
+never sign fork bytes with a key holding real funds unless the tx is
+exactly one you would submit there.
+
+Execution tiers (journalled on every execute, enforced in the stamp,
+tabulated in reports): `asserted-sender-impersonation` (`fork.as()`,
+empty signatures, consent manufactured — never permissionless, never
+GREEN-eligible), `fresh-attacker-controlled` (ephemeral, owned-object
+inputs), `permissionless-entry` (ephemeral, shared/system inputs
+only), `real-signed-tx` (signed actors). GREEN is eligible only for
+the last three.
 
 #### `fork.deal(address, amountMist, opts?)`
 
@@ -358,7 +411,25 @@ balance(address: string, coinType?: string): Promise<bigint>
 Balance of one coin type (default SUI) via `fetchBalance` (below).
 Seed-bounded: an unseeded address reads empty, not zero-rich. For a
 seed-guarded read that throws instead of returning a false zero, use
-`suiforge/proxy`.
+`fork.balanceProxy(seedAddresses)` (or `suiforge/proxy` over your own
+client).
+
+#### Instrumented reads: `fork.balances` / `getObject(s)` / `ownedObjects` / `coins` / `gasCoins` / `balanceProxy`
+
+```ts
+balances(address: string): Promise<{ coinType: string; balance: bigint }[]>
+getObjects(objectIds: string[]): Promise<FetchObjectsResult>  // {objects: Map, missing}
+getObject(objectId: string): Promise<FetchedObject>  // throws when missing; .raw = client shape
+ownedObjects(address: string, opts?: { type?: string; limit?: number; cursor?: string | null }): Promise<any>
+coins(address: string, coinType: string, opts?: { limit?: number }): Promise<GasCoin[]>
+gasCoins(address: string, opts?: { limit?: number }): Promise<GasCoin[]>
+balanceProxy(opts?: BalanceProxyOptions | Iterable<string>): BalanceProxy
+```
+
+Pure reads (no journal/taint/stamp effect), seed-bounded like every
+fork read. These replace the removed `fork.client.core.*` reads;
+`fetchAllBalances(fork, address)` is the standalone form of
+`fork.balances`.
 
 #### `fork.snapshot()` / `fork.revert(id)`
 
@@ -555,10 +626,10 @@ distinct `Coin<T>` *objects* (e.g. `selectCoinObjects` totals, the
 proxy's `getOwnedObjects` fallback), where each object is a part of a
 total — never for balance-enumeration entries.
 
-#### `selectGasCoins(client, address, opts?)`
+#### `selectGasCoins(forkOrClient, address, opts?)`
 
 ```ts
-function selectGasCoins(client: any, address: string,
+function selectGasCoins(forkOrClient: any, address: string,  // pass the Fork (or a bare client)
                         opts?: { limit?: number }): Promise<GasCoin[]>
 
 interface GasCoin { objectId: string; version: string; digest: string; balance: bigint }
@@ -570,9 +641,10 @@ BCS content, sorted largest-first (ties by object id). Pages up to 20×50
 objects. Seed-bounded: an unseeded address enumerates silently empty.
 Incomplete/malformed pagination, foreign-owned or conflicting-duplicate
 coins, and undecodable balances **throw** — never a partial list. Throws
-if `client.core.getOwnedObjects` is unavailable.
+if the `getOwnedObjects` read is unavailable. `fork.gasCoins(address)` /
+`fork.coins(address, coinType)` are the method forms.
 
-#### `selectCoinObjects(client, address, coinType, opts?)`
+#### `selectCoinObjects(forkOrClient, address, coinType, opts?)`
 
 Same enumeration as `selectGasCoins` for an arbitrary `Coin<T>` type,
 with the same fail-closed pagination/ownership semantics.
@@ -659,16 +731,20 @@ interface JournalEntry {
 }
 ```
 
-`MainnetRefusalError` and `ForkStatus` are re-exported from `suiforge/engine`
-(see below).
+`MainnetRefusalError`, `EngineTrustError`, `ForkStatus`, `BinarySource`,
+and `ResolvedBinary` are re-exported from `suiforge/engine` (see below).
+`FAUCET_URLS` maps testnet/devnet to their faucet URLs (mainnet has
+none — there is no default whale on any network).
 
 ### Impact assertions
 
 Drain / freeze / brick claims, measured exactly in bigint. All failures
-throw `ImpactAssertionError` (or `TypeError` for malformed inputs). Only the
-functions below are re-exported from `suiforge`; newer helpers in
-`src/sdk/impact.ts` (balance-delta/gain/loss and works assertions) are not
-package exports.
+throw `ImpactAssertionError` (or `TypeError` for malformed inputs). All
+helpers below are re-exported from `suiforge`, including the
+balance-delta/gain/loss assertions (`expectBalanceDelta`,
+`expectBalanceDeltaBy`, `expectBalanceGain`, `expectBalanceGainBy`,
+`expectBalanceLoss`, `expectBalanceLossBy`), `expectWorks`,
+`toSignedDelta`, and `drainedPct`.
 
 ```ts
 type BalanceLike = bigint | number | string
@@ -853,6 +929,34 @@ cannot be parsed never degrades into an empty, clean-looking one.
 denylist-read, bridge-read`;
 `execute` is the permissionless path and `snapshot`/`revert` are housekeeping.
 
+### Object and seed helpers
+
+- `fetchObjects(forkOrClient, objectIds): Promise<FetchObjectsResult>` —
+  fetch by id through `client.core.getObjects`, chunked at 50 with
+  bounded concurrency (8 chunks in flight, merged in chunk order).
+  Missing/error/mismatched-identity entries land in `missing`, never
+  silently dropped; a malformed chunk page throws.
+- `verifySeededObjects(forkOrClient, seedObjects, expected?)` — verify
+  seeded objects against actual fork state (presence, well-formed
+  version/digest, expected pin refs when supplied); throws
+  `SeedIntegrityError` listing every problem. This is what `createFork`
+  runs at boot and `fork.verifySeedObjects` runs on demand.
+- `normalizeObjectId(id)`, `parseObjectOwner(owner)`,
+  `objectContentBytes(obj)`, `contentUidOffset(content, objectId)` —
+  id/owner/content decoding helpers. Types: `FetchedObject`,
+  `FetchObjectsResult`, `ObjectOwnerInfo`, `ExpectedSeedObjectRef`,
+  `VerifiedSeedObject`, `SeedIntegrityProblem`.
+- `listDynamicFields(fork, parentId, opts?)` /
+  `getDynamicField(fork, parentId, name)` /
+  `dynamicFieldClosure(fork, rootIds, opts?)` — standalone forms of the
+  `Fork` dynamic-field methods; `DYNAMIC_FIELD_SEED_WARNING` is the
+  standing enumeration caveat they return in `warnings`.
+- `detectFidelitySignals(data)` / `provenanceFromTxData(data)` /
+  `provenanceFromResult(result)` — extract fidelity signals
+  (randomness/system/epoch/deny-list/bridge touches) and execution
+  provenance from raw tx data/results; this is what `Actor.execute`
+  auto-journals.
+
 ---
 
 ## `suiforge/test` — test runner
@@ -968,8 +1072,8 @@ forms. `TestHelpers`:
 | `t.assertEqual` | `<T>(actual, expected, message?) => void` | Deep-strict equality (bigint-safe); throws showing both values. |
 | `t.expectAbort` | `(p \| (() => p), code?) => Promise<unknown>` | Like SDK `expectAbort`, but also accepts a thunk. Resolves with the caught error / abort result. |
 | `t.expectEvent` | `(result, typeIncludes) => any` | Synchronous; same semantics as SDK `expectEvent`. |
-| `t.expectBalance` | `(fork, address, coinType, expected) => Promise<void>` or bound `(address, coinType, expected)` | Exact balance; `expected` is `bigint \| number \| string`. Delegates to SDK `expectBalance` when importable, else reads `listBalances`/`getAllBalances` via `fork.client`. Duplicate coin-type entries in the enumeration throw (never summed) on both paths, exactly as in SDK `fetchBalance`. Seed-bounded like every balance read. |
-| `t.expectObject` | `(fork, id, predicate) => Promise<any>` or bound `(id, predicate)` | Fetch an object by id via `fork.client` and assert `predicate` holds: a function `(obj) => boolean \| Promise<boolean>`, or an expected-subset object matched deeply (`ObjectPredicate`). Returns the fetched object. |
+| `t.expectBalance` | `(fork, address, coinType, expected) => Promise<void>` or bound `(address, coinType, expected)` | Exact balance; `expected` is `bigint \| number \| string`. Delegates to SDK `expectBalance` when importable, else reads via `fork.balance()` (plain-object forks: their client's `listBalances`/`getAllBalances`). Duplicate coin-type entries in the enumeration throw (never summed) on both paths, exactly as in SDK `fetchBalance`. Seed-bounded like every balance read. |
+| `t.expectObject` | `(fork, id, predicate) => Promise<any>` or bound `(id, predicate)` | Fetch an object by id via `fork.getObject()` and assert `predicate` holds: a function `(obj) => boolean \| Promise<boolean>`, or an expected-subset object matched deeply (`ObjectPredicate`). Returns the fetched object. |
 
 ### `formatResults(results)`
 
@@ -1126,7 +1230,7 @@ interface MoveCallSpec {
   object from the fork and return the right fully-resolved argument for
   offline PTB building: `tx.sharedObjectRef` (with `initialSharedVersion`,
   `mutable` defaulting **true**) for shared objects, `tx.objectRef`
-  (version+digest) otherwise. Throws when `fork.client.core.getObjects` is
+  (version+digest) otherwise. Throws when the fork's `getObjects` read is
   unavailable or the object is not found (seed it at fork start if it is a
   mainnet object).
 - `clockArg(tx): any` — argument for the real Clock (`0x6`): shared ref,
@@ -1378,8 +1482,11 @@ interface Stamp {
   color: StampColor
   reasons: string[]   // one per trigger, deduped with (×N); empty for GREEN
   summary: string
+  network?: 'mainnet' | 'testnet' | 'devnet'  // when supplied and valid
   counts?: { setupCheatcodes: number; exploitSteps: number;
              exploitDigests: string[] }
+  scope?: 'aggregate' | 'per-test'  // absent on legacy whole-journal stamps
+  perTest?: PerTestStamp[]         // aggregate stamps with provenance only
 }
 interface TaintEntry {           // stamp's wider view
   kind: 'impersonate' | 'warp' | 'deal' | 'advance' | 'snapshot' | 'revert'
@@ -1396,6 +1503,17 @@ interface StampOptions {
   checkpointAgeMs?: number     // checkpoint's own age; staler source wins
   journal?: readonly StampJournalEntry[] | null // structured executions
   forkedAtCheckpoint?: number | null // actual pin; absent/0 = unverified
+  pinnedCheckpoint?: number | null   // claimed pin; mismatch = YELLOW
+  requestedCheckpoint?: number | null // config pin; fork elsewhere = YELLOW
+  seedManifestVerified?: boolean | null // explicit false/null = YELLOW
+  engineBinaryPinned?: boolean | null   // explicit false = YELLOW
+  network?: string | null      // non-mainnet caps at YELLOW; invalid =
+                               // unknown-network YELLOW; omit = legacy call
+  attached?: boolean | null    // true = attached fork, YELLOW cap
+  provenance?: readonly TestProvenance[] | null // per-test slices ->
+                               // aggregate stamp with perTest stamps
+  customClientUsed?: boolean | null // true = client-asserted evidence,
+                               // YELLOW cap (journal evidence also caps)
 }
 const DEFAULT_STALE_AFTER_MS: number  // 86_400_000
 const STAMP_SUMMARIES: Record<StampColor, string>
@@ -1427,6 +1545,18 @@ const STAMP_SUMMARIES: Record<StampColor, string>
 - `formatStamp(stamp): string` — `🟢 GREEN — <summary>` plus indented
   reason lines. Fail-closed: an unknown colour renders RED, never green,
   and a GREEN stamp carrying downgrade reasons renders YELLOW.
+- `computePerTestStamps(taint, journal, provenance, opts?)` — stamp each
+  test from its own journal/taint slice; malformed/overlapping
+  provenance fails closed to at most YELLOW for that test. Returns
+  `{ perTest, problems }`. `computeStamp` with `opts.provenance` wraps
+  this into the aggregate stamp.
+- `stampOptionsForPin(pinTimestampMs, judgedAtMs): StampOptions` — the
+  shared stale-pin judging options (unknown pin time fails closed to
+  `pinnedAt: null`), so CLI record writing and report regeneration
+  cannot disagree.
+- `privilegedMarkerKinds(detail): string[]` — taint kinds carried by a
+  detail string, in the stamp's marker vocabulary (the report
+  watermark uses exactly this set).
 
 ---
 
@@ -1434,21 +1564,46 @@ const STAMP_SUMMARIES: Record<StampColor, string>
 
 ```js
 import {
-  writeRunRecord, readRunRecord, generateReport,
+  writeRunRecord, readRunRecord, generateReport, validateRunRecord,
   computeRecordIntegrity, verifyRecordIntegrity, canonicalRecordJson,
+  privilegedExploitSteps, hasPrivilegedExploitSteps,
+  RUN_RECORD_SCHEMA_VERSION, FIDELITY_FOOTER, PRIVILEGED_TAINT_KINDS,
 } from 'suiforge/report';
 ```
 
-- `writeRunRecord(dir, rec): string` — validate and persist
+- `writeRunRecord(dir, rec, opts?): string` — validate and persist
   `<dir>/<id>.json` (create-only, symlink-safe). Stamps schema v2
   and computes the `integrity` block (below), overwriting any
   caller-supplied schema version or chain. The caller's object is
   not mutated; read the record back for the persisted form.
-- `readRunRecord(path): RunRecord` — shape-validate, then verify
-  the integrity chain. A tampered v2 record (edited/deleted/
-  reordered journal or taint entry; edited pin, seed manifest,
-  tests, or any other covered field; chain deleted) throws.
-  Pre-v2 records without a chain are returned as unverified-legacy.
+  Optional Ed25519 signing via `opts` — exactly one of
+  `signingKey` (PKCS#8 PEM/base64 DER/KeyObject), `signingKeyPath`
+  (key file), or `signingKeyEnv` (NAME of an env var holding the
+  key; `opts.env` overrides `process.env`) — adds a `signature`
+  block (public key SPKI-base64, signature, signer fingerprint =
+  sha256(SPKI) hex, `signedAt`) over the whole record including
+  its integrity chain. No key = unsigned (valid, labelled
+  unsigned); a broken key throws before writing, never a silent
+  unsigned fallback; key material is never logged/persisted.
+- `readRunRecord(path, opts?): RunRecord` — shape-validate, then
+  verify the integrity chain and, when present, the Ed25519
+  signature. A tampered v2 record (edited/deleted/reordered
+  journal or taint entry; edited pin, seed manifest, tests, or any
+  other covered field; chain deleted; signed record edited even
+  with a recomputed chain) throws. Pre-v2 records without a chain
+  are returned as unverified-legacy; unsigned records are valid
+  unless `opts.requireSigned` / `opts.expectedFingerprint` /
+  `opts.expectedPublicKey` pin a signer (CI attestation policy).
+- `signRunRecord(rec, opts)` / `verifyRecordSignature(rec, opts?)`
+  / `signerFingerprint(key)` / `recordSigningOptionsFromEnv(env?)`
+  — sign in memory (refuses a record whose chain fails), verify
+  (`{ status: 'signed-verified' | 'unsigned' | 'failed', ok,
+  verified, signed, reasons, fingerprint?, publicKey?, signedAt? }`,
+  never throws; unsigned is `ok` but not `verified` unless a
+  policy requires/pins a signer), fingerprint a key, and resolve
+  CLI env wiring (`SUIFORGE_SIGNING_KEY_PATH` /
+  `SUIFORGE_SIGNING_KEY_ENV`). See [security.md](security.md)
+  Rail 6 for CI attestation guidance and honest boundaries.
 - `generateReport(rec): string` — Markdown report; recomputes the
   stamp (never trusts the stored one) and verifies integrity
   independently: failure forces RED plus an integrity-failure
@@ -1461,10 +1616,20 @@ import {
   recordDigest?, journalHead?, taintHead? }` and never throws.
   `canonicalRecordJson(value)` is the stable serialization both use
   (sorted keys, JSON normalization; identical across a JSON
-  round-trip). Honest boundary: no signing key, so a wholly forged
+  round-trip). Honest boundary: unsigned, a wholly forged
   self-consistent record verifies — the chain detects post-write
+  edits only against a digest trusted out-of-band; sign the record
+  and pin the signer fingerprint for authenticity. See
+  [security.md](security.md) Rails 5–6.
   edits only against a digest trusted out-of-band. See
   [security.md](security.md) Rail 5.
+- `validateRunRecord(parsed, where): RunRecord` — shape validation
+  shared by read/write (does not verify the integrity chain).
+  `RUN_RECORD_SCHEMA_VERSION` is `2`. `privilegedExploitSteps(rec)` /
+  `hasPrivilegedExploitSteps(rec)` list privileged exploit-phase steps
+  in the stamp's vocabulary (the report watermark source);
+  `PRIVILEGED_TAINT_KINDS` is that kind set and `FIDELITY_FOOTER` the
+  exact footer text every report carries.
 
 ---
 
@@ -1483,8 +1648,9 @@ balance reads on top of the surface that works (`listBalances`/
 see address balances and can under-report) and **refuses to answer for any
 address outside the caller-declared seed set**. The seed set is
 caller-declared: pass the same `seedAddresses` the fork was booted with, and
-`addSeedAddress()` fresh/ephemeral addresses created on the fork. The SDK
-does not wrap this proxy automatically; use it directly over `fork.client`.
+`addSeedAddress()` fresh/ephemeral addresses created on the fork. Use `fork.balanceProxy(seedAddresses)`
+to wrap a fork's (private) client, or construct `BalanceProxy`
+directly over a client of your own.
 
 ```ts
 interface CoinBalance { coinType: string; balance: string }  // decimal string
@@ -1798,11 +1964,15 @@ is public for tooling that manages forks itself.
 ### Constants
 
 ```ts
-const ENGINE_PIN: {
-  readonly tag: 'mainnet-v1.85.3'
-  readonly manifestDigest: 'sha256:14b9567d…'
-  readonly layerDigest: 'sha256:7733b197…'
+interface EnginePin {
+  readonly tag: string            // 'mainnet-v1.85.3' (arm64: '…-arm64')
+  readonly manifestDigest: string // 'sha256:…'
+  readonly layerDigest: string    // 'sha256:…'
+  readonly binarySha256: string   // extracted sui-fork binary itself
 }
+const ENGINE_PINS: Record<'linux-x64' | 'linux-arm64', EnginePin>
+const ENGINE_PIN: EnginePin       // linux-x64 alias of ENGINE_PINS
+function enginePinFor(platform?, arch?, pins?): EnginePin | null
 const ENGINE_IMAGE: 'mysten/sui-tools'
 const DEFAULT_PORT: 9000
 const ENGINE_BINARY_IN_IMAGE: 'usr/local/bin/sui-fork'
@@ -1832,7 +2002,8 @@ hard safety rail, not a convenience.
 ### `findBinary(explicit?)` / `readState(stateDir)`
 
 ```ts
-function findBinary(explicit?: string): string | null
+function findBinary(explicit?: string, opts?: ResolveBinaryOptions): string | null
+function resolveBinary(explicit?: string, opts?: ResolveBinaryOptions): ResolvedBinary | null
 function readState(stateDir: string): any | null
 ```
 
@@ -1840,8 +2011,27 @@ function readState(stateDir: string): any | null
 `./.suiforge/bin/sui-fork` → `~/.suiforge/bin/sui-fork` → `sui-fork` on
 `PATH` (`.exe` on Windows). An explicit path or set `$SUIFORGE_ENGINE` that is
 not executable returns `null` rather than falling through to a different
-binary. `readState` reads `<stateDir>/state.json` (passing the file path
+binary. `findBinary` is discovery only, not authorisation:
+`resolveBinary` is the gate every execution site must pass — ambient
+binaries (project/home/PATH) are sha256-checked against `ENGINE_PINS`
+before execution and refused with `EngineTrustError` on mismatch,
+while explicit/env binaries are user-named (digest recorded, optional
+`$SUIFORGE_ENGINE_SHA256` / `expectedSha256` pin can only narrow
+trust). `ResolvedBinary` is `{ path, source, sha256, pinned }` with
+`source: 'explicit' | 'env' | 'project' | 'home' | 'path'`
+(`isAmbientSource(source)` classifies the last three).
+`hashBinaryFile(path)` returns the chunked sha256;
+`execVerifiedBinary` / `spawnVerifiedBinary` re-verify the digest
+from the executed fd immediately before running a resolved binary;
+`engineEnv()` is the scrubbed environment for engine processes.
+`readState` reads `<stateDir>/state.json` (passing the file path
 itself also works); returns `null` when missing or corrupt.
+`isValidEnginePid(pid)` is the state.json pid sanity gate, and
+`explainProtocolVersionPanic(logTail, network, checkpoint?)` turns the
+upstream protocol-ceiling panic into a named, actionable error (or
+`null`). Network helpers `NETWORKS`, `assertNetwork`,
+`graphqlUrlForNetwork`, `explorerUrlForNetwork`, and `networkCaveat`
+are also re-exported here.
 
 ### `class Engine`
 
@@ -1854,6 +2044,8 @@ interface ForkConfig {
   seedAddresses?: string[]
   seedObjects?: string[]
   binaryPath?: string
+  binarySource?: BinarySource // provenance of binaryPath (ambient = digest-gated)
+  binarySha256?: string       // optional expected sha256 (CI pin)
   rpcAddr?: string            // explicit loopback host:port; wins over port
   startTimeoutMs?: number     // default 180_000
 }
@@ -1912,9 +2104,10 @@ function extractTarGzEntry(tarGz: Buffer, entryPath: string): Buffer | null
 
 `pullEngine` downloads the pinned binary from Docker Hub without Docker
 (anonymous token → manifest → layer containing `usr/local/bin/sui-fork` →
-sha256 verification → extract that one file into `destDir`). amd64 verifies
-both pinned digests; arm64 uses the `-arm64` tag and manifest digests (no
-arm64 pin yet). Network/verification failures throw. `extractTarGzEntry`
+sha256 verification → extract that one file into `destDir`). Both
+linux/x64 and linux/arm64 are fully digest-pinned (manifest, layer, and
+extracted-binary sha256 in `ENGINE_PINS`); non-Linux platforms are
+refused up front. Network/verification failures throw. `extractTarGzEntry`
 extracts one exact-path entry from a `.tar.gz` buffer (ustar + pax `path=` +
 GNU longname; nothing written to disk), or `null` when absent.
 
@@ -1950,6 +2143,14 @@ functions below are the contract.
   `{ok, missing, missingAddresses, missingObjects, fixSnippet, warnings}`.
   Unlike `suggestSeeds` it **throws** `InvalidSeedError` on malformed ids in
   either argument.
+- `extractPtbObjectRefs(txData): PtbRefExtraction` — object refs a PTB
+  touches, with roles (gas-payment / shared / owned / …).
+  `suggestSeedClosure(input)` builds the seed suggestion from PTB refs
+  plus address/object inputs; `assertSeeded(manifest, required)` throws
+  `UnseededError` when required seeds are missing;
+  `explainMissingSeedError(err)` / `toLoudUnseededError(err)` turn
+  engine missing-seed failures into loud, actionable errors.
+  `SYSTEM_SEED_IDS` is the always-relevant system-object id set.
 - `classifyMissingSeedError(err): MissingSeedClassification | null` —
   classify an error as missing-seed (`'high'` confidence when the message
   names seeding, `'medium'` for fork symptoms like object-not-found or no
@@ -1988,8 +2189,12 @@ throws on bad user input; the numeric helpers throw on programmer error.
   estimatedSeconds, estimatedBytes, level: 'ok'|'warn'|'error', summary}`.
   The summary states it is a heuristic.
 
-The seed-guard module's `normalizeSeedId` (padded canonical form, `null` on
-invalid) and its `SeedManifestInput`/`SeedManifestResult`/`SeedCounts`/
+Also re-exported: `assertSeedManifest` (throwing `SeedGuardError`),
+`isSeeded` / `assertSeededId`, `summarizeWhaleCoins` /
+`assertWhaleCoin`, and `estimateSeedArgvBytes` with `SEED_ARGV_BYTES`
+(engine argv cost of a seed manifest). The seed-guard module's
+`normalizeSeedId` (padded canonical form, `null` on invalid) and its
+`SeedManifestInput`/`SeedManifestResult`/`SeedCounts`/
 `SeedCostEstimate`/`WhaleCoinLike` types are source-level; the functions and
 constants above are what `suiforge/engine` re-exports.
 

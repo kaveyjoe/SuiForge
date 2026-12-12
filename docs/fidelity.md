@@ -109,7 +109,14 @@ Printed in every report. Read before you file.
   enumeration is authoritative only for seeded addresses/objects.
   SuiForge's balance proxy (`suiforge/proxy`) converts this into a loud
   `UnseededAddressError` for addresses outside the caller-declared seed
-  set; raw client reads do not. See
+  set; raw client reads do not. SDK balance assertions/reads, owned-
+  object enumeration, missing-object reads and dynamic-field walks are
+  instrumented: unseeded reads warn, journal as `unseeded-read` /
+  `dynamic-field-limit`, and every run record + report carries a
+  `STATE_COMPLETENESS` indicator (`seeded-enumerated` / `incomplete` /
+  `unknown` — never unqualified "complete"). Balance assertions on
+  unseeded addresses warn by default and throw in strict-seeds mode,
+  so a false-zero cannot pass as a drain proof. See
   [troubleshooting.md](troubleshooting.md#empty-enumeration-or-zero-balance-for-an-address-that-holds-funds).
 - **N9 — Post-fork versions, digests, and checkpoints are fork-local
   artifacts**, not mainnet identifiers. Never quote them as mainnet
@@ -139,9 +146,18 @@ mainnet?", not "did the test pass?".
 
 Phase tagging is the author's claim: `fork.phase('setup')` for arranging
 state, `fork.phase('exploit')` for the attack itself. The stamp grades
-that claim; it cannot verify that you tagged honestly. Tagging
-privileged steps as setup when they are part of the attack produces a
-better stamp and a worse report — reviewers will read the journal.
+that claim against the journalled transition timeline: transitions are
+recorded immutably with `phaseFrom`/`phaseTo`, entries carry the
+`phaseSeq` of the transition that established their bound phase, and
+`logTaint`/`logJournal` refuse phase relabels and forged transitions.
+With a journal supplied, an exploit step counts only when a transition
+to `exploit` is proven before it (labels alone never make GREEN), and a
+setup-labelled cheatcode contradicting the timeline stamps RED. The
+stamp still cannot verify that you tagged honestly in the first place
+— flipping to `setup` for a cheatcode and back is journalled and
+disclosed (flip-flop count in stamp, record and report), and an
+interleaved cheatcode stamps RED, but a cheatcode genuinely confined
+to a setup window grades YELLOW by design.
 
 ### Grading rules
 
@@ -150,7 +166,7 @@ better stamp and a worse report — reviewers will read the journal.
 | 🟢 **GREEN** | Mainnet fork; exploit phase is plain `execute` only — permissionless, own funded account, no cheatcodes — and the pin is recorded and fresh (≤ 24 h old by default). | Evidence at the pinned checkpoint, subject to the non-guarantees below — not a mainnet guarantee. |
 | 🟡 **YELLOW** | Cheatcodes confined to setup (`impersonate` / `deal` / `warp` / `advance`, and likewise `epoch` / `randomness` / `validator-read` in setup), and/or a stale pin (> 24 h), and/or no exploit steps recorded yet, and/or a validator/system-state read inside the exploit (`validator-read`, 0x5 SuiSystemState — canonical protocols pass 0x5 permissionlessly, but the fork validator set is fictional so staking rates/rewards/amounts may differ; re-pin + rerun), and/or a non-mainnet fork network (testnet/devnet prove nothing about mainnet). | Real path, but starting state, amounts, or timing may differ from mainnet today. Re-pin and rerun; explain how setup state is obtainable permissionlessly. |
 | 🟢 **GREEN** | Exploit phase is plain `execute` only — permissionless, own funded account, no cheatcodes — and the pin is recorded and fresh (≤ 24 h old by default). | Evidence at the pinned checkpoint, subject to the non-guarantees below — not a mainnet guarantee. |
-| 🟡 **YELLOW** | Cheatcodes confined to setup (`impersonate` / `deal` / `warp` / `advance`, and likewise `epoch` / `randomness` / `validator-read` in setup), and/or a stale pin (> 24 h), and/or no exploit steps recorded yet, and/or a validator/system-state read inside the exploit (`validator-read`, 0x5 SuiSystemState — canonical protocols pass 0x5 permissionlessly, but the fork validator set is fictional so staking rates/rewards/amounts may differ; re-pin + rerun), and/or a **custom RPC client** was used (`opts.client` / `fork.client` assignment; journal kind `custom-client`, record field `customClientUsed`) — its evidence is client-asserted, not engine-verified, so the stamp is capped at YELLOW and the report discloses it; rerun with the stock client for GREEN. | Real path, but starting state, amounts, or timing may differ from mainnet today. Re-pin and rerun; explain how setup state is obtainable permissionlessly. |
+| 🟡 **YELLOW** | Cheatcodes confined to setup (`impersonate` / `deal` / `warp` / `advance`, and likewise `epoch` / `randomness` / `validator-read` in setup), and/or a stale pin (> 24 h), and/or no exploit steps recorded yet, and/or a validator/system-state read inside the exploit (`validator-read`, 0x5 SuiSystemState — canonical protocols pass 0x5 permissionlessly, but the fork validator set is fictional so staking rates/rewards/amounts may differ; re-pin + rerun), and/or a **custom RPC client** was used (`opts.client` / `fork.client` assignment; journal kind `custom-client`, record field `customClientUsed`) or **raw client access** was taken (`fork.rawClient()`; journal kind `raw-client` — the client is otherwise private, `fork.client` read is `undefined`) — its evidence is client-asserted / outside `Actor.execute` journal-taint, not clean engine evidence, so the stamp is capped at YELLOW and the report discloses it; rerun with the stock client and instrumented reads for GREEN. | Real path, but starting state, amounts, or timing may differ from mainnet today. Re-pin and rerun; explain how setup state is obtainable permissionlessly. |
 | 🔴 **RED** | A privileged step inside the exploit phase itself: impersonation, deal, warp, advance, epoch, or randomness. | Payout path only. Not proven permissionless. |
 
 Details that matter:
@@ -186,6 +202,15 @@ Details that matter:
   unparseable pin time is YELLOW, not ignored.
 - **Reasons are printed.** Every downgrade lists its triggers (deduped,
   with counts), in CLI output, the run record, and the report header.
+- **Transitive dependence (Wave 10).** Post-execution evidence —
+  system objects in effects/object changes, system-package events —
+  grades like the direct touch. Called-package linkage reaching
+  `0x3`/`0xb` caps YELLOW (`dependency-unknown`: capability proven,
+  path unproven). Linkage that cannot be established for an opaque
+  package call is disclosed on the stamp (`disclosures`) without
+  capping GREEN on opacity alone; traceless reads such as
+  `ctx.epoch()` inside a package remain undetectable
+  (docs/limitations.md §6).
 
 ### When does fork-pass mean mainnet-pass?
 
@@ -332,7 +357,7 @@ never claimed as support.
 | Stored-stamp tampering | SUPPORTED | report recomputes stamp from journal |
 | Stale-pin YELLOW | SUPPORTED | pin age wired at both CLI stamp and report-regeneration sites; unknown age fails closed YELLOW |
 | Post-write record tampering (edit/delete/reorder journal or taint; edit pin/seed-manifest/tests) | SUPPORTED | schema-v2 sha256 hash-chain + whole-record digest; read refuses, regeneration forces RED + integrity watermark |
-| Pre-v2 record without a chain | SUPPORTED (fenced) | readable, stamp graded as before, marked unverified-legacy in every report |
+| Pre-v2 record without a chain | SUPPORTED (fenced) | readable, stamp graded as before, marked unverified-legacy in every report; chain-stripped record still claiming suiforge >= 0.1.2 fails closed RED (SFR-10) |
 | Wholly forged self-consistent record | NOT PREVENTED | no signing key — chain detects post-write edits only against a digest trusted out-of-band; see [security.md](security.md) Rail 5 |
 
 ## See also

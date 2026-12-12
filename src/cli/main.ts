@@ -69,7 +69,7 @@ import {
   SafeWriteError,
 } from '../fs/safe-write.js';
 
-export const VERSION = '0.1.2';
+export const VERSION = '0.1.3';
 
 export const FIDELITY_BANNER =
   'Exact state, exact execution — not exact network, time, randomness, or economics.';
@@ -129,6 +129,11 @@ Commands:
   engine status         engine binary + pin status
 
 Global: --json (machine-readable stdout), --help, --version
+Signing (optional, test/run): SUIFORGE_SIGNING_KEY_PATH=<key file> or
+        SUIFORGE_SIGNING_KEY_ENV=<name of env var holding the key>
+        Ed25519-signs the run record; unset = unsigned record.
+        Report policy: SUIFORGE_REQUIRE_SIGNED_RECORD=1 and/or
+        SUIFORGE_EXPECTED_SIGNER_FINGERPRINT=<sha256 hex>.
 Config: suiforge.toml (network, checkpoint, port, seed_addresses,
         seed_objects, whale). State under .suiforge/ (data/, runs/, bin/).
 Exit codes: 0 ok, 1 test fail, 2 usage, 3 infra, 4 seed/abort.`;
@@ -965,11 +970,42 @@ async function acquireFork(ctx: Ctx): Promise<Acquired> {
       binaryPath: binary?.path,
       binarySource: binary?.source,
     });
+    // STATE_COMPLETENESS: declare the verified actual manifest so
+    // unseeded reads during the run are tracked/warned. Unknown
+    // manifest stays unknown (never assumed).
+    if (actual) {
+      fork.declareSeedManifest?.({
+        seedAddresses: actual.seedAddresses,
+        seedObjects: actual.seedObjects,
+      });
+    }
+    // The binary resolved NOW is not necessarily the binary that
+    // booted the running fork. Claim it in the record only when a
+    // belonging state.json (actual manifest verified above) records
+    // the same sha256; otherwise the running engine is unknown and
+    // must be labelled untrusted-by-pin, never quoted as pinned
+    // (Wave 10). `binary` still served status probes above.
+    let recordBinary = binary;
+    if (binary) {
+      let stateSha: unknown;
+      try {
+        stateSha = readState(loaded.stateDir)?.binarySha256;
+      } catch {
+        stateSha = undefined;
+      }
+      if (actual === null || stateSha !== binary.sha256) {
+        recordBinary = null;
+      }
+    }
     return {
       fork,
       attached: true,
-      engineVersion: binary?.pinned ? pinTag : 'unpinned (user-named binary)',
-      binary,
+      engineVersion: recordBinary?.pinned
+        ? pinTag
+        : recordBinary
+          ? 'untrusted-by-pin (user-named binary)'
+          : 'unknown (attached fork; engine binary untrusted-by-pin)',
+      binary: recordBinary,
       loaded,
       seedAddresses: actual?.seedAddresses ?? null,
       seedObjects: actual?.seedObjects ?? null,
@@ -998,7 +1034,7 @@ async function acquireFork(ctx: Ctx): Promise<Acquired> {
   return {
     fork,
     attached: false,
-    engineVersion: binary?.pinned ? pinTag : 'unpinned (user-named binary)',
+    engineVersion: binary?.pinned ? pinTag : 'untrusted-by-pin (user-named binary)',
     binary,
     loaded,
     seedAddresses: c.seedAddresses,
@@ -1008,7 +1044,38 @@ async function acquireFork(ctx: Ctx): Promise<Acquired> {
   };
 }
 
+/** Signing config from env, validated pre-run (never echoes key). */
+async function signingOptions(ctx: Ctx) {
+  const report = await loadReport();
+  try {
+    return report.recordSigningOptionsFromEnv(ctx.env);
+  } catch (err) {
+    throw usage((err as Error).message);
+  }
+}
+
+function signatureSummary(record: RunRecord): {
+  status: 'signed' | 'unsigned';
+  fingerprint?: string;
+  line: string;
+} {
+  // readRunRecord has already verified a present signature.
+  return record.signature
+    ? {
+        status: 'signed',
+        fingerprint: record.signature.fingerprint,
+        line:
+          'record signature: signed (Ed25519, verified; signer ' +
+          `fingerprint ${record.signature.fingerprint})`,
+      }
+    : {
+        status: 'unsigned',
+        line: 'record signature: unsigned (valid, unauthenticated)',
+      };
+}
+
 async function writeRecord(
+  ctx: Ctx,
   acq: Acquired,
   startedAt: Date,
   command: string,
@@ -1075,10 +1142,14 @@ async function writeRecord(
     ...stampMod.stampOptionsForPin(acq.pinTimestampMs, startedAt.getTime()),
     journal,
     forkedAtCheckpoint: forkedAt !== null && forkedAt > 0 ? forkedAt : null,
-    pinnedCheckpoint: checkpoint,
+    // checkpoint 0 = unpinned/unknown sentinel in the record;
+    // generateReport maps it to null, so pass null here too —
+    // otherwise the CLI stamp carries a 'pinned checkpoint invalid'
+    // reason regeneration never reproduces (SFR-10).
+    pinnedCheckpoint: checkpoint > 0 ? checkpoint : null,
     requestedCheckpoint: acq.loaded.config.checkpoint ?? null,
     seedManifestVerified: acq.seedManifestVerified,
-    engineBinaryPinned: acq.binary ? acq.binary.pinned : undefined,
+    engineBinaryPinned: acq.binary ? acq.binary.pinned : false,
     network: acq.loaded.config.network,
     customClientUsed: customClientUsed ? true : undefined,
     attached: acq.attached,
@@ -1109,12 +1180,16 @@ async function writeRecord(
     engineBinaryPath: acq.binary?.path?.split('/').pop(),
     engineBinarySource: acq.binary?.source,
     engineBinarySha256: acq.binary?.sha256,
-    engineBinaryPinned: acq.binary?.pinned,
+    engineBinaryPinned: acq.binary ? acq.binary.pinned : false,
+    engineBinaryTrust: acq.binary?.pinned ? 'pinned' : 'untrusted-by-pin',
     seedAddresses: acq.seedAddresses,
     seedObjects: acq.seedObjects,
     seedManifestVerified: acq.seedManifestVerified,
     customClientUsed,
     seedVerification: acq.fork.seedVerification ? [...acq.fork.seedVerification] : undefined,
+    stateCompleteness: acq.fork.stateCompleteness
+      ? JSON.parse(JSON.stringify(acq.fork.stateCompleteness))
+      : undefined,
     requestedSeedAddresses: acq.loaded.config.seedAddresses,
     requestedSeedObjects: acq.loaded.config.seedObjects,
     // Spread the frozen snapshot views into plain record arrays.
@@ -1125,6 +1200,7 @@ async function writeRecord(
     isolationEnabled: opts.isolationEnabled,
     testProvenance,
     command,
+    phaseProvenance: equivalenceStamp.phaseProvenance,
     stamp: equivalenceStamp,
   };
   // Managed runs dir under the project cwd (GAP 6): refuse a planted
@@ -1132,7 +1208,12 @@ async function writeRecord(
   // outside the project; the .md leaf link is refused too.
   const anchor = dirname(acq.loaded.stateDir);
   ensureSafeDir(acq.loaded.runsDir, { anchor });
-  const recordPath = report.writeRunRecord(acq.loaded.runsDir, record);
+  const signing = await signingOptions(ctx);
+  const recordPath = report.writeRunRecord(
+    acq.loaded.runsDir,
+    record,
+    signing,
+  );
   const reportPath = recordPath.replace(/\.json$/, '.md');
   // Generate from the persisted record read back through the
   // integrity-verifying reader, so the report that lands beside the
@@ -1190,6 +1271,7 @@ async function cmdTest(ctx: Ctx, args: string[]): Promise<number> {
     throw usage(`suiforge test: not a directory: ${dirArg}`);
   }
 
+  await signingOptions(ctx); // fail on broken signing config pre-run
   const startedAt = new Date();
   const acq = await acquireFork(ctx);
   try {
@@ -1211,6 +1293,7 @@ async function cmdTest(ctx: Ctx, args: string[]): Promise<number> {
         ? results
         : [{ name: '(discovery)', ok: false, detail: `no *.fork.js tests found in ${dirArg}` }];
     const { recordPath, reportPath, record, stampLine } = await writeRecord(
+      ctx,
       acq,
       startedAt,
       `suiforge test ${dirArg}`,
@@ -1225,10 +1308,12 @@ async function cmdTest(ctx: Ctx, args: string[]): Promise<number> {
           ? runner.formatResults(tests).split('\n')
           : tests.map((t) => `${t.ok ? '✓' : '✗'} ${t.name}${t.detail ? ` — ${t.detail}` : ''}`)),
         stampLine,
+        signatureSummary(record).line,
         `run record: ${recordPath}`,
         `report:     ${reportPath}`,
       ],
       {
+        recordSignature: signatureSummary(record),
         passed,
         failed: tests.length - passed,
         tests: record.tests,
@@ -1262,6 +1347,7 @@ async function cmdRun(ctx: Ctx, args: string[]): Promise<number> {
   // (acquireFork re-loads/re-validates; this is the pre-import gate.)
   const preLoaded = loadConfig(ctx.cwd);
   assertValidConfig(preLoaded.config, preLoaded.configPath); // warnings: acquireFork prints them
+  await signingOptions(ctx); // fail on broken signing config pre-run
 
   let mod: { default?: unknown };
   try {
@@ -1304,6 +1390,7 @@ async function cmdRun(ctx: Ctx, args: string[]): Promise<number> {
         : { name: fileArg, ok: true },
     ];
     const { recordPath, reportPath, record, stampLine } = await writeRecord(
+      ctx,
       acq,
       startedAt,
       `suiforge run ${fileArg}`,
@@ -1326,11 +1413,14 @@ async function cmdRun(ctx: Ctx, args: string[]): Promise<number> {
         );
       } else {
         ctx.err(`suiforge run: ${failure.message}`);
-        ctx.out(`run record: ${recordPath}\nreport:     ${reportPath}`);
+        ctx.out(
+          `${signatureSummary(record).line}\nrun record: ${recordPath}\nreport:     ${reportPath}`,
+        );
       }
       return failure.exitCode;
     }
-    emit(ctx, [`✓ ${fileArg}`, stampLine, `run record: ${recordPath}`, `report:     ${reportPath}`], {
+    emit(ctx, [`✓ ${fileArg}`, stampLine, signatureSummary(record).line, `run record: ${recordPath}`, `report:     ${reportPath}`], {
+      recordSignature: signatureSummary(record),
       stamp: record.stamp,
       file: fileArg,
       attached: acq.attached,
@@ -1380,11 +1470,28 @@ async function cmdReport(ctx: Ctx, args: string[]): Promise<number> {
   }
   const recordPath = records[0];
   const report = await loadReport();
+  // Optional CI attestation policy: require a signature and/or a
+  // signer fingerprint pinned out-of-band (never from the record).
+  const requireRaw = ctx.env.SUIFORGE_REQUIRE_SIGNED_RECORD;
+  if (
+    requireRaw !== undefined &&
+    !['1', 'true', 'yes'].includes(requireRaw.trim().toLowerCase())
+  ) {
+    throw usage(
+      'SUIFORGE_REQUIRE_SIGNED_RECORD must be 1/true/yes when set',
+    );
+  }
+  const expectedFingerprint =
+    ctx.env.SUIFORGE_EXPECTED_SIGNER_FINGERPRINT?.trim() || undefined;
   let record: RunRecord;
   try {
     // Validated read: a forged/corrupt record (future schema, deleted
-    // taint, mistyped fields) must be refused, not rendered clean.
-    record = report.readRunRecord(recordPath);
+    // taint, mistyped fields, tampered signature) must be refused,
+    // not rendered clean.
+    record = report.readRunRecord(recordPath, {
+      requireSigned: requireRaw !== undefined,
+      expectedFingerprint,
+    });
   } catch (err) {    throw infra(`latest run record is unreadable (${recordPath}): ${(err as Error).message}`);
   }
   const markdown = report.generateReport(record);
@@ -1412,10 +1519,19 @@ async function cmdReport(ctx: Ctx, args: string[]): Promise<number> {
     anchor: out ? undefined : dirname(loaded.stateDir),
     createParents: false,
   });
-  emit(ctx, [`Report written: ${reportPath}`, `from run record: ${recordPath}`], {
-    recordPath,
-    reportPath,
-  });
+  emit(
+    ctx,
+    [
+      `Report written: ${reportPath}`,
+      `from run record: ${recordPath}`,
+      signatureSummary(record).line,
+    ],
+    {
+      recordPath,
+      reportPath,
+      recordSignature: signatureSummary(record),
+    },
+  );
   return EXIT.OK;
 }
 

@@ -46,7 +46,16 @@ import {
   ensureSafeDir,
 } from '../fs/safe-write.js';
 import { SuiGrpcClient } from '@mysten/sui/grpc';
+import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
 import { Inputs, Transaction } from '@mysten/sui/transactions';
+import { fromBase64 } from '@mysten/sui/utils';
+import type { ExecutionTier } from '../stamp/index.js';
+
+export type { ExecutionTier } from '../stamp/index.js';
+export {
+  EXECUTION_TIER_INFO,
+  classifyExecutionTier,
+} from '../stamp/index.js';
 import {
   DealError,
   isSuiDealCoinType,
@@ -74,10 +83,53 @@ import {
   SeedIntegrityError,
   type ExpectedSeedObjectRef,
   type FetchedObject,
+  type FetchObjectsResult,
   type VerifiedSeedObject,
 } from './objects.js';
-import { INTERNAL, runForkOperation } from './internal.js';
-import { normalizeCoinType as normalizeCoinTypeStrict } from '../proxy/index.js';import {
+import {
+  INTERNAL,
+  clientOfFork,
+  clientOfForkOrClient,
+  registerForkClient,
+  runForkOperation,
+} from './internal.js';
+import {
+  BalanceProxy,
+  normalizeCoinType as normalizeCoinTypeStrict,
+  type BalanceProxyOptions,
+} from '../proxy/index.js';
+import {
+  deriveStateCompleteness,
+  type DynamicFieldLimitHit,
+  type StateCompleteness,
+  type UnknownSeedStatusRead,
+  type UnseededReadWarning,
+} from './state-completeness.js';
+import {
+  analyzePackageDependencies,
+  detectPostExecutionSignals,
+  eventTypesFromResult,
+  packageLinkageFetcher,
+  type DependencyProvenance,
+} from './transitive.js';
+export {
+  analyzePackageDependencies,
+  detectPostExecutionSignals,
+  eventTypesFromResult,
+  opaqueCalledPackages,
+  packageLinkageFetcher,
+  parsePackageLinkage,
+} from './transitive.js';
+export type { DependencyProvenance } from './transitive.js';
+export type {
+  StateCompleteness,
+  StateCompletenessStatus,
+  UnseededReadWarning,
+  DynamicFieldLimitHit,
+  UnknownSeedStatusRead,
+} from './state-completeness.js';
+export { deriveStateCompleteness, stateCompletenessFromRecord } from './state-completeness.js';
+import {
   Engine,
   EngineTrustError,
   assertLoopbackRpc,
@@ -142,7 +194,11 @@ export interface TaintEntry {
     | 'randomness'
     | 'validator-read'
     | 'denylist-read'
-    | 'bridge-read';
+    | 'bridge-read'
+    // Transitive dependence capability (Wave 10): called-package
+    // linkage reaches 0x3/0xb but this execution taking that path
+    // is unproven — YELLOW in both phases, never RED.
+    | 'dependency-unknown';
   phase: Phase;
   detail: string;
   at: string;
@@ -150,6 +206,11 @@ export interface TaintEntry {
   /** Shared journal/taint sequence number: exact cross-array ordering
    *  for the stamp's phase-flip guard (timestamps can tie). */
   seq?: number;
+  /** Seq of the phase transition that established this entry's bound
+   *  phase (-1 = initial setup). SDK-stamped (Wave 10 SFR-02); the
+   *  stamp uses it to distinguish a legitimately queued bound-phase
+   *  entry from a relabelled one. */
+  phaseSeq?: number;
 }
 
 export interface JournalObjectRef {
@@ -177,11 +238,31 @@ export interface JournalEntry {
   phase?: Phase;
   sender?: string;
   impersonated?: boolean;
+  /**
+   * Execution tier (SFR-04): asserted-sender-impersonation /
+   * fresh-attacker-controlled / permissionless-entry / real-signed-tx.
+   * Asserted-sender is never permissionless evidence; real-signed-tx
+   * (real Ed25519 signature submitted, empty-sig impersonation not
+   * used) is the highest evidence. See stamp EXECUTION_TIER_INFO.
+   */
+  executionTier?: ExecutionTier;
+  /** True only when a real signature was submitted with the tx bytes. */
+  signed?: boolean;
+  signatureScheme?: 'ed25519';
+  /** Signer address (signed executes); equals sender. Never a secret. */
+  signer?: string;
   status?: 'success' | 'abort' | 'error';
   targets?: string[];
   objectInputs?: JournalObjectRef[];
   objectChanges?: JournalObjectRef[];
   balanceChanges?: JournalBalanceChange[];
+  /** Event types emitted by this execution (transitive system-package
+   *  event detection, Wave 10). Types only, capped. */
+  events?: { type: string }[];
+  /** Called-package linkage analysis (Wave 10): 'linkage-checked',
+   *  'unknown' (stamp discloses, no GREEN cap on opacity alone), or
+   *  'framework-only'. Sensitive linkage (0x3/0xb) caps YELLOW. */
+  dependencyProvenance?: DependencyProvenance;
   checkpointBefore?: number;
   checkpointAfter?: number;
   strategy?: 'whale-transfer' | 'treasurycap-mint';
@@ -191,6 +272,11 @@ export interface JournalEntry {
   customClient?: boolean;
   /** Shared journal/taint sequence number (see TaintEntry.seq). */
   seq?: number;
+  /** See TaintEntry.phaseSeq. */
+  phaseSeq?: number;
+  /** Phase-transition entries only (kind 'phase', via fork.phase()). */
+  phaseFrom?: Phase;
+  phaseTo?: Phase;
 }
 
 export interface GasCoin {
@@ -290,6 +376,16 @@ export interface ForkOptions {
   binaryPath?: string;
   binarySource?: BinarySource;
   binarySha256?: string;
+  /** Declared COMPLETE boot seed manifest (does not seed anything —
+   *  seeds are boot-time). Enables unseeded-read tracking: balance /
+   *  object reads of addresses/objects absent from it are recorded in
+   *  fork.stateCompleteness and warned. Omit = manifest unknown
+   *  (attach); declare later via fork.declareSeedManifest(). */
+  seedAddresses?: string[];
+  seedObjects?: string[];
+  /** Strict seeds: balance assertions on unseeded / seed-status-unknown
+   *  addresses throw instead of warning (also SUIFORGE_STRICT_SEEDS=1). */
+  strictSeeds?: boolean;
 }
 
 export interface ExecuteOptions {
@@ -958,10 +1054,10 @@ function nextPageCursor(res: any, owner: string, label: string): string | null {
  * capped)", not "holds nothing".
  */
 export async function selectCoinObjects(
-  client: any,
+  forkOrClient: any,
   address: string,
   coinType: string,
-  opts?: { limit?: number },
+  opts?: { limit?: number; fork?: any },
 ): Promise<GasCoin[]> {
   const owner = normalizeAddress(address);
   if (
@@ -981,7 +1077,7 @@ export async function selectCoinObjects(
       `SuiForge: selectCoinObjects limit must be a non-negative integer, got ${JSON.stringify(opts.limit)}`,
     );
   }
-  const core = coreOf(client);
+  const core = coreOf(clientOfForkOrClient(forkOrClient));
   if (!core || typeof core.getOwnedObjects !== 'function') {
     throw new Error('SuiForge: client.core.getOwnedObjects is unavailable');
   }
@@ -1098,6 +1194,9 @@ export async function selectCoinObjects(
         'specific coin objects via seed_objects or use a less fragmented whale.',
     );
   }
+  // STATE_COMPLETENESS: owned-object enumeration of an unseeded
+  // address is partial (local writes only) even when non-empty.
+  opts?.fork?.noteOwnedObjectsRead?.(owner, coins.length);
   coins.sort((a, b) =>
     a.balance === b.balance
       ? a.objectId.localeCompare(b.objectId)
@@ -1113,11 +1212,11 @@ export async function selectCoinObjects(
  * Sorted largest-first; seed-bounded enumeration.
  */
 export async function selectGasCoins(
-  client: any,
+  forkOrClient: any,
   address: string,
-  opts?: { limit?: number },
+  opts?: { limit?: number; fork?: any },
 ): Promise<GasCoin[]> {
-  return selectCoinObjects(client, address, SUI_COIN_TYPE, opts);
+  return selectCoinObjects(forkOrClient, address, SUI_COIN_TYPE, opts);
 }
 
 /**
@@ -1141,28 +1240,52 @@ export async function fetchBalance(
   address: string,
   coinType: string = SUI_COIN_TYPE,
 ): Promise<bigint> {
-  const owner = normalizeAddress(address);
   const wanted = normalizeCoinType(coinType);
-  const core = coreOf(fork.client);
+  const all = await enumerateBalances(fork, address);
+  return all.get(wanted) ?? 0n;
+}
+
+/**
+ * Every balance entry for an address (see fetchBalance for the
+ * strict duplicate/pagination semantics — identical enumeration).
+ * Seed-bounded: an unseeded address enumerates empty, not zero-rich.
+ */
+export async function fetchAllBalances(
+  fork: Fork,
+  address: string,
+): Promise<{ coinType: string; balance: bigint }[]> {
+  const all = await enumerateBalances(fork, address);
+  return [...all.entries()]
+    .map(([coinType, balance]) => ({ coinType, balance }))
+    .sort((a, b) => (a.coinType < b.coinType ? -1 : a.coinType > b.coinType ? 1 : 0));
+}
+
+async function enumerateBalances(
+  fork: Fork,
+  address: string,
+): Promise<Map<string, bigint>> {
+  const owner = normalizeAddress(address);
+  const client = clientOfFork(fork);
+  const core = coreOf(client);
   // Same preference as BalanceProxy/runner: listBalances, then
   // getAllBalances (core first, then top-level for each).
   const fetchPage =
     (typeof core?.listBalances === 'function'
       ? core.listBalances.bind(core)
-      : typeof fork.client?.listBalances === 'function'
-        ? fork.client.listBalances.bind(fork.client)
+      : typeof client?.listBalances === 'function'
+        ? client.listBalances.bind(client)
         : null) ??
     (typeof core?.getAllBalances === 'function'
       ? core.getAllBalances.bind(core)
-      : typeof fork.client?.getAllBalances === 'function'
-        ? fork.client.getAllBalances.bind(fork.client)
+      : typeof client?.getAllBalances === 'function'
+        ? client.getAllBalances.bind(client)
         : null);
   if (!fetchPage) {
     throw new Error(
       'SuiForge: client.core.getAllBalances/listBalances is unavailable',
     );
   }
-  let total = 0n;
+  const totals = new Map<string, bigint>();
   const seenTypes = new Set<string>();
   let cursor: string | null = null;
   const seenCursors = new Set<string>();
@@ -1194,7 +1317,7 @@ export async function fetchBalance(
         );
       }
       seenTypes.add(type);
-      if (type === wanted) total = amount;
+      totals.set(type, amount);
     }
     cursor = nextPageCursor(res, owner, 'balance');
     if (!cursor) break;
@@ -1209,17 +1332,63 @@ export async function fetchBalance(
       );
     }
   }
-  return total;
+  // STATE_COMPLETENESS: a plain balance read of an unseeded address
+  // returning 0 is a false-zero risk — track + warn (deduped). When
+  // the manifest is unknown it is counted without warning spam.
+  fork?.noteBalanceRead?.(owner);
+  return totals;
 }
 
-/** Assert an exact balance (MIST / smallest unit) for a coin type. */
+/** Thrown in strict-seeds mode when a balance assertion targets an
+ *  address not proven seeded: the read is seed-bounded, so even a
+ *  matching 0 proves nothing (false-zero). */
+export class UnseededBalanceAssertionError extends Error {
+  readonly address: string;
+  readonly seedStatus: 'unseeded' | 'unknown';
+  constructor(address: string, seedStatus: 'unseeded' | 'unknown') {
+    super(
+      `SuiForge expectBalance: refusing balance assertion on ` +
+        `${seedStatus === 'unseeded' ? 'unseeded' : 'seed-status-unknown'} address ${address} ` +
+        '(strictSeeds): balance reads are seed-bounded on the fork, so an ' +
+        'unseeded address reads empty — a matching 0 would be a false-zero, ' +
+        'not proof the account is empty/drained. Seed the address at fork ' +
+        'start (seed_addresses) and restart, declare the manifest via ' +
+        'fork.declareSeedManifest(), or pass { allowUnseeded: true } if ' +
+        'the seed-bounded read is genuinely what you mean to assert.',
+    );
+    this.name = 'UnseededBalanceAssertionError';
+    this.address = address;
+    this.seedStatus = seedStatus;
+  }
+}
+
+export interface ExpectBalanceOptions {
+  /** Throw on unseeded/unknown seed status (default: fork strictSeeds
+   *  or SUIFORGE_STRICT_SEEDS=1; otherwise warn + track). */
+  strict?: boolean;
+  /** Acknowledge the seed-bounded read: still tracked in
+   *  stateCompleteness, but no warning and no strict throw. */
+  allowUnseeded?: boolean;
+}
+
+/**
+ * Assert an exact balance (MIST / smallest unit) for a coin type.
+ * STATE_COMPLETENESS (SFR-06): asserting on an address not proven
+ * seeded warns prominently (stderr + journal 'unseeded-read' +
+ * fork.stateCompleteness) by default — an unseeded address reads
+ * empty, so `expected=0` passing is a false-zero, not a drain proof.
+ * Strict mode (opts.strict, fork strictSeeds, SUIFORGE_STRICT_SEEDS=1)
+ * throws UnseededBalanceAssertionError instead.
+ */
 export async function expectBalance(
   fork: Fork,
   address: string,
   coinType: string,
   expected: bigint,
+  opts?: ExpectBalanceOptions,
 ): Promise<void> {
   const wanted = toMistOrZero(expected);
+  fork?.noteBalanceAssertion?.(address, opts);
   const actual = await fetchBalance(fork, address, coinType);
   if (actual !== wanted) {
     throw new Error(
@@ -1404,7 +1573,7 @@ export async function verifyObjectAtCheckpoint(
  * ignored because the earlier plugin still ran.
  */
 interface ResolvePluginState {
-  fork: { client: any; logJournal?: Fork['logJournal'] };
+  fork: { logJournal?: Fork['logJournal'] };
   mutable: boolean;
   enabled: boolean;
   boundPhase?: Phase;
@@ -1590,7 +1759,7 @@ function resolvedInput(
  * default stands.
  */
 async function deriveMutableUses(
-  fork: { client: any },
+  fork: object,
   transactionData: any,
   unresolvedIndices: Set<number>,
   mutableDefault: boolean,
@@ -1599,7 +1768,7 @@ async function deriveMutableUses(
   const commands: any[] = Array.isArray(transactionData?.commands)
     ? transactionData.commands
     : [];
-  const core = coreOf(fork.client ?? fork);
+  const core = coreOf(clientOfForkOrClient(fork));
   const paramsCache = new Map<string, any[] | null>();
   const uses = new Map<number, ('immutable' | 'mutable')[]>();
   const note = (index: number, kind: 'immutable' | 'mutable') => {
@@ -1700,7 +1869,7 @@ async function deriveMutableUses(
  * are out of scope and still fail at build as before.
  */
 export function resolveUnresolvedObjects(
-  fork: { client: any; logJournal?: Fork['logJournal'] },
+  fork: { logJournal?: Fork['logJournal'] },
   tx: any,
   opts?: ResolveObjectsOptions,
 ): void {
@@ -1778,7 +1947,7 @@ export function resolveUnresolvedObjects(
       `resolved ${ids.length} tx.object input(s): ${ids.join(', ')}`,
       undefined,
       undefined,
-      boundPhase ? { phase: boundPhase } : undefined,
+      boundPhase ? { phase: boundPhase, _internal: INTERNAL } : undefined,
     );
     return next();
   });
@@ -1810,12 +1979,21 @@ export function resolveUnresolvedObjects(
 //
 // Detection limits (honest fence — GREEN still does not exclude
 // these, and the GREEN summary says so):
-//  - Transitive reads are invisible: a called package that internally
-//    reads 0x8/0x5/0x403/0x9 or ctx.epoch() without taking them as
-//    PTB inputs (epoch is never an input) cannot be detected from
-//    the PTB. The author must logTaint('randomness'|'validator-read'|
-//    'denylist-read'|'bridge-read'|'epoch', …) for those; the kinds
-//    are first-class for exactly that.
+//  - Transitive dependence is instrumented post-execution (Wave 10,
+//    src/sdk/transitive.ts): system objects in effects/object
+//    changes and system-package events grade like the direct touch,
+//    and called-package linkage to 0x3/0xb caps YELLOW
+//    ('dependency-unknown': capability, path unproven). Linkage
+//    that cannot be established is recorded as provenance
+//    'unknown' and disclosed by the stamp without capping GREEN on
+//    opacity alone (every real protocol call is an opaque package).
+//  - Traceless transitive reads remain invisible: ctx.epoch() /
+//    epoch_timestamp_ms() inside a package, and read-only framework
+//    logic emitting no event and mutating no system object. (Move
+//    cannot fabricate &Random/&SuiSystemState/&DenyList/&Bridge
+//    from an address, so those reads need the PTB input above.)
+//    The author must logTaint('epoch'|…, …) for known cases; the
+//    kinds are first-class for exactly that.
 //  - Only exact framework packages (0x2/0x3) and the well-known
 //    system object ids are matched. A user package with a module
 //    named `random` is not flagged — name-only matching would
@@ -2002,6 +2180,7 @@ export function provenanceFromTxData(data: any): {
 export function provenanceFromResult(result: any): {
   objectChanges: JournalObjectRef[];
   balanceChanges: JournalBalanceChange[];
+  events: { type: string }[];
   checkpointAfter?: number;
 } {
   const objectChanges: JournalObjectRef[] = [];
@@ -2044,7 +2223,27 @@ export function provenanceFromResult(result: any): {
       : typeof cp === 'string' && /^\d+$/.test(cp)
         ? Number(cp)
         : undefined;
-  return { objectChanges, balanceChanges, checkpointAfter };
+  const events = eventTypesFromResult(result).map((type) => ({ type }));
+  return { objectChanges, balanceChanges, events, checkpointAfter };
+}
+
+/**
+ * True when every object input is a shared object (or there are no
+ * object inputs): no owned capability object was consumed, so a
+ * fresh attacker's entry was reachable without holding a privileged
+ * object (permissionless-entry tier). Owned/receiving/unresolved
+ * inputs keep the step at fresh-attacker-controlled — the journal
+ * alone cannot prove that entry was permissionless.
+ */
+function hasOnlySharedObjectInputs(data: any): boolean {
+  const inputs: any[] = Array.isArray(data?.inputs) ? data.inputs : [];
+  for (const input of inputs) {
+    const o = input?.Object;
+    if (!o) continue; // pure input
+    if (o.SharedObject) continue;
+    return false;
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -2061,31 +2260,70 @@ export function provenanceFromResult(result: any): {
  * impersonation (Wave 7 Track 5 laundering audit L1/L2).
  */
 
+export type ActorOrigin = 'impersonated' | 'ephemeral' | 'signed';
+
 export class Actor {
   readonly address: string;
   /**
-   * True unless created by fork.ephemeral() (fresh address, deal-funded).
+   * True unless created by fork.ephemeral() (fresh address, deal-funded)
+   * or fork.signedEphemeral()/signedActor() (real Ed25519 keypair).
    * The constructor's `impersonated` argument is not trusted: passing
    * false directly still yields an impersonated actor, because only
-   * ephemeral() can prove the address is fresh and self-funded.
+   * ephemeral()/signed paths can prove the address is fresh or the
+   * key is held.
    */
   readonly impersonated: boolean;
+  /**
+   * How sender consent is established (SFR-04): 'impersonated' =
+   * asserted sender, empty signatures, consent manufactured;
+   * 'ephemeral' = fresh attacker-controlled address, empty
+   * signatures but no third-party consent manufactured; 'signed' =
+   * real Ed25519 keypair signs the exact tx bytes (highest evidence).
+   */
+  readonly origin: ActorOrigin;
+  /** True for signed actors: execute() submits a real signature. */
+  readonly signed: boolean;
   private readonly fork: Fork;
+  #keypair: Ed25519Keypair | null = null;
 
   constructor(
     fork: Fork,
     address: string,
     impersonated: boolean,
     internalToken?: symbol,
+    internalOpts?: { origin?: ActorOrigin; keypair?: Ed25519Keypair },
   ) {
     this.fork = fork;
     this.address = normalizeAddress(address);
     this.impersonated = !(impersonated === false && internalToken === INTERNAL);
+    // Origin/keypair are internal-only, like the non-impersonated
+    // flag: user code constructing an Actor directly always gets an
+    // asserted-sender impersonated actor, never a forged signed one.
+    const origin =
+      internalToken === INTERNAL && !this.impersonated
+        ? internalOpts?.origin
+        : undefined;
+    this.origin =
+      origin === 'signed' && internalOpts?.keypair
+        ? 'signed'
+        : origin === 'ephemeral'
+          ? 'ephemeral'
+          : this.impersonated
+            ? 'impersonated'
+            : 'ephemeral';
+    if (this.origin === 'signed') this.#keypair = internalOpts!.keypair!;
+    this.signed = this.origin === 'signed';
   }
 
   /**
-   * Execute a Transaction as this actor with empty signatures [] (fork
-   * impersonation). Sets sender to this actor; auto gas: gasPrice =
+   * Execute a Transaction as this actor. Impersonated/ephemeral
+   * actors submit empty signatures [] (asserted sender / fresh
+   * attacker-controlled tiers); signed actors sign the exact tx
+   * bytes with their real Ed25519 keypair and submit that signature
+   * (real-signed-tx tier, highest evidence — empty-signature
+   * impersonation is not used, and sponsored/other-sender bytes are
+   * refused rather than downgraded). Sets sender to this actor;
+   * auto gas: gasPrice =
    * the fork network's reference gas price (mainnet 100, testnet/devnet
    * 1000; opts.gasPrice overrides),
    * budget default 50_000_000 MIST (capped at the actor's total SUI —
@@ -2166,12 +2404,12 @@ export class Actor {
       }
       if (norm(bytesSender) !== norm(this.address)) {
         privilegePreLogged = true;
-        fork.logTaint('execute', `impersonated execute as ${bytesSender ?? 'unknown'} (tx bytes sender differs from actor ${this.address})`, { phase });
+        fork.logTaint('execute', `impersonated execute as ${bytesSender ?? 'unknown'} (tx bytes sender differs from actor ${this.address})`, { phase, _internal: INTERNAL });
       }
       if (bytesGasOwner && norm(bytesGasOwner) !== norm(bytesSender)) {
         sponsored = true;
         privilegePreLogged = true;
-        fork.logTaint('execute', `impersonated execute gas-owner ${bytesGasOwner} (sponsored tx bytes)`, { phase });
+        fork.logTaint('execute', `impersonated execute gas-owner ${bytesGasOwner} (sponsored tx bytes)`, { phase, _internal: INTERNAL });
       }
     } else if (tx && typeof tx.build === 'function') {
       // Sponsored Transaction (preset gas owner != actor):
@@ -2220,7 +2458,7 @@ export class Actor {
       fork.logTaint(
         'execute',
         `impersonated execute as ${actualSender ?? 'unknown'} (tx sender differs from actor ${this.address})`,
-        { phase },
+        { phase, _internal: INTERNAL },
       );
     }
     const gasOwnerMismatch =
@@ -2229,7 +2467,7 @@ export class Actor {
       fork.logTaint(
         'execute',
         `impersonated execute gas-owner ${actualGasOwner} (sponsored tx)`,
-        { phase },
+        { phase, _internal: INTERNAL },
       );
     }
     const journalSender = actualSender ?? this.address;
@@ -2243,6 +2481,43 @@ export class Actor {
       privilegePreLogged || senderMismatch || gasOwnerMismatch;
     const effectiveImpersonated =
       this.impersonated || sponsored || effectiveSender !== this.address;
+    // Execution tier (SFR-04). Signed actors never fall back to
+    // empty-signature impersonation: bytes whose sender/gas-owner is
+    // not the signer would need someone else's consent, so refuse
+    // before sending (the mismatch taint above already recorded the
+    // attempt in its bound phase).
+    if (this.signed && effectiveImpersonated) {
+      fork.logJournal(
+        'execute-error',
+        `sender=${effectiveSender} tier=asserted-sender-impersonation ` +
+          'signed actor refused other-sender/sponsored tx bytes ' +
+          '(empty-signature impersonation is not used on the signed path)',
+        undefined,
+        undefined,
+        {
+          phase,
+          sender: effectiveSender,
+          impersonated: true,
+          executionTier: 'asserted-sender-impersonation',
+          signed: false,
+          status: 'error',
+          ...provenanceFromTxData(txData),
+        },
+      );
+      throw new Error(
+        'SuiForge: signed actor cannot execute tx bytes whose sender ' +
+          `or gas owner is not the signer ${this.address} (got sender ` +
+          `${effectiveSender}); refusing to downgrade a signed execute ` +
+          'to empty-signature impersonation. Nothing was submitted.',
+      );
+    }
+    const executionTier: ExecutionTier = effectiveImpersonated
+      ? 'asserted-sender-impersonation'
+      : this.signed
+        ? 'real-signed-tx'
+        : hasOnlySharedObjectInputs(txData)
+          ? 'permissionless-entry'
+          : 'fresh-attacker-controlled';
     const suppressExecuteTaint =
       opts?._taintExecute === false && internalToken === INTERNAL;
     // GAP 11 fidelity auto-taint, journalled BEFORE sending (fail
@@ -2250,18 +2525,42 @@ export class Actor {
     // fictional/frozen state, and catching the error must not launder
     // it into a clean journal). Phase is the fork's current phase, so
     // exploit-phase dependence stamps RED, setup YELLOW.
-    for (const signal of detectFidelitySignals(txData)) {
+    const directSignals = detectFidelitySignals(txData);
+    for (const signal of directSignals) {
       fork.logTaint(
         signal.kind,
         `${signal.kind}: execute touches ${signal.evidence.join('; ')}`,
-        { phase },
+        { phase, _internal: INTERNAL },
       );
     }
 
-    const client = fork.client;
+    const client = clientOfFork(fork);
     // Bound at submission, like phase: evidence from this execute is
     // client-asserted iff a custom client is installed right now.
     const viaCustomClient = fork.customClientActive;
+    // Real signature for signed actors, verified locally against the
+    // exact bytes before submission: the journal's real-signed-tx
+    // tier must mean a signature that would verify on mainnet, not
+    // merely a non-empty signatures array. The secret never leaves
+    // the keypair and is never journalled.
+    let signedSignature: string | null = null;
+    if (executionTier === 'real-signed-tx') {
+      const keypair = this.#keypair;
+      if (!keypair) {
+        throw new Error('SuiForge: signed actor has no keypair; refusing unsigned execution');
+      }
+      const { signature } = await keypair.signTransaction(bytes);
+      const verified = await keypair
+        .getPublicKey()
+        .verifyTransaction(bytes, signature);
+      if (!verified || normalizeAddress(keypair.toSuiAddress()) !== this.address) {
+        throw new Error(
+          'SuiForge: Ed25519 signature did not verify for the tx bytes; ' +
+            'refusing to journal a real-signed-tx tier. Nothing was submitted.',
+        );
+      }
+      signedSignature = signature;
+    }
     // Definite pre-send refusal (no transport at all): nothing was
     // submitted, so no ambiguous-submission taint below.
     if (
@@ -2277,7 +2576,12 @@ export class Actor {
       if (client?.transactionExecutionService?.executeTransaction) {
         const res = await client.transactionExecutionService.executeTransaction({
           transaction: { bcs: { value: bytes } },
-          signatures: [],
+          // Signed tier: one real Ed25519 signature (BCS bytes:
+          // flag || signature || public key), same field the stock
+          // gRPC client fills. Otherwise empty = asserted sender.
+          signatures: signedSignature
+            ? [{ bcs: { value: fromBase64(signedSignature) }, signature: { oneofKind: undefined } }]
+            : [],
           readMask: {
             paths: [
               'digest',
@@ -2293,7 +2597,7 @@ export class Actor {
       } else if (typeof coreOf(client)?.executeTransaction === 'function') {
         raw = await coreOf(client).executeTransaction({
           transaction: bytes,
-          signatures: [],
+          signatures: signedSignature ? [signedSignature] : [],
         });
       }
     } catch (err) {
@@ -2311,18 +2615,24 @@ export class Actor {
           'execute',
           `impersonated execute as ${this.address} (submission error, ` +
             `may have executed: ${err instanceof Error ? err.message : String(err)})`,
-          { phase },
+          { phase, _internal: INTERNAL },
         );
       }
       fork.logJournal(
         'execute-error',
-        `sender=${effectiveSender} error=${err instanceof Error ? err.message : String(err)}`,
+        `sender=${effectiveSender} tier=${executionTier} error=${err instanceof Error ? err.message : String(err)}`,
         undefined,
         undefined,
         {
           phase,
+          _internal: INTERNAL,
           sender: effectiveSender,
           impersonated: effectiveImpersonated,
+          executionTier,
+          signed: signedSignature !== null,
+          ...(signedSignature
+            ? { signatureScheme: 'ed25519' as const, signer: this.address }
+            : {}),
           status: 'error',
           ...(viaCustomClient ? { customClient: true } : {}),
           ...provenanceFromTxData(txData),
@@ -2337,7 +2647,7 @@ export class Actor {
           `impersonated execute as ${effectiveSender} (RPC error, execution outcome unknown: ${
             err instanceof Error ? err.message : String(err)
           })`,
-          { phase },
+          { phase, _internal: INTERNAL },
         );
       }
       throw err;
@@ -2345,9 +2655,56 @@ export class Actor {
 
     const result = raw?.transaction ?? raw;
     const abort = extractAbort(result);
+    // Transitive dependence (Wave 10): post-execution evidence
+    // (system objects in effects, system-package events) is proof
+    // the called package depended on fictional/frozen state in
+    // THIS execution — grade like the direct touch, deduped by
+    // kind against the pre-send signals. Package-linkage analysis
+    // then records dependency provenance on the journal entry;
+    // sensitive linkage (0x3/0xb capability, path unproven) taints
+    // 'dependency-unknown' (YELLOW), unknown linkage is disclosed
+    // by the stamp without capping GREEN on opacity alone. The
+    // analysis never throws and never blocks the result: the tx
+    // already executed, so a linkage-fetch failure is provenance
+    // 'unknown', not an execute failure.
+    const directKinds = new Set(directSignals.map((s) => s.kind));
+    for (const signal of detectPostExecutionSignals(result)) {
+      if (directKinds.has(signal.kind)) continue;
+      fork.logTaint(
+        signal.kind,
+        `${signal.kind}: transitive dependence proven post-execution — ` +
+          signal.evidence.join('; '),
+        { phase },
+      );
+    }
+    let dependencyProvenance: DependencyProvenance | undefined;
+    try {
+      dependencyProvenance = await analyzePackageDependencies(
+        txData,
+        packageLinkageFetcher(client),
+      );
+    } catch {
+      dependencyProvenance = undefined;
+    }
+    if (dependencyProvenance?.sensitiveDependencies.length) {
+      const seen = new Set<string>();
+      for (const s of dependencyProvenance.sensitiveDependencies) {
+        const key = `${s.calledPackage}:${s.dependency}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        fork.logTaint(
+          'dependency-unknown',
+          `dependency-unknown: called package ${s.calledPackage} linkage ` +
+            `reaches ${s.dependency} (${s.kind} capability) — whether this ` +
+            'execution took that path is unproven, so the stamp caps at YELLOW',
+          { phase },
+        );
+      }
+    }
     fork.logJournal(
       'execute',
       `sender=${effectiveSender} impersonated=${effectiveImpersonated} ` +
+        `tier=${executionTier} ` +
         `status=${abort ? 'abort' : 'success'}` +
         (abort?.abortCode !== undefined ? ` abortCode=${abort.abortCode}` : ''),
       result?.digest,
@@ -2355,12 +2712,22 @@ export class Actor {
         try { return (BigInt(g.computationCost ?? 0) + BigInt(g.storageCost ?? 0) - BigInt(g.storageRebate ?? 0)).toString(); } catch { return undefined; } })(),
       {
         phase,
+        _internal: INTERNAL,
         sender: effectiveSender,
         impersonated: effectiveImpersonated,
+        executionTier,
+        signed: signedSignature !== null,
+        ...(signedSignature
+          ? { signatureScheme: 'ed25519' as const, signer: this.address }
+          : {}),
         status: abort ? 'abort' : 'success',
         ...(viaCustomClient ? { customClient: true } : {}),
         ...provenanceFromTxData(txData),
         ...provenanceFromResult(result),
+        ...(dependencyProvenance &&
+        dependencyProvenance.status !== 'framework-only'
+          ? { dependencyProvenance }
+          : {}),
       },
     );
     if (this.impersonated && !suppressExecuteTaint) {
@@ -2368,7 +2735,7 @@ export class Actor {
         'execute',
         `impersonated execute as ${effectiveSender}` +
           (result?.digest ? ` digest=${result.digest}` : ''),
-        { phase },
+        { phase, _internal: INTERNAL },
       );
     }
     if (abort) throw new TransactionAbortError(result, abort);
@@ -2400,7 +2767,7 @@ export class Actor {
         this.fork.logTaint(
           'execute',
           `impersonated execute gas-owner ${presetGasOwner} (sponsored tx, actor ${this.address})`,
-          { phase },
+          { phase, _internal: INTERNAL },
         );
         sponsoredTaintedOwner = ownerNorm ?? presetGasOwner.toLowerCase();
       }
@@ -2428,7 +2795,7 @@ export class Actor {
       const allCoins =
         internalToken === INTERNAL && opts?._gasCoins
           ? opts._gasCoins
-          : await selectGasCoins(this.fork.client, this.address);
+          : await selectGasCoins(this.fork, this.address);
       // Gas-coin/input collision: an object already used as a PTB input
       // (resolved or bare tx.object(id)) cannot also be gas payment.
       const usedAsInput = inputObjectIds(data);
@@ -2525,7 +2892,7 @@ export class Actor {
         // when we can price the preset coins, else use the default.
         let budget = DEFAULT_GAS_BUDGET;
         try {
-          const coins = await selectGasCoins(this.fork.client, this.address);
+          const coins = await selectGasCoins(this.fork, this.address);
           const byId = new Map(coins.map((c) => [c.objectId, c.balance]));
           let total = 0n;
           let priced = 0;
@@ -2621,13 +2988,30 @@ function cloneFrozen<T>(value: T): T {
 
 export class Fork {
   readonly rpcUrl: string;
-  private _client: any;
+  /**
+   * The RPC client (Wave 10 SFR-01): #private, with NO public read.
+   * `fork.client` used to hand out the live stock client, so a PoC
+   * could execute/read entirely outside Actor.execute — invisible to
+   * journal, taint and stamp, beside a clean GREEN. Researchers use
+   * the instrumented reads (balance/balances/getObject/getObjects/
+   * ownedObjects/coins/gasCoins/listDynamicFields/balanceProxy) or
+   * Actor.execute; the only raw access left is rawClient(), which
+   * journals and caps the stamp at YELLOW. SDK-internal modules
+   * resolve the client via the internal.ts WeakMap registry.
+   * Assigning `fork.client = x` still installs a disclosed custom
+   * client (setter only; reading `fork.client` is undefined).
+   */
+  #client: any;
   /** Current client is custom (injected/assigned), not stock. */
-  private _customClientActive = false;
+  #customClientActive = false;
   /** Latch: a custom client was used at any point in this run. Never
    *  clears — restoring the stock client does not retro-verify the
-   *  evidence gathered through the custom one. */
-  private _customClientUsed = false;
+   *  evidence gathered through the custom one. Also latched by
+   *  rawClient() so record-level customClientUsed caps the stamp
+   *  even when a caller grades without the journal. */
+  #customClientUsed = false;
+  /** Latch: rawClient() handed out the raw client at least once. */
+  #rawClientUsed = false;
   engine: Engine | null;
   /**
    * Frozen snapshot copy of the taint log (fresh array per read;
@@ -2648,6 +3032,12 @@ export class Fork {
   #taint: TaintEntry[] = [];
   #journal: JournalEntry[] = [];
   #currentPhase: Phase = 'setup';
+  /** Seq of the most recent transition INTO each phase (-1 = initial
+   *  setup; null = never entered). Stamped as phaseSeq on entries. */
+  #lastTransitionSeqByPhase: Record<Phase, number | null> = {
+    setup: -1,
+    exploit: null,
+  };
   #seqCounter = 0;
   readonly network: Network;
   private readonly binaryPath?: string;
@@ -2656,6 +3046,20 @@ export class Fork {
   private lastResolved: ResolvedBinary | null = null;
   private closed = false;
   #seedVerification: SeedAddressCheck[] | null = null;
+  // STATE_COMPLETENESS tracking (SFR-05/06). #manifestKnown false =
+  // attach/unknown: reads are counted as seed-status-unknown, never
+  // assumed seeded. Known-seeded sets also collect whale/treasuryCap,
+  // checked addresses, verified objects, fresh ephemerals.
+  #manifestKnown = false;
+  #seedAddresses = new Set<string>();
+  #seedObjects = new Set<string>();
+  #knownSeededAddresses = new Set<string>();
+  #knownSeededObjects = new Set<string>();
+  #seededObjectsVerified: boolean | null = null;
+  #strictSeeds = false;
+  #unseededReads = new Map<string, UnseededReadWarning>();
+  #dynamicFieldLimits = new Map<string, DynamicFieldLimitHit>();
+  #unknownSeedStatusReads = new Map<string, UnknownSeedStatusRead>();
 
   constructor(opts: ForkOptions) {
     // Hard safety rail first: never hold a client pointed at non-loopback.
@@ -2695,14 +3099,24 @@ export class Fork {
     this.binaryPath = opts.binaryPath;
     this.binarySource = opts.binarySource;
     this.binarySha256 = opts.binarySha256;
+    this.#strictSeeds =
+      opts.strictSeeds === true || process.env.SUIFORGE_STRICT_SEEDS === '1';
+    if (this.whale) this.#knownSeededAddresses.add(this.whale);
+    if (this.treasuryCapId) this.#knownSeededObjects.add(this.treasuryCapId);
+    if (opts.seedAddresses !== undefined || opts.seedObjects !== undefined) {
+      this.declareSeedManifest({
+        seedAddresses: opts.seedAddresses ?? [],
+        seedObjects: opts.seedObjects ?? [],
+      });
+    }
     if (opts.client !== undefined) {
       // Custom client injection (constructor / createFork opts.client):
       // disclosed prominently, never silent. Even a user-built
       // SuiGrpcClient counts — its endpoint/transport was not verified
       // by SuiForge, and any client can fabricate responses.
-      this._client = opts.client;
-      this._customClientActive = true;
-      this._customClientUsed = true;
+      this.#client = opts.client;
+      this.#customClientActive = true;
+      this.#customClientUsed = true;
       this.logJournal(
         'custom-client',
         'CUSTOM RPC CLIENT injected via opts.client — execution/read ' +
@@ -2713,7 +3127,7 @@ export class Fork {
         { customClient: true },
       );
     } else {
-      this._client = new SuiGrpcClient({
+      this.#client = new SuiGrpcClient({
         baseUrl: this.rpcUrl,
         network: this.network,
         // Loopback assert validates the initial URL only; fetch would
@@ -2723,25 +3137,47 @@ export class Fork {
         fetchInit: { redirect: 'error' },
       });
     }
+    // SDK-internal client resolution (internal.ts WeakMap): the getter
+    // always returns the CURRENT #client, so custom assignment and
+    // stock recreation after engine restart are seen by instrumented
+    // paths without any public read surface on the Fork.
+    registerForkClient(this, () => this.#client);
   }
 
   /**
-   * The RPC client. Reading it and calling it directly bypasses the
-   * journal/stamp (raw access, docs/limitations.md §6). ASSIGNING it
-   * (`fork.client = x`) installs a custom client: journal-logged as
+   * Install a custom RPC client (`fork.client = x`). WRITE-ONLY
+   * (Wave 10 SFR-01): there is deliberately no getter — reading
+   * `fork.client` is `undefined`, because handing out the live stock
+   * client let PoCs execute/read outside Actor.execute, invisible to
+   * journal/taint/stamp beside a clean GREEN. Use the instrumented
+   * reads (balance/balances/getObject/getObjects/ownedObjects/coins/
+   * gasCoins/listDynamicFields/getDynamicField/balanceProxy/status)
+   * and Actor.execute; rawClient() is the disclosed escape hatch.
+   *
+   * Assignment installs a custom client: journal-logged as
    * 'custom-client', latched in `customClientUsed`, carried into the
    * run record, and the stamp is capped at YELLOW — evidence through
    * a custom client is client-asserted, not engine-verified.
+   * Assigning the already-installed client is a no-op; assigning
+   * null/undefined throws (it is almost always the removed
+   * `fork.client = fork.client` idiom, which must fail loudly rather
+   * than silently install a null client).
    */
-  get client(): any {
-    return this._client;
-  }
-
   set client(next: any) {
-    if (next === this._client) return;
-    this._client = next;
-    this._customClientActive = true;
-    this._customClientUsed = true;
+    if (next === null || next === undefined) {
+      throw new Error(
+        'SuiForge: fork.client is write-only and cannot be assigned ' +
+          `${next === null ? 'null' : 'undefined'} — reading fork.client ` +
+          'no longer returns the RPC client (raw access bypassed the ' +
+          'journal/stamp). Use fork.balance()/getObject()/coins() etc. ' +
+          'for reads, Actor.execute for execution, or fork.rawClient() ' +
+          'for disclosed raw access (journalled, stamp capped YELLOW).',
+      );
+    }
+    if (next === this.#client) return;
+    this.#client = next;
+    this.#customClientActive = true;
+    this.#customClientUsed = true;
     this.logJournal(
       'custom-client',
       'CUSTOM RPC CLIENT installed via fork.client assignment — ' +
@@ -2754,14 +3190,53 @@ export class Fork {
     );
   }
 
-  /** True once any custom client has been injected/assigned this run. */
+  /**
+   * Disclosed raw-access escape hatch (Wave 10 SFR-01): returns the
+   * live RPC client for the rare read SuiForge does not instrument
+   * (e.g. simulate/checkpoint/transaction lookups). NEVER silent:
+   * every call is journal-logged as kind 'raw-client' with
+   * customClient:true, latched on `rawClientUsed` (and
+   * `customClientUsed`, so record-level grading caps too), and the
+   * stamp is capped at YELLOW — anything executed or read through
+   * the raw client is outside Actor.execute's journal/taint, so the
+   * run can no longer claim clean GREEN engine evidence. Prefer the
+   * instrumented reads and Actor.execute; rerun without rawClient()
+   * for GREEN.
+   */
+  rawClient(reason?: string): any {
+    this.#rawClientUsed = true;
+    this.#customClientUsed = true;
+    this.logJournal(
+      'raw-client',
+      'RAW RPC CLIENT handed out via fork.rawClient()' +
+        (typeof reason === 'string' && reason.trim() !== ''
+          ? ` (${reason.trim()})`
+          : '') +
+        ' — anything executed/read through it bypasses Actor.execute ' +
+        'journal/taint, so this run is not clean GREEN evidence; ' +
+        'stamp capped at YELLOW (rerun with instrumented reads / ' +
+        'Actor.execute for GREEN)',
+      undefined,
+      undefined,
+      { customClient: true },
+    );
+    return this.#client;
+  }
+
+  /** True once rawClient() has handed out the raw client this run. */
+  get rawClientUsed(): boolean {
+    return this.#rawClientUsed;
+  }
+
+  /** True once any custom client has been injected/assigned, or
+   *  rawClient() used, this run (either caps the stamp at YELLOW). */
   get customClientUsed(): boolean {
-    return this._customClientUsed;
+    return this.#customClientUsed;
   }
 
   /** True while the currently installed client is a custom one. */
   get customClientActive(): boolean {
-    return this._customClientActive;
+    return this.#customClientActive;
   }
 
   /** Verified engine binary (path/source/sha256/pinned) once resolved. */
@@ -2774,7 +3249,7 @@ export class Fork {
     detail: string,
     digest?: string,
     gasUsed?: string,
-    extra?: Partial<JournalEntry>,
+    extra?: Partial<JournalEntry> & { _internal?: symbol },
   ): void {
     // Whitelist extra fields, snapshotted once: spreading `extra`
     // let it override kind/detail/at/phase, rewriting the entry's
@@ -2783,18 +3258,68 @@ export class Fork {
     // may be bound by internal callers but must be a real phase.
     const e = (extra ?? {}) as Record<string, unknown>;
     const phaseRaw = e.phase;
+    // Wave 10 SFR-02: phase provenance is SDK-bound, not author-
+    // asserted. Only fork.phase() may journal a transition, and only
+    // internal bound-phase callers (INTERNAL token, unforgeable from
+    // outside the package) may record an entry under a phase other
+    // than the current one. A public relabel attempt throws instead
+    // of silently laundering the entry into setup.
+    const internal = e._internal === INTERNAL;
+    if (String(kind) === 'phase' && !internal) {
+      throw new Error(
+        'SuiForge: phase transitions are journalled only by fork.phase() — ' +
+          'logJournal(\'phase\', ...) cannot forge a transition',
+      );
+    }
+    if (
+      !internal &&
+      phaseRaw !== undefined &&
+      phaseRaw !== this.#currentPhase
+    ) {
+      throw new Error(
+        `SuiForge: logJournal phase ${JSON.stringify(phaseRaw)} does not match ` +
+          `the current phase '${this.#currentPhase}' — entries are recorded ` +
+          'under the phase bound at submission; flip with fork.phase() first',
+      );
+    }
+    const entryPhase: Phase =
+      phaseRaw === 'setup' || phaseRaw === 'exploit'
+        ? phaseRaw
+        : this.#currentPhase;
     const entry: JournalEntry = {
       kind: String(kind),
       detail: String(detail),
       at: nowIso(),
-      phase:
-        phaseRaw === 'setup' || phaseRaw === 'exploit'
-          ? phaseRaw
-          : this.#currentPhase,
+      phase: entryPhase,
       seq: this.#seqCounter++,
     };
+    const phaseSeq = this.#lastTransitionSeqByPhase[entryPhase];
+    if (phaseSeq !== null) entry.phaseSeq = phaseSeq;
+    if (internal && String(kind) === 'phase') {
+      if (e.phaseFrom === 'setup' || e.phaseFrom === 'exploit') {
+        entry.phaseFrom = e.phaseFrom;
+      }
+      if (e.phaseTo === 'setup' || e.phaseTo === 'exploit') {
+        entry.phaseTo = e.phaseTo;
+      }
+    }
     if (typeof e.sender === 'string') entry.sender = e.sender;
     if (typeof e.impersonated === 'boolean') entry.impersonated = e.impersonated;
+    // Execution-tier fields (SFR-04), whitelisted like the rest: a
+    // forged tier string is dropped here (stamp then sees legacy),
+    // while a well-formed but contradictory tier is graded
+    // fail-closed by the stamp, never silently upgraded.
+    if (
+      e.executionTier === 'asserted-sender-impersonation' ||
+      e.executionTier === 'fresh-attacker-controlled' ||
+      e.executionTier === 'permissionless-entry' ||
+      e.executionTier === 'real-signed-tx'
+    ) {
+      entry.executionTier = e.executionTier;
+    }
+    if (typeof e.signed === 'boolean') entry.signed = e.signed;
+    if (e.signatureScheme === 'ed25519') entry.signatureScheme = 'ed25519';
+    if (typeof e.signer === 'string') entry.signer = e.signer;
     if (typeof e.customClient === 'boolean') entry.customClient = e.customClient;
     if (e.status === 'success' || e.status === 'abort' || e.status === 'error') {
       entry.status = e.status;
@@ -2813,6 +3338,16 @@ export class Fork {
     }
     if (Array.isArray(e.balanceChanges)) {
       entry.balanceChanges = cloneFrozen(e.balanceChanges);
+    }
+    if (Array.isArray(e.events)) entry.events = cloneFrozen(e.events);
+    if (
+      e.dependencyProvenance !== null &&
+      typeof e.dependencyProvenance === 'object' &&
+      !Array.isArray(e.dependencyProvenance)
+    ) {
+      entry.dependencyProvenance = cloneFrozen(
+        e.dependencyProvenance,
+      ) as DependencyProvenance;
     }
     if (typeof e.checkpointBefore === 'number') {
       entry.checkpointBefore = e.checkpointBefore;
@@ -2833,12 +3368,17 @@ export class Fork {
   logTaint(
     kind: TaintEntry['kind'],
     detail: string,
-    opts?: { strategy?: TaintEntry['strategy']; phase?: Phase },
+    opts?: {
+      strategy?: TaintEntry['strategy'];
+      phase?: Phase;
+      /** Internal bound-phase token; not forgeable by package users. */
+      _internal?: symbol;
+    },
   ): void {
     const VALID_KINDS = new Set([
       'impersonate', 'warp', 'deal', 'advance', 'snapshot', 'revert',
       'execute', 'epoch', 'randomness', 'validator-read',
-      'denylist-read', 'bridge-read',
+      'denylist-read', 'bridge-read', 'dependency-unknown',
     ]);
     if (!VALID_KINDS.has(kind)) {
       throw new Error(
@@ -2862,26 +3402,55 @@ export class Fork {
     ) {
       throw new Error('SuiForge: taint strategy is invalid');
     }
+    if (
+      opts?._internal !== INTERNAL &&
+      phaseOpt !== undefined &&
+      phaseOpt !== this.#currentPhase
+    ) {
+      throw new Error(
+        `SuiForge: logTaint phase ${JSON.stringify(phaseOpt)} does not match ` +
+          `the current phase '${this.#currentPhase}' — taint is recorded ` +
+          'under the phase bound at submission; flip with fork.phase() first',
+      );
+    }
+    const entryPhase = phaseOpt ?? this.#currentPhase;
     const entry: TaintEntry = {
       kind,
-      phase: phaseOpt ?? this.#currentPhase,
+      phase: entryPhase,
       detail,
       at: nowIso(),
       seq: this.#seqCounter++,
     };
+    const taintPhaseSeq = this.#lastTransitionSeqByPhase[entryPhase];
+    if (taintPhaseSeq !== null) entry.phaseSeq = taintPhaseSeq;
     if (strategyOpt) entry.strategy = strategyOpt;
     this.#taint.push(Object.freeze(entry));
   }
 
-  /** Set the phase subsequent taint entries are recorded under. */
+  /**
+   * Set the phase subsequent entries are recorded under. Every actual
+   * transition is journalled immutably as kind 'phase' with
+   * phaseFrom/phaseTo (frozen entry, shared seq); a redundant call
+   * journals nothing, so transition/flip-flop counts in the stamp
+   * and record count real flips only (Wave 10 SFR-02).
+   */
   phase(p: Phase): void {
     if (p !== 'setup' && p !== 'exploit') {
       throw new Error(
         `SuiForge: phase must be 'setup' or 'exploit', got ${JSON.stringify(p)}`,
       );
     }
+    const from = this.#currentPhase;
+    if (from === p) return;
     this.#currentPhase = p;
-    this.logJournal('phase', `phase=${p}`);
+    const transitionSeq = this.#seqCounter;
+    this.logJournal('phase', `phase ${from}->${p}`, undefined, undefined, {
+      phase: p,
+      phaseFrom: from,
+      phaseTo: p,
+      _internal: INTERNAL,
+    });
+    this.#lastTransitionSeqByPhase[p] = transitionSeq;
   }
 
   /** Impersonate an existing address (empty-signature execution). Taint-logged. */
@@ -2928,11 +3497,101 @@ export class Fork {
       );
     }
     const address = `0x${randomBytes(32).toString('hex')}`;
+    // Fresh keypair: genuinely empty before funding, and every coin it
+    // holds afterwards is a local write — balance reads are complete.
+    this.#knownSeededAddresses.add(normalizeAddress(address));
     // Reentrant + bound phase: deal must not re-sample currentPhase
     // (a flip while ephemeral was queued would downgrade/upgrade it).
     await this.deal(address, amountMist, { from: this.whale, _phase: phase }, INTERNAL);
-    this.logJournal('ephemeral', `ephemeral ${address} funded from whale ${this.whale}`, undefined, undefined, { phase });
+    this.logJournal('ephemeral', `ephemeral ${address} funded from whale ${this.whale}`, undefined, undefined, { phase, _internal: INTERNAL });
     return new Actor(this, address, false, INTERNAL);
+    this.logJournal('ephemeral', `ephemeral ${address} funded from whale ${this.whale}`, undefined, undefined, { phase });
+    return new Actor(this, address, false, INTERNAL, { origin: 'ephemeral' });
+  }
+
+  /**
+   * Fresh Ed25519 keypair actor, funded via deal() from the whale
+   * (same setup-taint as ephemeral(): funding is arranged, so the
+   * run stamps at most YELLOW unless funding itself is proven
+   * obtainable). execute() signs the exact tx bytes and submits the
+   * real signature — real-signed-tx tier, the highest evidence;
+   * empty-signature impersonation is never used for this actor.
+   * The generated secret is held only inside the actor and is never
+   * journalled or returned; use signedActor(keypair) to supply (and
+   * retain) your own key.
+   */
+  async signedEphemeral(
+    amountMist: bigint | number = EPHEMERAL_DEFAULT_MIST,
+  ): Promise<Actor> {
+    const phase = this.currentPhase;
+    return runForkOperation(
+      this,
+      () => this.signedEphemeralLocked(amountMist, phase),
+      false,
+    );
+  }
+
+  private async signedEphemeralLocked(
+    amountMist: bigint | number,
+    phase: Phase,
+  ): Promise<Actor> {
+    if (!this.whale) {
+      throw new Error(
+        'SuiForge: signedEphemeral() needs a whale to fund the fresh ' +
+          'keypair address. Pass { whale } to createFork, or use ' +
+          'fork.signedActor(keypair) with an already-funded address.',
+      );
+    }
+    const keypair = Ed25519Keypair.generate();
+    const address = normalizeAddress(keypair.toSuiAddress());
+    await this.deal(address, amountMist, { from: this.whale, _phase: phase }, INTERNAL);
+    this.logJournal(
+      'signed-ephemeral',
+      `signed-ephemeral ${address} (fresh Ed25519 keypair) funded from whale ${this.whale}`,
+      undefined,
+      undefined,
+      { phase },
+    );
+    return new Actor(this, address, false, INTERNAL, {
+      origin: 'signed',
+      keypair,
+    });
+  }
+
+  /**
+   * Actor for a real Ed25519 keypair the author holds (fresh or an
+   * existing funded address). No funding, no taint: execute() signs
+   * the exact tx bytes and submits the signature (real-signed-tx
+   * tier). This is the only path that proves sender consent
+   * cryptographically; impersonating the same address via as()
+   * remains asserted-sender tier and stamps RED in the exploit.
+   * The secret is never journalled. Replay fence: a signed fork tx
+   * is replayable on the forked network (no chain-id in Sui txs) —
+   * never sign fork bytes with a key holding real mainnet funds
+   * unless the tx is exactly one you would submit there.
+   */
+  signedActor(keypair: Ed25519Keypair): Actor {
+    if (
+      !keypair ||
+      typeof (keypair as any).signTransaction !== 'function' ||
+      typeof (keypair as any).getPublicKey !== 'function' ||
+      (keypair as any).getKeyScheme?.() !== 'ED25519'
+    ) {
+      throw new Error(
+        'SuiForge: signedActor() needs a real Ed25519Keypair ' +
+          '(@mysten/sui/keypairs/ed25519); other schemes are not ' +
+          'supported on the signed path.',
+      );
+    }
+    const address = normalizeAddress(keypair.toSuiAddress());
+    this.logJournal(
+      'signed-actor',
+      `signed-actor ${address} (real Ed25519 keypair held by author)`,
+    );
+    return new Actor(this, address, false, INTERNAL, {
+      origin: 'signed',
+      keypair,
+    });
   }
 
   /**
@@ -2983,7 +3642,7 @@ export class Fork {
       throw new Error(`SuiForge: deal() source and recipient are both ${from}`);
     }
     const amount = toMist(amountMist, 'deal amount');
-    const coins = await selectGasCoins(this.client, from);
+    const coins = await selectGasCoins(this, from);
     const total = coins.reduce((sum, c) => sum + c.balance, 0n);
     if (total <= amount) {
       throw new Error(
@@ -3022,14 +3681,14 @@ export class Fork {
             `(submission error, may have executed: ${
               err instanceof Error ? err.message : String(err)
             })`,
-          { strategy: 'whale-transfer', phase },
+          { strategy: 'whale-transfer', phase, _internal: INTERNAL },
         );
         this.logJournal(
           'deal',
           `deal ${amount} MIST ${from} -> ${recipient} (submission error)`,
           undefined,
           undefined,
-          { phase },
+          { phase, _internal: INTERNAL },
         );
       }
       throw err;
@@ -3042,14 +3701,14 @@ export class Fork {
       `deal ${amount} MIST ${from} -> ${recipient} digest=${
         typeof digest === 'string' && digest !== '' ? digest : 'unknown'
       }`,
-      { strategy: 'whale-transfer', phase },
+      { strategy: 'whale-transfer', phase, _internal: INTERNAL },
     );
     this.logJournal(
       'deal',
       `deal ${amount} MIST ${from} -> ${recipient}`,
       typeof digest === 'string' && digest !== '' ? digest : undefined,
       undefined,
-      { phase },
+      { phase, _internal: INTERNAL },
     );
     verifyDealBalanceChanges(result, SUI_COIN_TYPE, recipient, amount);
     if (typeof digest !== 'string' || digest === '') {
@@ -3131,7 +3790,7 @@ export class Fork {
     if (whaleRaw !== undefined && strategyOpt !== 'treasurycap-mint') {
       try {
         whaleCoins = await selectCoinObjects(
-          this.client,
+          this,
           normalizeAddress(whaleRaw),
           coinType,
         );
@@ -3191,14 +3850,14 @@ export class Fork {
           this.logTaint(
             'deal',
             `deal ${amountBig} ${normalizedType} via ${strategy.kind} -> ${recipient} digest=unknown`,
-            { strategy: strategy.kind as 'whale-transfer' | 'treasurycap-mint', phase },
+            { strategy: strategy.kind as 'whale-transfer' | 'treasurycap-mint', phase, _internal: INTERNAL },
           );
           this.logJournal(
             'deal',
             `deal ${amountBig} ${normalizedType} via ${strategy.kind} -> ${recipient}`,
             undefined,
             undefined,
-            { phase },
+            { phase, _internal: INTERNAL },
           );
           throw new DealError(
             `SuiForge: dealCoin ${strategy.kind} may have executed but ` +
@@ -3231,6 +3890,7 @@ export class Fork {
         this.logTaint('deal', built.detail, {
           strategy: built.strategy,
           phase: built.phase,
+          _internal: INTERNAL,
         });
       } catch (recordErr) {
         this.logTaint(
@@ -3239,7 +3899,7 @@ export class Fork {
             `digest=${digest} (recordStrategy failed: ${
               recordErr instanceof Error ? recordErr.message : String(recordErr)
             })`,
-          { strategy: strategy.kind as 'whale-transfer' | 'treasurycap-mint', phase },
+          { strategy: strategy.kind as 'whale-transfer' | 'treasurycap-mint', phase, _internal: INTERNAL },
         );
       }
       this.logJournal(
@@ -3247,7 +3907,7 @@ export class Fork {
         `deal ${amountBig} ${normalizedType} via ${strategy.kind} -> ${recipient}`,
         digest,
         undefined,
-        { phase },
+        { phase, _internal: INTERNAL },
       );
       return {
         digest,
@@ -3276,7 +3936,7 @@ export class Fork {
     const whale = strategy.whale as string;
     const coins =
       enumerated ??
-      (await selectCoinObjects(this.client, whale, strategy.coinType));
+      (await selectCoinObjects(this, whale, strategy.coinType));
     const total = coins.reduce((sum, c) => sum + c.balance, 0n);
     if (total < strategy.amount) {
       throw new Error(
@@ -3323,7 +3983,7 @@ export class Fork {
           prefix.map((c) => c.objectId).join(', '),
         undefined,
         undefined,
-        { phase },
+        { phase, _internal: INTERNAL },
       );
     }
     tx.transferObjects([coinArg], recipient);
@@ -3450,7 +4110,7 @@ export class Fork {
       const res = await this.engine.warp(seconds);
       if (res.digest) detail += ` digest=${res.digest}`;
       detail += ` timestampMs=${res.status.timestampMs} checkpoint=${res.status.checkpoint}`;
-      this.logJournal('warp', detail, res.digest, undefined, { phase });
+      this.logJournal('warp', detail, res.digest, undefined, { phase, _internal: INTERNAL });
     } else {
       const durationMs = Math.max(1, Math.round(seconds * 1000));
       const stdout = await this.runBinaryCli([
@@ -3463,7 +4123,7 @@ export class Fork {
       ]);
       const digest = parseDigest(stdout);
       if (digest) detail += ` digest=${digest}`;
-      this.logJournal('warp', detail, digest, undefined, { phase });
+      this.logJournal('warp', detail, digest, undefined, { phase, _internal: INTERNAL });
     }
     } catch (err) {
       // The clock may have advanced before the failure surfaced
@@ -3477,13 +4137,13 @@ export class Fork {
           `${detail} (failed, clock may have advanced: ${
             err instanceof Error ? err.message : String(err)
           })`,
-          { phase },
+          { phase, _internal: INTERNAL },
         );
-        this.logJournal('warp', `${detail} (failed)`, undefined, undefined, { phase });
+        this.logJournal('warp', `${detail} (failed)`, undefined, undefined, { phase, _internal: INTERNAL });
       }
       throw err;
     }
-    this.logTaint('warp', detail, { phase });
+    this.logTaint('warp', detail, { phase, _internal: INTERNAL });
   }
 
   /** Seal a new local checkpoint without advancing the Clock. Taint-logged. */
@@ -3502,7 +4162,7 @@ export class Fork {
         `advanceCheckpoint checkpoint=${status.checkpoint} timestampMs=${status.timestampMs}`,
         undefined,
         undefined,
-        { phase },
+        { phase, _internal: INTERNAL },
       );
     } else {
       await this.runBinaryCli([
@@ -3511,7 +4171,7 @@ export class Fork {
         '--rpc-addr',
         this.rpcAddr(),
       ]);
-      this.logJournal('advance', 'advanceCheckpoint', undefined, undefined, { phase });
+      this.logJournal('advance', 'advanceCheckpoint', undefined, undefined, { phase, _internal: INTERNAL });
     }
     } catch (err) {
       // As warp(): a checkpoint may have sealed before the failure
@@ -3522,13 +4182,13 @@ export class Fork {
           `advanceCheckpoint (failed, checkpoint may have sealed: ${
             err instanceof Error ? err.message : String(err)
           })`,
-          { phase },
+          { phase, _internal: INTERNAL },
         );
-        this.logJournal('advance', 'advanceCheckpoint (failed)', undefined, undefined, { phase });
+        this.logJournal('advance', 'advanceCheckpoint (failed)', undefined, undefined, { phase, _internal: INTERNAL });
       }
       throw err;
     }
-    this.logTaint('advance', 'advanceCheckpoint', { phase });
+    this.logTaint('advance', 'advanceCheckpoint', { phase, _internal: INTERNAL });
   }
 
   async status(): Promise<ForkStatus> {
@@ -3551,7 +4211,17 @@ export class Fork {
     seedObjects: readonly string[],
     expected?: Readonly<Record<string, ExpectedSeedObjectRef>>,
   ): Promise<VerifiedSeedObject[]> {
-    return verifySeededObjects(this, seedObjects, expected);
+    for (const id of seedObjects) {
+      try { this.#knownSeededObjects.add(normalizeAddress(id)); } catch { /* verify throws */ }
+    }
+    try {
+      const verified = await verifySeededObjects(this, seedObjects, expected);
+      if (seedObjects.length > 0) this.#seededObjectsVerified = true;
+      return verified;
+    } catch (err) {
+      if (seedObjects.length > 0) this.#seededObjectsVerified = false;
+      throw err;
+    }
   }
 
   /** Last seeded-address enumeration outcome (null = never checked). */
@@ -3559,6 +4229,229 @@ export class Fork {
     return this.#seedVerification
       ? Object.freeze(this.#seedVerification.map((c) => Object.freeze({ ...c })))
       : null;
+  }
+
+  /** True when strict-seeds mode is on (opts/env): balance assertions
+   *  on unseeded/unknown addresses throw instead of warning. */
+  get strictSeeds(): boolean {
+    return this.#strictSeeds || process.env.SUIFORGE_STRICT_SEEDS === '1';
+  }
+
+  /**
+   * Declare the COMPLETE boot seed manifest for this fork (attach mode:
+   * the verified actual manifest; owned mode sets it automatically).
+   * This seeds nothing — seeds are boot-time — it enables unseeded-read
+   * tracking: reads of ids absent from the manifest are recorded in
+   * stateCompleteness and warned. Declaring a partial manifest will
+   * flag genuinely-seeded ids as unseeded; declare the whole manifest.
+   */
+  declareSeedManifest(manifest: {
+    seedAddresses?: readonly string[];
+    seedObjects?: readonly string[];
+  }): void {
+    for (const a of manifest.seedAddresses ?? []) {
+      const n = normalizeAddress(a);
+      this.#seedAddresses.add(n);
+      this.#knownSeededAddresses.add(n);
+    }
+    for (const o of manifest.seedObjects ?? []) {
+      const n = normalizeAddress(o);
+      this.#seedObjects.add(n);
+      this.#knownSeededObjects.add(n);
+    }
+    this.#manifestKnown = true;
+  }
+
+  /** Mark the manifest unknown again (e.g. engine resumed a fork
+   *  seeded by an earlier boot with a possibly different manifest). */
+  markSeedManifestUnknown(): void {
+    this.#manifestKnown = false;
+    this.#seedAddresses.clear();
+    this.#seedObjects.clear();
+  }
+
+  /** Seeded-ness of an address: true = seeded/known-local, false =
+   *  manifest known and absent (unseeded), null = manifest unknown. */
+  isSeededAddress(address: string): boolean | null {
+    const n = normalizeAddress(address);
+    if (this.#knownSeededAddresses.has(n)) return true;
+    return this.#manifestKnown ? false : null;
+  }
+
+  /** Seeded-ness of an object id; see isSeededAddress. */
+  isSeededObject(objectId: string): boolean | null {
+    const n = normalizeAddress(objectId);
+    if (this.#knownSeededObjects.has(n)) return true;
+    return this.#manifestKnown ? false : null;
+  }
+
+  /**
+   * STATE_COMPLETENESS snapshot: manifest known?, seeded addresses
+   * enumerated non-empty?, seeded objects verified?, unseeded-read
+   * warnings and dynamic-field limits tracked during the run. Frozen
+   * copy; carried into every run record/report by the CLI/report layer.
+   * 'seeded-enumerated' never claims protocol completeness (dynamic-
+   * field children of seeded parents do not enumerate — N8).
+   */
+  get stateCompleteness(): StateCompleteness {
+    const snap = deriveStateCompleteness({
+      seedAddresses: this.#manifestKnown ? [...this.#seedAddresses] : null,
+      seedObjects: this.#manifestKnown ? [...this.#seedObjects] : null,
+      manifestKnown: this.#manifestKnown,
+      seedVerification: this.#seedVerification
+        ? this.#seedVerification.map((c) => ({ ...c }))
+        : null,
+      seededObjectsVerified: this.#seededObjectsVerified,
+      unseededReads: [...this.#unseededReads.values()].map((w) => ({ ...w })),
+      dynamicFieldLimits: [...this.#dynamicFieldLimits.values()].map((w) => ({ ...w })),
+      unknownSeedStatusReads: [...this.#unknownSeedStatusReads.values()].map((w) => ({ ...w })),
+    });
+    return Object.freeze({
+      ...snap,
+      seedAddresses: snap.seedAddresses ? Object.freeze([...snap.seedAddresses]) as string[] : null,
+      seedObjects: snap.seedObjects ? Object.freeze([...snap.seedObjects]) as string[] : null,
+      seedVerification: snap.seedVerification
+        ? Object.freeze(snap.seedVerification.map((c) => Object.freeze({ ...c }))) as StateCompleteness['seedVerification']
+        : null,
+      unseededReads: Object.freeze(snap.unseededReads.map((w) => Object.freeze({ ...w }))) as UnseededReadWarning[],
+      dynamicFieldLimits: Object.freeze(snap.dynamicFieldLimits.map((w) => Object.freeze({ ...w }))) as DynamicFieldLimitHit[],
+      unknownSeedStatusReads: Object.freeze(snap.unknownSeedStatusReads.map((w) => Object.freeze({ ...w }))) as UnknownSeedStatusRead[],
+      warnings: Object.freeze([...snap.warnings]) as string[],
+    });
+  }
+
+  #recordUnseededRead(
+    kind: string,
+    id: { address?: string; objectId?: string },
+    seedStatus: 'unseeded' | 'unknown',
+    detail: string,
+    warn: boolean,
+  ): void {
+    const key = `${kind}|${id.address ?? ''}|${id.objectId ?? ''}|${seedStatus}`;
+    const prior = this.#unseededReads.get(key);
+    if (prior) {
+      prior.count += 1;
+      return;
+    }
+    this.#unseededReads.set(key, {
+      kind,
+      ...id,
+      seedStatus,
+      detail,
+      at: nowIso(),
+      count: 1,
+    });
+    // Journal + stderr once per target (deduped): the journal entry is
+    // what lets report derivation downgrade even a forged snapshot.
+    const line =
+      `unseeded-read kind=${kind} ` +
+      `${id.address ? `address=${id.address} ` : ''}` +
+      `${id.objectId ? `objectId=${id.objectId} ` : ''}` +
+      `seedStatus=${seedStatus} — ${detail}`;
+    this.logJournal('unseeded-read', line);
+    if (warn) process.stderr.write(`WARNING: STATE_COMPLETENESS ${line}\n`);
+  }
+
+  #recordUnknownRead(kind: string, id: { address?: string; objectId?: string }): void {
+    const key = `${kind}|${id.address ?? ''}|${id.objectId ?? ''}`;
+    const prior = this.#unknownSeedStatusReads.get(key);
+    if (prior) prior.count += 1;
+    else this.#unknownSeedStatusReads.set(key, { kind, ...id, count: 1 });
+  }
+
+  /** Instrumentation hook (fetchBalance): plain balance read. Warns
+   *  when provably unseeded; counted silently when manifest unknown. */
+  noteBalanceRead(address: string): void {
+    const n = normalizeAddress(address);
+    const seeded = this.isSeededAddress(n);
+    if (seeded === true) return;
+    if (seeded === null) return this.#recordUnknownRead('balance', { address: n });
+    this.#recordUnseededRead(
+      'balance', { address: n }, 'unseeded',
+      'balance read of unseeded address is seed-bounded: 0/empty does not prove the account holds nothing at the pin (false-zero risk)',
+      true,
+    );
+  }
+
+  /** Instrumentation hook (expectBalance / runner fallback): balance
+   *  ASSERTION. Warns by default on unseeded/unknown; throws
+   *  UnseededBalanceAssertionError in strict mode. */
+  noteBalanceAssertion(address: string, opts?: ExpectBalanceOptions): void {
+    const n = normalizeAddress(address);
+    const seeded = this.isSeededAddress(n);
+    if (seeded === true) return;
+    const seedStatus = seeded === false ? 'unseeded' : 'unknown';
+    this.#recordUnseededRead(
+      'balance-assertion', { address: n }, seedStatus,
+      `balance assertion on ${seedStatus === 'unseeded' ? 'unseeded' : 'seed-status-unknown'} address: ` +
+        'seed-bounded read — a passing 0 is a false-zero, not proof of empty/drained' +
+        (opts?.allowUnseeded ? ' (acknowledged via allowUnseeded)' : ''),
+      !opts?.allowUnseeded,
+    );
+    const strict = opts?.strict ?? this.strictSeeds;
+    if (strict && !opts?.allowUnseeded) {
+      throw new UnseededBalanceAssertionError(n, seedStatus);
+    }
+  }
+
+  /** Instrumentation hook (selectCoinObjects): owned-object enumeration. */
+  noteOwnedObjectsRead(address: string, _count?: number): void {
+    const n = normalizeAddress(address);
+    const seeded = this.isSeededAddress(n);
+    if (seeded === true) return;
+    if (seeded === null) return this.#recordUnknownRead('owned-objects', { address: n });
+    this.#recordUnseededRead(
+      'owned-objects', { address: n }, 'unseeded',
+      'owned-object enumeration of unseeded address is partial (local writes only): empty/short does not prove it holds nothing at the pin',
+      true,
+    );
+  }
+
+  /** Instrumentation hook (fetchObjects / runner expectObject): an
+   *  object read that came back missing. Present objects are lazy-
+   *  fetched and authoritative, so only missing reads are tracked. */
+  noteObjectReadMissing(objectId: string): void {
+    let n: string;
+    try { n = normalizeAddress(objectId); } catch { return; }
+    const seeded = this.isSeededObject(n);
+    if (seeded === true) return;
+    if (seeded === null) return this.#recordUnknownRead('object', { objectId: n });
+    this.#recordUnseededRead(
+      'object', { objectId: n }, 'unseeded',
+      'object read of unseeded id returned missing: indistinguishable from nonexistent — seed it (seed_objects) to prove absence',
+      true,
+    );
+  }
+
+  /** Instrumentation hook (listDynamicFields): empty enumeration. */
+  noteDynamicFieldRead(parentId: string, count: number): void {
+    if (count > 0) return;
+    let n: string;
+    try { n = normalizeAddress(parentId); } catch { return; }
+    const seeded = this.isSeededObject(n);
+    if (seeded === true) return;
+    if (seeded === null) return this.#recordUnknownRead('dynamic-fields', { objectId: n });
+    this.#recordUnseededRead(
+      'dynamic-fields', { objectId: n }, 'unseeded',
+      'dynamic-field enumeration of unseeded parent returned empty: local-writes-only, does not prove the parent holds no fields',
+      true,
+    );
+  }
+
+  /** Instrumentation hook: a dynamic-field walk hit a limit/cap. */
+  noteDynamicFieldLimit(kind: string, parentId: string | undefined, detail: string): void {
+    let parent: string | undefined;
+    try { parent = parentId ? normalizeAddress(parentId) : undefined; } catch { parent = undefined; }
+    const key = `${kind}|${parent ?? ''}`;
+    const prior = this.#dynamicFieldLimits.get(key);
+    if (prior) { prior.count += 1; return; }
+    this.#dynamicFieldLimits.set(key, {
+      kind, ...(parent ? { parentId: parent } : {}), detail, at: nowIso(), count: 1,
+    });
+    const line =
+      `dynamic-field-limit kind=${kind} ${parent ? `parent=${parent} ` : ''}— ${detail}`;
+    this.logJournal('dynamic-field-limit', line);
+    process.stderr.write(`WARNING: STATE_COMPLETENESS ${line}\n`);
   }
 
   /**
@@ -3572,7 +4465,7 @@ export class Fork {
     seedAddresses: readonly string[],
     opts?: { strict?: boolean },
   ): Promise<SeedAddressCheck[]> {
-    const core = coreOf(this.client);
+    const core = coreOf(this.#client);
     const checks: SeedAddressCheck[] = [];
     for (const raw of seedAddresses) {
       const address = normalizeAddress(raw);
@@ -3585,9 +4478,9 @@ export class Fork {
           objects = Array.isArray(res?.objects) ? res.objects.length : null;
           if (res?.hasNextPage) objects = Math.max(objects ?? 0, 1);
         }
-        const getAll = core?.getAllBalances ?? this.client?.getAllBalances;
+        const getAll = core?.getAllBalances ?? this.#client?.getAllBalances;
         if (typeof getAll === 'function') {
-          const res: any = await getAll.call(core ?? this.client, { address, limit: 50, cursor: null });
+          const res: any = await getAll.call(core ?? this.#client, { address, limit: 50, cursor: null });
           balances = Array.isArray(res?.balances)
             ? res.balances.filter((b: any) => { try { return BigInt(b?.balance ?? 0) > 0n; } catch { return true; } }).length
             : null;
@@ -3601,6 +4494,7 @@ export class Fork {
       checks.push({ address, empty, unverifiable, objects, balances, ...(error ? { error } : {}) });
     }
     this.#seedVerification = checks;
+    for (const c of checks) this.#knownSeededAddresses.add(c.address);
     const bad = checks.filter((c) => c.empty || c.unverifiable);
     for (const c of bad) {
       const detail =
@@ -3626,12 +4520,137 @@ export class Fork {
     return checks;
   }
 
-  /** Balance helper (getAllBalances path; see fetchBalance). */
+  /** Balance helper (getAllBalances path; see fetchBalance). Pure
+   *  instrumented read: no journal/taint, no stamp effect. */
+  /** Balance helper (getAllBalances path; see fetchBalance).
+   *  Unseeded reads are tracked in stateCompleteness and warned. */
   async balance(
     address: string,
     coinType: string = SUI_COIN_TYPE,
   ): Promise<bigint> {
     return fetchBalance(this, address, coinType);
+  }
+
+  /** Assert an exact balance; see standalone expectBalance for the
+   *  unseeded warn-by-default / throw-in-strict semantics. */
+  async expectBalance(
+    address: string,
+    coinType: string,
+    expected: bigint,
+    opts?: ExpectBalanceOptions,
+  ): Promise<void> {
+    return expectBalance(this, address, coinType, expected, opts);
+  }
+
+  /**
+   * All balance entries for an address (instrumented replacement for
+   * `fork.client.core.listBalances/getAllBalances`). Same strict
+   * duplicate/pagination semantics as balance(); seed-bounded.
+   */
+  async balances(
+    address: string,
+  ): Promise<{ coinType: string; balance: bigint }[]> {
+    return fetchAllBalances(this, address);
+  }
+
+  /**
+   * Fetch objects by id (instrumented replacement for
+   * `fork.client.core.getObjects`): validated identity/version/
+   * digest, missing ids reported, never silently dropped.
+   * See fetchObjects.
+   */
+  async getObjects(objectIds: string[]): Promise<FetchObjectsResult> {
+    return fetchObjects(this, objectIds);
+  }
+
+  /**
+   * Fetch one object by id; throws when it is missing/unusable on
+   * the fork. Returns the FetchedObject ({objectId, version, digest,
+   * type, owner, raw}); `raw` is the client-shaped object (content
+   * bytes etc.) for BCS decoding.
+   */
+  async getObject(objectId: string): Promise<FetchedObject> {
+    const id = normalizeObjectId(objectId);
+    const { objects, missing } = await fetchObjects(this, [id]);
+    const obj = objects.get(id);
+    if (!obj) {
+      throw new Error(
+        `SuiForge: object ${id} not found on fork` +
+          (missing[0]?.error ? `: ${missing[0].error}` : '') +
+          ' (reads are seed-bounded: an unseeded object reads missing)',
+      );
+    }
+    return obj;
+  }
+
+  /**
+   * One page of owned objects (instrumented replacement for
+   * `fork.client.core.getOwnedObjects`). Seed-bounded enumeration:
+   * empty/short means "not seeded (or capped)", not "holds nothing".
+   */
+  async ownedObjects(
+    address: string,
+    opts?: { type?: string; limit?: number; cursor?: string | null },
+  ): Promise<any> {
+    const owner = normalizeAddress(address);
+    if (
+      opts?.limit !== undefined &&
+      (!Number.isSafeInteger(opts.limit) || opts.limit <= 0)
+    ) {
+      throw new Error(
+        `SuiForge: ownedObjects limit must be a positive integer, got ${JSON.stringify(opts.limit)}`,
+      );
+    }
+    const core = coreOf(this.#client);
+    if (!core || typeof core.getOwnedObjects !== 'function') {
+      throw new Error('SuiForge: client.core.getOwnedObjects is unavailable');
+    }
+    const res: any = await core.getOwnedObjects({
+      address: owner,
+      ...(opts?.type !== undefined ? { type: opts.type } : {}),
+      limit: opts?.limit ?? 50,
+      cursor: opts?.cursor ?? null,
+    });
+    if (!res || !Array.isArray(res.objects)) {
+      throw new Error(
+        'SuiForge: client.core.getOwnedObjects returned no objects array; ' +
+          'refusing to treat a malformed page as empty',
+      );
+    }
+    return res;
+  }
+
+  /** Coin<T> objects for an address, largest-first (see
+   *  selectCoinObjects; instrumented replacement for passing
+   *  `fork.client` to it). */
+  async coins(
+    address: string,
+    coinType: string,
+    opts?: { limit?: number },
+  ): Promise<GasCoin[]> {
+    return selectCoinObjects(this, address, coinType, opts);
+  }
+
+  /** SUI coin objects for an address, largest-first (see
+   *  selectGasCoins). */
+  async gasCoins(
+    address: string,
+    opts?: { limit?: number },
+  ): Promise<GasCoin[]> {
+    return selectGasCoins(this, address, opts);
+  }
+
+  /**
+   * Seed-guarded BalanceProxy over this fork's current client
+   * (instrumented replacement for `new BalanceProxy(fork.client)`).
+   * Captures the client installed at call time — create it after any
+   * custom-client assignment. Pure reads; the proxy itself refuses
+   * unseeded addresses.
+   */
+  balanceProxy(
+    opts?: BalanceProxyOptions | Iterable<string>,
+  ): BalanceProxy {
+    return new BalanceProxy(this.#client, opts);
   }
 
   /**
@@ -3666,13 +4685,14 @@ export class Fork {
   ): Promise<DynamicFieldClosureResult> {
     const phase = this.currentPhase; // bound at submission, pre-await
     const result = await dynamicFieldClosureImpl(this, rootIds, opts);
+    // Truncation limit recorded by dynamicFieldClosureImpl hook.
     this.logJournal(
       'dynamic-field-closure',
       `roots=${rootIds.length} fields=${result.fields.length} ` +
         `seedObjects=${result.seedObjects.length} truncated=${result.truncated}`,
       undefined,
       undefined,
-      { phase },
+      { phase, _internal: INTERNAL },
     );
     return result;
   }
@@ -3700,6 +4720,19 @@ export class Fork {
   }
 
   private async snapshotLocked(phase: Phase): Promise<string> {
+    // Hold the cross-process lifecycle lock across stop -> copy ->
+    // restart (Wave 10): previously the lock was released between
+    // stop and the copy, so another process could start an engine
+    // on this dataDir mid-snapshot and tear the copy (or be stopped
+    // by our restart). Inner stop/start reenter the hold.
+    const engine = this.engine as Engine | null;
+    if (engine && typeof engine.runExclusive === 'function') {
+      return engine.runExclusive(() => this.snapshotLockedInner(phase));
+    }
+    return this.snapshotLockedInner(phase);
+  }
+
+  private async snapshotLockedInner(phase: Phase): Promise<string> {
     if (this.closed) {
       // Snapshot restarts the engine: on a closed fork that would
       // resurrect a fork the caller already shut down (Wave 9 c14).
@@ -3756,8 +4789,8 @@ export class Fork {
     }
     // Taint before restart: the snapshot exists on disk even if the
     // engine fails to come back, and a catch must not launder it (L5).
-    this.logTaint('snapshot', `snapshot ${id}`, { phase });
-    this.logJournal('snapshot', `snapshot ${id} dataDir=${dataDir}`, undefined, undefined, { phase });
+    this.logTaint('snapshot', `snapshot ${id}`, { phase, _internal: INTERNAL });
+    this.logJournal('snapshot', `snapshot ${id} dataDir=${dataDir}`, undefined, undefined, { phase, _internal: INTERNAL });
     try {
       await this.restartEngine();
     } catch (err) {
@@ -3794,6 +4827,17 @@ export class Fork {
   }
 
   private async revertLocked(id: string, phase: Phase): Promise<void> {
+    // Same lifecycle-lock hold as snapshot: stop -> staging-swap ->
+    // restart must be atomic against another process starting an
+    // engine on this dataDir mid-swap.
+    const engine = this.engine as Engine | null;
+    if (engine && typeof engine.runExclusive === 'function') {
+      return engine.runExclusive(() => this.revertLockedInner(id, phase));
+    }
+    return this.revertLockedInner(id, phase);
+  }
+
+  private async revertLockedInner(id: string, phase: Phase): Promise<void> {
     if (this.closed) {
       throw new Error(
         'SuiForge: revert() on a closed fork; the engine was ' +
@@ -3886,8 +4930,8 @@ export class Fork {
     // Taint before restart: state already reverted even if the engine
     // fails to come back (L5). Taint/journal themselves are in-memory
     // and are never reverted — history survives across reverts.
-    this.logTaint('revert', `revert ${id}`, { phase });
-    this.logJournal('revert', `revert ${id} dataDir=${dataDir}`, undefined, undefined, { phase });
+    this.logTaint('revert', `revert ${id}`, { phase, _internal: INTERNAL });
+    this.logJournal('revert', `revert ${id} dataDir=${dataDir}`, undefined, undefined, { phase, _internal: INTERNAL });
     await this.restartEngine();
   }
 
@@ -3928,6 +4972,9 @@ export class Fork {
         seedAddresses: undefined,
         seedObjects: undefined,
       });
+      // Snapshot/revert may hold the lifecycle lock across this
+      // restart; the replacement engine reenters that hold.
+      this.engine.inheritLifecycleHoldFrom(engine);
     }
     await (this.engine as Engine).start();
     this.recreateClient();
@@ -3939,8 +4986,8 @@ export class Fork {
     // SuiGrpcClient is custom and left alone); writes the backing
     // field directly so the stock replacement is not itself logged
     // as a custom-client assignment.
-    if (!this._customClientActive && this._client instanceof SuiGrpcClient) {
-      this._client = new SuiGrpcClient({
+    if (!this.#customClientActive && this.#client instanceof SuiGrpcClient) {
+      this.#client = new SuiGrpcClient({
         baseUrl: this.rpcUrl,
         network: this.network,
         // See constructor: never follow redirects off loopback.
@@ -4157,6 +5204,7 @@ export async function createFork(opts: CreateForkOptions = {}): Promise<Fork> {
       client: opts.client,
       whale: opts.whale,
       treasuryCapId: opts.treasuryCapId,
+      strictSeeds: opts.strictSeeds,
       network,
       binaryPath: opts.binaryPath,
       binarySource: opts.binarySource,
@@ -4185,6 +5233,11 @@ export async function createFork(opts: CreateForkOptions = {}): Promise<Fork> {
     engine,
     whale: opts.whale,
     treasuryCapId: opts.treasuryCapId,
+    // Owned boot: the requested manifest IS the boot manifest (engine
+    // seeds exactly these), so unseeded-read tracking is exact.
+    seedAddresses: opts.seedAddresses ?? [],
+    seedObjects: opts.seedObjects ?? [],
+    strictSeeds: opts.strictSeeds,
     network,
     binaryPath: opts.binaryPath,
     binarySource: opts.binarySource,
@@ -4192,6 +5245,7 @@ export async function createFork(opts: CreateForkOptions = {}): Promise<Fork> {
   });
   if (opts.start !== false) {
     const status = await engine.start();
+    if (status.resumed === true) fork.markSeedManifestUnknown();
     // Seed integrity (Wave 9): the manifest is a claim, not proof.
     // Every seeded object must actually be present in fork state with
     // a well-formed ref (and the expected pin ref when supplied)

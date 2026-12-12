@@ -124,7 +124,8 @@ test('wave8: journal entries already in taint are not double-counted', () => {
       journal: [
         { kind: 'execute', phase: 'setup', digest: 'Ddeal', detail: 'sender=0xw', at: AT, seq: 1, impersonated: true },
         { kind: 'deal', phase: 'setup', digest: 'Ddeal', detail: 'deal 1', at: AT, seq: 3 },
-        j('D2', 4),
+        { kind: 'phase', phase: 'exploit', detail: 'phase setup->exploit', phaseFrom: 'setup', phaseTo: 'exploit', at: AT, seq: 4 },
+        j('D2', 5),
       ],
     },
   );
@@ -151,13 +152,17 @@ test('wave8: journal getter-flip cannot validate one seq and store another', () 
 test('wave8: counting dedupes taint digests and reports them in exploitDigests', () => {
   const dup = computeStamp(
     [t('execute', 'exploit', 'ok digest=D1', 1), t('execute', 'exploit', 'ok digest=D1', 2)],
-    { ...FRESH, journal: [] },
+    { ...FRESH, journal: [
+      { kind: 'phase', phase: 'exploit', detail: 'phase setup->exploit', phaseFrom: 'setup', phaseTo: 'exploit', at: AT, seq: 0 },
+    ] },
   );
   assert.equal(dup.counts.exploitSteps, 1);
   assert.deepEqual(dup.counts.exploitDigests, ['D1']);
   const unknownSetup = computeStamp(
-    [t('mystery', 'setup', 'x', 1), t('execute', 'exploit', 'ok', 2)],
-    { ...FRESH, journal: [] },
+    [t('mystery', 'setup', 'x', 1), t('execute', 'exploit', 'ok', 3)],
+    { ...FRESH, journal: [
+      { kind: 'phase', phase: 'exploit', detail: 'phase setup->exploit', phaseFrom: 'setup', phaseTo: 'exploit', at: AT, seq: 2 },
+    ] },
   );
   assert.equal(unknownSetup.counts.setupCheatcodes, 1);
 });
@@ -211,7 +216,9 @@ test('wave8: malformed record renders honest RED instead of crashing', () => {
 test('wave8: report summary counts come from the stamp (no double-count)', () => {
   const md = generateReport(baseRecord({
     taint: [t('execute', 'setup', 'setup exec', 1), t('snapshot', 'setup', 'snap', 2)],
-    journal: [j('D1', 3), j('D1', 4)],
+    journal: [
+      { kind: 'phase', phase: 'exploit', detail: 'phase setup->exploit', phaseFrom: 'setup', phaseTo: 'exploit', at: AT, seq: 3 },
+      j('D1', 4), j('D1', 5)],
   }));
   assert.match(md, /0 setup cheatcode\(s\), 1 exploit-phase execution\(s\)/);
 });
@@ -294,17 +301,21 @@ async function bytesFor(sender) {
 
 test('wave8: logJournal extra cannot override kind/phase; entries frozen', () => {
   const fork = mockFork(async () => ({}));
+  // SFR-02: a public phase relabel throws outright.
+  assert.throws(
+    () => fork.logJournal('deal', 'deal 1', 'D1', undefined, { phase: 'exploit' }),
+    /does not match the current phase/,
+  );
   fork.logJournal('deal', 'deal 1', 'D1', undefined, {
-    kind: 'execute', phase: 'exploit', impersonated: false, at: AT,
+    kind: 'execute', phase: 'setup', impersonated: false, at: AT,
   });
   // Wave 9: the mock client is a custom client, disclosed as the
   // first journal entry; the deal entry follows it.
   assert.equal(fork.journal[0].kind, 'custom-client');
   const dealEntry = fork.journal.find((j) => j.kind === 'deal');
   assert.ok(dealEntry);
-  // phase in extra is the legitimate bound-at-submission channel for
-  // internal callers; kind/detail/at/seq cannot be overridden.
-  assert.equal(dealEntry.phase, 'exploit');
+  // kind/detail/at/seq cannot be overridden via extra.
+  assert.equal(dealEntry.phase, 'setup');
   assert.notEqual(dealEntry.at, AT);
   assert.ok(Object.isFrozen(dealEntry));
   assert.throws(() => fork.logTaint('mint-everything', 'x'), /unknown taint kind/);

@@ -92,9 +92,12 @@ so bridge-dependent amounts/approvals prove the payout path only,
 like randomness/epoch. In setup both are YELLOW; a setup-labelled
 `denylist-read` interleaved between exploit steps stays YELLOW and
 an interleaved `bridge-read` is RED (phase flipping launders
-neither). Detection is PTB-visible only — transitive reads inside a
-called package remain invisible (§6); record those with
-`logTaint('denylist-read' | 'bridge-read', …)`.
+neither). Transitive dependence is instrumented post-execution
+(Wave 10, §6): system objects in effects/object changes and
+system-package events grade like the direct touch, and
+called-package linkage to `0x3`/`0xb` caps YELLOW
+(`dependency-unknown`). Traceless reads remain invisible (§6);
+record known ones with `logTaint('denylist-read' | 'bridge-read', …)`.
 
 ## 3. No epoch advance exposed
 
@@ -145,22 +148,61 @@ The stamp judges the taint journal. Know its edges:
 - Impersonation taint is **deduplicated per address + phase** and
   recorded after execution; fidelity-signal taint (randomness /
   validator / epoch / denylist / bridge) is journaled before sending.
-- **`fork.client` raw access bypasses journal and stamp entirely.**
-  Anything executed or read through the raw client is invisible to
-  the stamp. Injecting a custom client (`opts.client`, or assigning
-  `fork.client = …`) is journal-logged (`custom-client`), latched in
-  the run record (`customClientUsed`), disclosed in the report, and
-  caps the stamp at **YELLOW**: its evidence is client-asserted, not
-  engine-verified, and must never look identical to a stock-client
-  run. The taint/journal views are frozen snapshots (mutation such
+- **The RPC client is private; raw access is disclosed and capped
+  (SFR-01).** `fork.client` is write-only (reading it is
+  `undefined`) — it used to hand out the live stock client, so
+  anything executed/read through it was invisible to journal, taint
+  and stamp beside a clean GREEN. Instrumented reads
+  (`fork.balance(s)`/`getObject(s)`/`ownedObjects`/`coins`/
+  `gasCoins`/`listDynamicFields`/`balanceProxy`) and `Actor.execute`
+  are the supported surface. The one raw escape hatch,
+  `fork.rawClient()`, is journal-logged (`raw-client`,
+  `customClient: true`), latched (`rawClientUsed` +
+  `customClientUsed`), disclosed in the report, and caps the stamp
+  at **YELLOW**. Injecting a custom client (`opts.client`, or
+  assigning `fork.client = …`) is likewise journal-logged
+  (`custom-client`), latched, disclosed, and YELLOW-capped: its
+  evidence is client-asserted, not engine-verified, and must never
+  look identical to a stock-client run. The taint/journal views are frozen snapshots (mutation such
   as `fork.taint.length = 0` throws) — that stops casual
   history-rewriting, but the stamp is still a reporting discipline,
   not a tamper-proof ledger against a malicious in-process author
   (§22).
-- Detection runs only in `Actor.execute` and only sees the PTB:
-  transitive randomness/validator/epoch/denylist/bridge reads inside
-  a called package are invisible, and a pure-address `0x8`/`0x403`/`0x9`
-  input that is never called is not flagged.
+- Detection runs in `Actor.execute`: direct PTB touches pre-send,
+  plus post-execution transitive evidence (Wave 10) — system
+  objects (`0x5`/`0x7`/`0x8`/`0x9`/`0x403`, not Clock `0x6`) in
+  effects/object changes and events from system packages
+  (`0x3`, `0xb`, `0x2::random`/`deny_list`/`bridge`/
+  `authenticator_state`) grade exactly like the direct touch, and
+  the stamp grades the same evidence from the journal alone.
+  Called-package linkage is fetched from the fork
+  (MovePackageService `getPackage`, whose linkage is transitive;
+  graph-walked, cycle-safe, cached per client) and recorded as
+  `dependencyProvenance` on the journal entry: linkage reaching
+  `0x3` (sui_system) or `0xb` (bridge) is capability, not proof
+  this execution took that path, so it caps **YELLOW**
+  (`dependency-unknown`), never RED. Linkage to `0x2` proves
+  nothing (every package links the framework; randomness and
+  deny-list live inside `0x2`, so linkage cannot distinguish
+  them). When linkage cannot be established for an opaque
+  (non-framework) package call, provenance is `unknown` and the
+  stamp **discloses** it (`stamp.disclosures`, printed by
+  `formatStamp`/reports) without capping GREEN on opacity alone:
+  every real protocol call is an opaque package, so capping would
+  make GREEN unreachable and destroy the stamp's distinction for a
+  possibility the GREEN summary already fences. Specific evidence
+  caps; mere opacity discloses.
+- **What remains undetectable:** traceless transitive reads —
+  `ctx.epoch()` / `epoch_timestamp_ms()` inside a package, and
+  read-only framework logic that emits no event and mutates no
+  system object. The bound is narrower than it looks: Move cannot
+  fabricate `&Random`/`&SuiSystemState`/`&DenyList`/`&Bridge` from
+  an address, so those reads require the object as a PTB input
+  (directly detected); the invisible residue is epoch/time and
+  pure computation over already-passed values. A pure-address
+  `0x8`/`0x403`/`0x9` input that is never called is likewise not
+  flagged. Authors who know a package reads epoch transitively
+  must `logTaint('epoch', …)`.
 - **Ephemeral executes are journal-only:** journal-aware stamp
   counting (`opts.journal`, used by CLI + report) counts them as
   exploit steps with digests — proven across the protocol proofs.
@@ -438,8 +480,9 @@ the whole Fork/Actor/Transaction API — the appearance of a sandbox
 without the boundary. The stamp judges the journal the harness
 recorded, not the chain state independently, and frozen
 taint/journal views do not make it proof against a malicious PoC
-author (raw `fork.client`, public journal APIs, or a hand-written
-record all remain available in-process).
+author (`fork.rawClient()` — journalled and YELLOW-capped —
+public journal APIs, or a hand-written record all remain available
+in-process).
 
 Plainly: **only run PoCs you trust, or run untrusted ones in a
 disposable container/VM / separate unprivileged user with no

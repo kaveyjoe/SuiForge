@@ -74,3 +74,35 @@ pre-0.1.1 rule (verbatim in their READMEs); 0.1.1 grades
 exploit-phase `validator-read` YELLOW with the fictional-validator
 caveat, so the same benign sequences now stamp YELLOW (setup deal +
 0x5 read), never GREEN.
+
+## Coverage matrix (Wave 10 audit)
+
+Three evidence tiers — do not conflate them. **Acceptance** =
+live-fork execution against real deployed objects at a pin
+(`tests/acceptance/`, opt-in, excluded from default discovery).
+**Example** = runnable fork script (`examples/`), same live tier
+when run, not a recorded proof. **Offline mock** =
+`test/wave10-protocol-mocks.test.mjs`: synthetic protocol-shaped
+data through PTB provenance extraction, fidelity detection, stamp
+grading, report rendering, and assertion helpers. Mock coverage
+proves SuiForge handles the *shape*; it is not protocol evidence.
+
+| Behaviour | Acceptance (live) | Example | Offline mock | Gap |
+|---|---|---|---|---|
+| Status / advance / pin | — | `basic.fork.js` | — | — |
+| Impersonate / deal / warp | setup legs of proofs | `impersonate-warp.fork.js` | stamp sweep (Wave 10) | — |
+| Move publish + call vs Clock | — | `move-counter/` | — | upgrade-on-fork live proof is gated e2e, not acceptance |
+| CLMM swap (flash + repay) | Cetus (Wave 7 proof above) | `cetus-swap.fork.js` | aggregator hop targets | tick-crossing at size unproven |
+| CLMM LP lifecycle | `cetus-lp` open/add/remove/collect/close | — | position NFT create/mutate/delete, fee-collect event/balances | fee/reward accrual over time unproven |
+| Aggregator route | `aggregator` single SDK partner route ×2 | — | multi-hop PTB targets, slippage-abort step counting | multi-hop/multi-DEX live route unproven |
+| Orderbook place/cancel | DeepBook (see fidelity.md) | — | place/cancel targets, balance-manager input | — |
+| Orderbook fill | `deepbook-fill` crossing partial fill | — | partial-fill balance changes, `OrderFilled`, self-match abort shape | market/swap, DEEP fees, self-match live unproven |
+| Lending deposit/withdraw/borrow/repay | `navi`, `navi-withdraw`, `scallop` (deposit/withdraw), `suilend` obligation | — | validator-read YELLOW grading, stale-oracle abort shape | liquidation live unproven (Navi/Suilend); Scallop borrow success unproven |
+| LST stake/unstake | `haedal` stake, instant + delayed unstake | — | 0x5 stake YELLOW, epoch-fence RED | ticket redemption/rewards unproven (epoch fence) |
+| Weighted AMM swap | `aftermath` 20/80 both ways | — | — | LP/multi-asset/stable pools unproven |
+| Regulated coin / DenyList | — | — | 0x403 grading YELLOW | live regulated-coin path unproven |
+| Bridge-dependent path | — | — | 0x9 grading RED (stamp tests) | by design: fork bridge committee is fictional (N11) |
+
+Report/stamp provenance consistency across these shapes (CLI stamp
+vs regenerated stamp, fabrication attempts) is covered by
+`test/wave10-provenance-consistency.test.mjs` (SFR-10).

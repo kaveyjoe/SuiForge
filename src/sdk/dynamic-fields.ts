@@ -28,6 +28,7 @@
  * Reads only: no taint, no stamp effect.
  */
 import { deriveDynamicFieldID } from '@mysten/sui/utils';
+import { clientOfFork } from './internal.js';
 import {
   contentUidOffset,
   fetchObjects,
@@ -99,8 +100,10 @@ const READ_MASK_PATHS = [
 ];
 const MAX_LIST_PAGES = 100;
 
-function clientOf(fork: { client: any }): any {
-  return fork?.client ?? fork;
+function clientOf(fork: any): any {
+  // Real Fork: #private client via the internal registry (SFR-01).
+  // Foreign { client } mocks: their own property. Bare client: itself.
+  return clientOfFork(fork) ?? fork;
 }
 
 function bcsBytes(value: any): Uint8Array {
@@ -132,7 +135,7 @@ function kindOf(raw: any): DynamicFieldEntry['kind'] {
  * core client's convention.
  */
 export async function listDynamicFields(
-  fork: { client: any },
+  fork: any,
   parentId: string,
   opts?: { limit?: number; cursor?: string | null },
 ): Promise<ListDynamicFieldsResult> {
@@ -327,14 +330,21 @@ export async function listDynamicFields(
     }
     seenCursors.add(nextCursor as string);
     cursor = nextCursor;
-    if (limit !== undefined && fields.length >= limit) break;
+    if (limit !== undefined && fields.length >= limit) {
+      if (hasNextPage) {
+        try { (fork as any)?.noteDynamicFieldLimit?.('limit', parent, `listDynamicFields limit=${limit} reached with more fields available (hasNextPage)`); } catch { /* tracking only */ }
+      }
+      break;
+    }
     if (page === MAX_LIST_PAGES - 1) {
+      try { (fork as any)?.noteDynamicFieldLimit?.('page-cap', parent, `listDynamicFields stopped after ${MAX_LIST_PAGES} pages with more available`); } catch { /* tracking only */ }
       warnings.push(
         `listDynamicFields stopped after ${MAX_LIST_PAGES} pages with more ` +
           'available; result is truncated (pass cursor to continue)',
       );
     }
   }
+  try { (fork as any)?.noteDynamicFieldRead?.(parent, fields.length); } catch { /* tracking only */ }
   return {
     fields,
     cursor,
@@ -358,7 +368,7 @@ export async function listDynamicFields(
  * derived field id + seed hint.
  */
 export async function getDynamicField(
-  fork: { client: any },
+  fork: any,
   parentId: string,
   name: DynamicFieldNameInput,
 ): Promise<GetDynamicFieldResult> {
@@ -586,7 +596,7 @@ function valueTypeFromFieldType(fieldType: string): string {
  * do not enumerate — see the module fence).
  */
 export async function dynamicFieldClosure(
-  fork: { client: any },
+  fork: any,
   rootIds: string[],
   opts?: { maxDepth?: number; maxObjects?: number },
 ): Promise<DynamicFieldClosureResult> {
@@ -626,8 +636,11 @@ export async function dynamicFieldClosure(
   }
   const seenFields = new Set<string>();
   const visited = new Set<string>();
-  while (queue.length > 0) {
-    const { id, depth } = queue.shift() as { id: string; depth: number };
+  // Head index, not queue.shift(): shift() memmoves the whole queue per
+  // pop, O(n^2) at the 5,000-object cap (Wave 10). BFS order unchanged.
+  let queueHead = 0;
+  while (queueHead < queue.length) {
+    const { id, depth } = queue[queueHead++] as { id: string; depth: number };
     if (visited.has(id)) continue;
     visited.add(id);
     if (depth >= maxDepth) {
@@ -671,6 +684,16 @@ export async function dynamicFieldClosure(
       );
       break;
     }
+  }
+  if (truncated) {
+    try {
+      (fork as any)?.noteDynamicFieldLimit?.(
+        warnings.some((w) => w.includes('maxDepth')) ? 'maxDepth' : 'maxObjects',
+        rootIds[0],
+        warnings.filter((w) => /truncat|maxDepth|maxObjects/.test(w)).join('; ') ||
+          'dynamicFieldClosure truncated',
+      );
+    } catch { /* tracking only */ }
   }
   return {
     seedObjects: [...seed],

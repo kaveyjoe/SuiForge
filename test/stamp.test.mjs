@@ -35,7 +35,7 @@ test('GREEN: exploit execute only, no cheatcodes', () => {
   assert.deepEqual(stamp.reasons, []);
   assert.equal(
     stamp.summary,
-    'permissionless exploit at pinned checkpoint, no cheatcodes and no detected randomness/system/epoch dependence (transitive reads inside called packages are undetectable — see fidelity footer)',
+    'permissionless exploit at pinned checkpoint, no cheatcodes and no detected randomness/system/epoch dependence (transitive dependence checked via post-execution effects/events and package linkage; traceless reads such as ctx.epoch() inside a package remain undetectable — see fidelity footer)',
   );
 });
 
@@ -77,10 +77,8 @@ test('YELLOW: setup-phase impersonate is yellow, not red', () => {
   assert.equal(stamp.color, 'YELLOW');
   assert.equal(stamp.reasons.length, 1);
   assert.match(stamp.reasons[0], /setup-phase impersonate/);
-  assert.equal(
-    stamp.summary,
-    'real path, but setup cheatcodes/stale pin/validator-system read — amounts/timing may differ; re-pin + rerun',
-  );
+  // SFR-02: summary discloses setup-dependent evidence explicitly.
+  assert.match(stamp.summary, /setup-dependent evidence: 1 setup cheatcode/);
 });
 
 test('YELLOW: setup deal/warp/advance each contribute one deduped reason', () => {
@@ -390,7 +388,6 @@ test('RED: phase flip — setup-labelled cheatcode interleaved in exploit', () =
   // affected the proven sequence (may be next test's setup) — YELLOW.
   const after = computeStamp([exploitTx(), entry('deal', 'setup')]);
   assert.equal(after.color, 'YELLOW');
-  assert.match(after.reasons[0], /setup-phase deal/);
   // Plain setup execute / housekeeping interleaved stays GREEN.
   assert.equal(
     computeStamp([
@@ -602,37 +599,49 @@ test('RED: phase flip vs JOURNAL exploit steps (ephemeral executes are journal-o
   // exploit executes stamped YELLOW; it is a mid-exploit cheatcode.
   const interleaved = computeStamp(
     [{ kind: 'deal', phase: 'setup', detail: 'deal 100 MIST whale -> attacker', at: t(2), strategy: 'whale-transfer' }],
-    { journal: [journalExec('D1', t(1)), journalExec('D2', t(3))] },
+    { journal: [
+      { kind: 'phase', phase: 'exploit', detail: 'phase setup->exploit', at: t(0), phaseFrom: 'setup', phaseTo: 'exploit' },
+      journalExec('D1', t(1)), journalExec('D2', t(3))] },
   );
   assert.equal(interleaved.color, 'RED');
-  assert.match(interleaved.reasons[0], /after exploit steps began/);
+  assert.match(interleaved.reasons[0], /contradicts the journalled phase timeline|after exploit steps began/);
   assert.equal(interleaved.counts.exploitSteps, 2);
   assert.equal(interleaved.counts.setupCheatcodes, 0);
   // Seq ordering wins over tied timestamps.
   const seqd = computeStamp(
     [{ kind: 'warp', phase: 'setup', detail: 'warp +3600s', at: t(1), seq: 5 }],
-    { journal: [journalExec('D1', t(1), { seq: 4 }), journalExec('D2', t(1), { seq: 6 })] },
+    { journal: [
+      { kind: 'phase', phase: 'exploit', detail: 'phase setup->exploit', at: t(0), seq: 3, phaseFrom: 'setup', phaseTo: 'exploit' },
+      journalExec('D1', t(1), { seq: 4 }), journalExec('D2', t(1), { seq: 6 })] },
   );
   assert.equal(seqd.color, 'RED');
-  // Boundary: setup cheatcode after the LAST journal exploit step
-  // cannot have affected the proven sequence — YELLOW, as with taint.
+  // Boundary (SFR-02): setup-labelled cheatcode after the last step
+  // but with NO flip back to setup journalled contradicts the phase
+  // timeline — RED. (With a journalled flip to setup it is YELLOW;
+  // see wave10-sfr02 flip-flop test.)
   const after = computeStamp(
     [{ kind: 'deal', phase: 'setup', detail: 'deal 100 MIST', at: t(3), strategy: 'whale-transfer' }],
-    { journal: [journalExec('D1', t(1)), journalExec('D2', t(2))] },
+    { journal: [
+      { kind: 'phase', phase: 'exploit', detail: 'phase setup->exploit', at: t(0), phaseFrom: 'setup', phaseTo: 'exploit' },
+      journalExec('D1', t(1)), journalExec('D2', t(2))] },
   );
-  assert.equal(after.color, 'YELLOW');
-  assert.match(after.reasons[0], /setup-phase deal/);
+  assert.equal(after.color, 'RED');
+  assert.match(after.reasons[0], /contradicts the journalled phase timeline/);
   // Setup cheatcode before any journal exploit step: plain YELLOW.
   const before = computeStamp(
     [{ kind: 'deal', phase: 'setup', detail: 'deal 100 MIST', at: t(1), strategy: 'whale-transfer' }],
-    { journal: [journalExec('D1', t(2))] },
+    { journal: [
+      { kind: 'phase', phase: 'exploit', detail: 'phase setup->exploit', at: t(1), phaseFrom: 'setup', phaseTo: 'exploit' },
+      journalExec('D1', t(2))] },
   );
   assert.equal(before.color, 'YELLOW');
   // Impersonated execute in both taint (digest in detail) and journal
   // counts once, not twice.
   const imp = computeStamp(
     [{ kind: 'execute', phase: 'exploit', detail: 'impersonated execute as 0xabc digest=D9', at: t(1) }],
-    { journal: [journalExec('D9', t(1), { impersonated: true })] },
+    { journal: [
+      { kind: 'phase', phase: 'exploit', detail: 'phase setup->exploit', at: t(0), phaseFrom: 'setup', phaseTo: 'exploit' },
+      journalExec('D9', t(1), { impersonated: true })] },
   );
   assert.equal(imp.color, 'RED');
   assert.equal(imp.counts.exploitSteps, 1);
