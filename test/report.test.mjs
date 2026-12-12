@@ -238,9 +238,9 @@ test('runner discovers and runs temp .fork.js/.mjs/.ts, pass + fail', async () =
   const results = await runForkTests({ dir, fork: { marker: 42 } });
   const byName = new Map(results.map((r) => [r.name, r]));
   assert.equal(byName.get('pass').ok, true, JSON.stringify(results));
-  // .fork.ts needs Node 24 type-stripping; on Node 20/22 it must fail
+  // .fork.ts needs Node >=22 type-stripping; on Node 20 it must fail
   // loudly with that guidance, never silently pass or vanish.
-  if (Number(process.versions.node.split('.')[0]) >= 24) {
+  if (Number(process.versions.node.split('.')[0]) >= 22) {
     assert.equal(byName.get('typed').ok, true, JSON.stringify(results));
   } else {
     assert.equal(byName.get('typed').ok, false, JSON.stringify(results));
