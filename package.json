@@ -1,8 +1,8 @@
 {
   "author": {
-    "name": "Bibek Kandel (SuiZero)",
+    "name": "SuiZero",
     "email": "web3.kaveyjoe@gmail.com",
-    "url": "https://github.com/kaveyjoe"
+    "url": "https://suizero.xyz"
   },
   "bin": {
     "suiforge": "bin/suiforge"
@@ -80,7 +80,7 @@
     "CONTRIBUTING.md",
     "CODE_OF_CONDUCT.md"
   ],
-  "homepage": "https://github.com/suizero/SuiForge",
+  "homepage": "https://forge.suizero.xyz",
   "keywords": [
     "sui",
     "mainnet-fork",
@@ -121,5 +121,5 @@
   ],
   "type": "module",
   "types": "./dist/sdk/index.d.ts",
-  "version": "0.1.3"
+  "version": "0.1.4"
 }

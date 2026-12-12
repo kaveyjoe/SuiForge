@@ -22,10 +22,10 @@ running a different engine binary via `SUIFORGE_ENGINE` is at your own risk.
 Please report privately first:
 
 1. **Preferred:** GitHub private vulnerability reporting —
-   <https://github.com/kaveyjoe/SuiForge/security/advisories/new>
+   <https://github.com/suizero/SuiForge/security/advisories/new>
    (Security tab → "Report a vulnerability").
 2. If private reporting is unavailable to you, open a GitHub issue at
-   <https://github.com/kaveyjoe/SuiForge/issues> with the minimum detail
+   <https://github.com/suizero/SuiForge/issues> with the minimum detail
    needed to make contact, and **no exploit details, keys, or live-target
    information** in the public issue. We will move it to a private advisory.
 

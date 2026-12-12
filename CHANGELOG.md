@@ -4,6 +4,24 @@ All notable changes to SuiForge are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4] - 2026-12-12
+
+### Changed
+- Project moved to the **suizero** GitHub organization:
+  repository, bugs, and documentation links now point to
+  [suizero/SuiForge](https://github.com/suizero/SuiForge)
+  (old URLs redirect). Package metadata (repository, bugs,
+  homepage, author) updated accordingly; attribution is
+  SuiZero throughout.
+- `@mysten/sui` dependency updated 1.45.2 -> 3.1.2
+  (Dependabot major bump, now shipped and test-verified).
+- No SuiForge API changes in this release.
+
+### Added
+- Official SuiForge website live at
+  [forge.suizero.xyz](https://forge.suizero.xyz)
+  (source in the suizero/Website repository).
+
 ## [0.1.3] - 2026-12-12
 
 ### Fixed

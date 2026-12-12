@@ -16,7 +16,7 @@ on PATH (or `SUIFORGE_SUI=/path/to/sui`) is needed only for Move
 publish/build paths — compiler only, never `sui client publish`.
 
 ```bash
-git clone https://github.com/kaveyjoe/SuiForge.git
+git clone https://github.com/suizero/SuiForge.git
 cd SuiForge
 npm install
 npm run build        # tsc, strict — must exit 0

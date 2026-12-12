@@ -36,7 +36,6 @@ npm install -D suiforge
 
 *By [SuiZero](https://suizero.xyz).*
 
-
 </div>
 
 ---
@@ -569,6 +568,5 @@ their owners.
 *Prove it on the fork. Stamp it honestly. Then file it.*
 
 By [SuiZero](https://suizero.xyz)
-
 
 </div>
