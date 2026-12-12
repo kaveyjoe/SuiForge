@@ -160,11 +160,16 @@ export async function listDynamicFields(
   let hasNextPage = false;
 
   const rawList = client?.stateService?.listDynamicFields;
-  const coreList = client?.core?.getDynamicFields ?? client?.getDynamicFields;
+  // @mysten/sui 3.x: core.listDynamicFields; 1.x: core.getDynamicFields.
+  const coreList =
+    client?.core?.listDynamicFields ??
+    client?.core?.getDynamicFields ??
+    client?.listDynamicFields ??
+    client?.getDynamicFields;
   if (typeof rawList !== 'function' && typeof coreList !== 'function') {
     throw new Error(
       'SuiForge: client.stateService.listDynamicFields / ' +
-        'client.core.getDynamicFields is unavailable',
+        'client.core.listDynamicFields/getDynamicFields is unavailable',
     );
   }
 
