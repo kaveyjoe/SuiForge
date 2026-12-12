@@ -211,7 +211,7 @@ test('toctou: rename-swap of a Linux ELF is refused, swapped file never runs', a
   );
   assert.equal(existsSync(sentinel), false);
   // Unswapped ELF executes (fd-exec path) with argv0 = real path.
-  const bin2 = join(dir, 'sui-fork-2');
+  const bin2 = join(dir, 'echo'); // argv0 basename must stay 'echo': coreutils multi-call binaries dispatch on it
   copyFileSync(realpathSync('/bin/echo'), bin2);
   chmodSync(bin2, 0o755);
   const resolved2 = resolveBinary(bin2, { env: {} });
@@ -417,7 +417,7 @@ test('toctou: detached ELF spawn carries real argv0 and exe identity', async (t)
     return;
   }
   const dir = tempDir(t);
-  const bin = join(dir, 'sui-fork');
+  const bin = join(dir, 'sleep'); // argv0 basename: coreutils multi-call dispatch
   copyFileSync(realpathSync('/bin/sleep'), bin);
   chmodSync(bin, 0o755);
   const resolved = resolveBinary(bin, { env: {} });
