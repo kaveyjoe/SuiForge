@@ -323,11 +323,13 @@ suiforge.toml            # config: network, checkpoint, port,
 Package layout: `src/{engine,sdk,move,cli,report,runner,stamp,proxy,oracle}`,
 `bin/suiforge`, `examples/` (basic, impersonate-warp, move-counter),
 `templates/` (attacker-package, fake-coin, flash-loan),
-`tests/acceptance/` (guarded acceptance scaffolds — they never
-fake-pass), `docs/`, `scripts/bench.mjs`. npm exports: `.` (SDK),
+`tests/acceptance/` (guarded acceptance proofs — they never
+fake-pass), `docs/`, `scripts/bench.mjs` (live-engine bench) and
+`scripts/bench-offline.mjs` (mock/pure-surface bench; see
+[performance.md](performance.md)). npm exports: `.` (SDK),
 `./test` (runner), `./move`, `./stamp`, `./proxy`, `./oracle`,
 `./engine`, `./report`. SuiForge is published to npm as `suiforge`
-(0.1.1 current); see
+(0.1.3 current); see
 [troubleshooting.md](troubleshooting.md#is-suiforge-on-npm-how-do-i-install-it).
 
 ## Boundaries and non-goals

@@ -33,6 +33,11 @@ function baseRecord(overrides = {}) {
     seedObjects: ['0xdef'],
     journal: [
       {
+        kind: 'phase', phase: 'exploit', detail: 'phase setup->exploit',
+        phaseFrom: 'setup', phaseTo: 'exploit',
+        at: '2026-12-11T19:00:00.750Z', seq: 1,
+      },
+      {
         kind: 'execute',
         phase: 'exploit',
         impersonated: false,
@@ -179,7 +184,9 @@ test('writeRunRecord/readRunRecord roundtrip + unsafe id rejected', () => {
   assert.equal(persisted.integrity.algorithm, 'sha256');
   assert.equal(persisted.integrity.journalChain.length, rec.journal.length);
   assert.equal(persisted.integrity.taintChain.length, rec.taint.length);
-  const { integrity, ...rest } = persisted;
+  const { integrity, stateCompleteness, ...rest } = persisted;
+  // Wave 10: STATE_COMPLETENESS materialised into every record.
+  assert.equal(stateCompleteness.indicator, 'STATE_COMPLETENESS');
   assert.deepEqual(rest, { ...rec, schemaVersion: 2 });
   assert.deepEqual(readRunRecord(path), persisted);
   assert.throws(
@@ -289,7 +296,7 @@ test('GAP 4: report stamp judges pin age at startedAt — fresh GREEN, stale YEL
   const startedAt = '2026-12-11T19:00:00.000Z';
   const startedMs = Date.parse(startedAt);
   const cleanTaint = [
-    { kind: 'execute', phase: 'exploit', detail: 'permissionless drain', at: startedAt },
+    { kind: 'execute', phase: 'exploit', detail: 'permissionless drain', at: '2026-12-11T19:00:01.000Z', seq: 2 },
   ];
   const fresh = generateReport(baseRecord({
     startedAt, taint: cleanTaint, pinTimestampMs: startedMs - 60 * 60 * 1000,
@@ -323,7 +330,7 @@ test('GAP 4: report regeneration is deterministic regardless of wall clock', () 
   const startedAt = '2020-01-01T00:00:00.000Z'; // long ago, fresh at run time
   const rec = baseRecord({
     startedAt,
-    taint: [{ kind: 'execute', phase: 'exploit', detail: 'drain', at: startedAt }],
+    taint: [{ kind: 'execute', phase: 'exploit', detail: 'drain', at: '2026-12-11T19:00:01.000Z', seq: 2 }],
     pinTimestampMs: Date.parse(startedAt) - 1000,
   });
   const a = generateReport(rec);

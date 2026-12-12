@@ -119,29 +119,41 @@ test('wave9-c12 (b): fork.client assignment is journal-logged and latched', () =
   assert.equal(fork.customClientUsed, false);
   assert.equal(fork.journal.length, 0, 'stock client logs nothing');
 
-  fork.client = { core: {} };
+  const custom = { core: {} };
+  fork.client = custom;
   assert.equal(fork.customClientUsed, true);
   assert.equal(fork.customClientActive, true);
   const entry = fork.journal.find((j) => j.kind === 'custom-client');
   assert.ok(entry);
   assert.match(entry.detail, /fork\.client assignment/);
 
+  // SFR-01: client is write-only — reading it yields undefined, and
+  // the old `fork.client = fork.client` idiom throws loudly instead
+  // of silently installing a null client.
+  assert.equal(fork.client, undefined);
+  assert.throws(() => { fork.client = fork.client; }, /write-only/);
+
   // Re-assigning the same object is a no-op (no duplicate entry).
   const n = fork.journal.length;
-  fork.client = fork.client;
+  fork.client = custom;
   assert.equal(fork.journal.length, n);
 });
 
 test('wave9-c12 (b): stamp caps at YELLOW from journal evidence alone; flag cannot hide it', () => {
   const cleanExecute = {
     kind: 'execute', phase: 'exploit', digest: 'D1', detail: 'sender=0xa',
-    at: AT, impersonated: false, seq: 1,
+    at: AT, impersonated: false, seq: 2,
+  };
+  const phaseEntry = {
+    kind: 'phase', phase: 'exploit', detail: 'phase setup->exploit',
+    phaseFrom: 'setup', phaseTo: 'exploit', at: AT, seq: 1,
   };
   // Journal 'custom-client' entry, no option flag:
   const a = computeStamp([], {
     ...FRESH,
     journal: [
       { kind: 'custom-client', phase: 'setup', detail: 'CUSTOM RPC CLIENT', at: AT, seq: 0, customClient: true },
+      phaseEntry,
       cleanExecute,
     ],
   });
@@ -162,8 +174,9 @@ test('wave9-c12 (b): stamp caps at YELLOW from journal evidence alone; flag cann
   // Malformed flag fails closed to YELLOW, never GREEN:
   const e = computeStamp([], { ...FRESH, journal: [cleanExecute], customClientUsed: 'yes' });
   assert.equal(e.color, 'YELLOW');
-  // Stock path unchanged: same journal without any custom marker is GREEN.
-  const f = computeStamp([], { ...FRESH, journal: [cleanExecute] });
+  // Stock path unchanged: same journal without any custom marker is
+  // GREEN (SFR-02: corroborated by the journalled phase transition).
+  const f = computeStamp([], { ...FRESH, journal: [phaseEntry, cleanExecute] });
   assert.equal(f.color, 'GREEN');
 });
 

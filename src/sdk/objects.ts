@@ -5,8 +5,11 @@
  * owners, so input resolution (Gap 3), TreasuryCap verification
  * (Gap 1), and dynamic-field reads (Gap 2) stop re-parsing owner
  * spellings independently. `src/move`'s `resolveObjectArg` delegates
- * here too. Leaf module: imports nothing from the SDK, so
- * `dynamic-fields.ts` can use it without a cycle.
+ * here too. Leaf module: imports only the internal client registry
+ * (itself dependency-free apart from node:async_hooks), so
+ * `dynamic-fields.ts` can use it without a cycle. A real Fork's RPC
+ * client is #private (SFR-01); fetchObjects(fork, …) resolves it
+ * through that registry, never a public `fork.client` read.
  *
  * Owner shapes from @mysten/sui 1.45.2 gRPC `mapOwner`
  * (experimental/types.d.ts): `{$kind:'AddressOwner', AddressOwner}`,
@@ -18,6 +21,8 @@
  * without `$kind`, `{shared:{…}}`, `{kind:'IMMUTABLE'}`) are also
  * accepted because mocks and older clients produce them.
  */
+
+import { clientOfForkOrClient } from './internal.js';
 
 /** Normalize a Sui address/object id to 0x + 64 lowercase hex. */
 export function normalizeObjectId(id: string): string {
@@ -237,7 +242,7 @@ export function parseObjectOwner(owner: any): ObjectOwnerInfo {
 }
 
 function coreOf(forkOrClient: any): any {
-  const client = forkOrClient?.client ?? forkOrClient;
+  const client = clientOfForkOrClient(forkOrClient);
   return client?.core ?? client;
 }
 
@@ -246,22 +251,39 @@ function coreOf(forkOrClient: any): any {
  * (the core client's own chunk size; mocks may not chunk). Ids are
  * normalized and deduped. Missing/error entries are reported in
  * `missing`, never silently dropped. Throws only when the client has
- * no `getObjects` at all.
+ * no `getObjects` at all (or a chunk page is malformed, below).
+ *
+ * Wave 10: chunks run with bounded concurrency (8 in flight) instead
+ * of strictly sequentially — seed verification of 10k objects was 200
+ * sequential round-trips. Results are merged in chunk order, so the
+ * `objects` map iteration order and `missing` order are exactly as
+ * the sequential version produced; on a chunk error no new chunks
+ * are launched and the lowest-index chunk error is thrown.
  */
 export async function fetchObjects(
   forkOrClient: any,
   objectIds: string[],
 ): Promise<FetchObjectsResult> {
   const core = coreOf(forkOrClient);
-  if (!core || typeof core.getObjects !== 'function') {
+  if (!core || (typeof core.getObjects !== 'function' && typeof core.getObject !== 'function')) {
     throw new Error('SuiForge: client.core.getObjects is unavailable');
   }
   const ids = [...new Set(objectIds.map((id) => normalizeObjectId(id)))];
-  const objects = new Map<string, FetchedObject>();
-  const missing: { objectId: string; error?: string }[] = [];
-  for (let i = 0; i < ids.length; i += 50) {
-    const chunk = ids.slice(i, i + 50);
-    const res: any = await core.getObjects({ objectIds: chunk });
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += 50) chunks.push(ids.slice(i, i + 50));
+  type ChunkResult = {
+    objects: [string, FetchedObject][];
+    missing: { objectId: string; error?: string }[];
+  };
+  const fetchChunk = async (chunk: string[]): Promise<ChunkResult> => {
+    const objects: [string, FetchedObject][] = [];
+    const missing: { objectId: string; error?: string }[] = [];
+    const res: any = typeof core.getObjects === 'function'
+      ? await core.getObjects({ objectIds: chunk })
+      : { objects: await Promise.all(chunk.map(async (objectId) => {
+          try { const r = await core.getObject({ objectId }); return r?.object ?? r; }
+          catch (e) { return e instanceof Error ? e : new Error(String(e)); }
+        })) };
     // Wave 8 Track 6: a malformed/over-long page is not a partial
     // result to paper over — positional mapping would silently shift
     // objects onto the wrong ids.
@@ -354,7 +376,8 @@ export async function fetchObjects(
             'to fabricate "undefined" refs',
         });
         return;
-      }      objects.set(objectId, {
+      }
+      objects.push([objectId, {
         objectId,
         version,
         digest,
@@ -369,8 +392,42 @@ export async function fetchObjects(
             : {}),
         owner: parseObjectOwner(obj.owner),
         raw: obj,
-      });
+      }]);
     });
+    return { objects, missing };
+  };
+  const settled: (ChunkResult | undefined)[] = new Array(chunks.length);
+  const errors: (unknown)[] = new Array(chunks.length);
+  let nextChunk = 0;
+  let failed = false;
+  const worker = async (): Promise<void> => {
+    while (!failed && nextChunk < chunks.length) {
+      const index = nextChunk++;
+      try {
+        settled[index] = await fetchChunk(chunks[index] as string[]);
+      } catch (err) {
+        errors[index] = err;
+        failed = true;
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(8, chunks.length) }, () => worker()),
+  );
+  for (let i = 0; i < chunks.length; i++) {
+    if (errors[i] !== undefined) throw errors[i];
+  }
+  const objects = new Map<string, FetchedObject>();
+  const missing: { objectId: string; error?: string }[] = [];
+  for (const part of settled) {
+    if (!part) continue;
+    for (const [id, obj] of part.objects) objects.set(id, obj);
+    missing.push(...part.missing);
+  }
+  // STATE_COMPLETENESS: missing reads of unseeded ids are tracked on
+  // the fork (present objects are lazy-fetched/authoritative).
+  for (const m of missing) {
+    try { forkOrClient?.noteObjectReadMissing?.(m.objectId); } catch { /* tracking never breaks a read */ }
   }
   return { objects, missing };
 }
@@ -490,8 +547,11 @@ export async function verifySeededObjects(
     expectedById.set(normalizeObjectId(rawId), ref);
   }
   const problems: SeedIntegrityProblem[] = [];
+  // Set lookup: ids.includes(id) per expected ref was O(n^2) — measured
+  // 4-7 s at 10k seeded objects with expected refs (Wave 10).
+  const idSet = new Set(ids);
   for (const id of expectedById.keys()) {
-    if (!ids.includes(id)) {
+    if (!idSet.has(id)) {
       problems.push({
         objectId: id,
         problem: 'expected ref supplied for an object that is not seeded',

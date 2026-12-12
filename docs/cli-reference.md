@@ -1,6 +1,6 @@
 # SuiForge CLI reference
 
-`suiforge` 0.1.1 — mainnet-fork testing for Sui.
+`suiforge` 0.1.3 — mainnet-fork testing for Sui.
 
 > Exact state, exact execution — not exact network, time, randomness, or
 > economics.
@@ -79,13 +79,13 @@ command parsing. In JSON mode:
 
 - `suiforge --help`, `suiforge -h`, and `suiforge help` print the synopsis above
   to stdout, exit 0. With `--json` they print
-  `{"ok": true, "version": "0.1.1", "usage": "<synopsis>"}`.
+  `{"ok": true, "version": "0.1.3", "usage": "<synopsis>"}`.
 - **There is no per-command help.** `--help`/`-h` anywhere after a command
   (`suiforge init --help`, `suiforge publish --help`) prints the same global
   synopsis and exits 0 without running the command. This document is the
   per-command reference.
-- `suiforge --version`, `-v`, and `version` print `suiforge 0.1.1`
-  (`{"ok": true, "version": "0.1.1"}` with `--json`), exit 0.
+- `suiforge --version`, `-v`, and `version` print `suiforge 0.1.3`
+  (`{"ok": true, "version": "0.1.3"}` with `--json`), exit 0.
 - No command at all prints the synopsis to stderr, exit 2. An unknown command
   prints `suiforge: unknown command "<cmd>"` plus the synopsis to stderr,
   exit 2.
@@ -378,7 +378,11 @@ running fork and does not re-run anything.
   entry edited, deleted, or reordered; pin/seed-manifest/tests
   changed; chain removed) is refused as unreadable (exit 3) rather
   than regenerated clean. Pre-v2 records without a chain regenerate
-  with the stamp graded as before, marked **unverified-legacy**.
+  with the stamp graded as before, marked **unverified-legacy**. A signed record's Ed25519 signature
+  is verified on read (tampered signed record = exit 3); unsigned
+  records regenerate labelled **unsigned** unless the signing
+  policy variables above require/pin a signer (see
+  [security.md](security.md) Rail 6).
 
 `--json` (file mode): `{"ok": true, "recordPath", "reportPath"}`.
 
@@ -479,9 +483,13 @@ Snapshot data for SDK-owned forks lives beside the data dir as
 
 ## Environment variables
 
-The CLI itself reads three: `SUIFORGE_ENGINE` (engine binary path) and
-`SUIFORGE_SUI` (Sui compiler path, for `publish`) and
+The CLI reads `SUIFORGE_ENGINE` (engine binary path),
+`SUIFORGE_SUI` (Sui compiler path, for `publish`),
 `SUIFORGE_OFFLINE=1` (refuse Move builds that declare git
-dependencies). Full semantics, discovery
+dependencies), and the optional record-signing variables
+`SUIFORGE_SIGNING_KEY_PATH` / `SUIFORGE_SIGNING_KEY_ENV` (sign run
+records on `test`/`run`; unset = unsigned) plus the `report`
+verification policy `SUIFORGE_REQUIRE_SIGNED_RECORD=1` /
+`SUIFORGE_EXPECTED_SIGNER_FINGERPRINT=<hex>`. Full semantics, discovery
 order, and the example-only variables are in
 [configuration.md](configuration.md#environment-variables).

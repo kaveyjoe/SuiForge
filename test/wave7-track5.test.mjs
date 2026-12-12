@@ -326,10 +326,10 @@ test(
       const recipient = '0x' + randomBytes(32).toString('hex');
       const amount = 100_000_000n; // 0.1 SUI
 
-      const whaleCoinsBefore = await selectGasCoins(fork.client, WHALE);
+      const whaleCoinsBefore = await selectGasCoins(fork, WHALE);
       const whaleCoinTotalBefore = whaleCoinsBefore.reduce((s, c) => s + c.balance, 0n);
       const whaleTotalBefore = await fetchBalance(fork, WHALE, SUI_COIN_TYPE);
-      const recipCoinsBefore = await selectGasCoins(fork.client, recipient);
+      const recipCoinsBefore = await selectGasCoins(fork, recipient);
       const recipTotalBefore = await fetchBalance(fork, recipient, SUI_COIN_TYPE);
       assert.ok(whaleCoinsBefore.length > 0, 'whale coin objects seeded/enumerable');
       assert.ok(whaleCoinTotalBefore > amount, 'whale coin objects cover the deal');
@@ -340,10 +340,10 @@ test(
       const digest = await fork.deal(recipient, amount);
       assert.ok(typeof digest === 'string' && digest.length > 0, 'deal digest exists');
 
-      const whaleCoinsAfter = await selectGasCoins(fork.client, WHALE);
+      const whaleCoinsAfter = await selectGasCoins(fork, WHALE);
       const whaleCoinTotalAfter = whaleCoinsAfter.reduce((s, c) => s + c.balance, 0n);
       const whaleTotalAfter = await fetchBalance(fork, WHALE, SUI_COIN_TYPE);
-      const recipCoinsAfter = await selectGasCoins(fork.client, recipient);
+      const recipCoinsAfter = await selectGasCoins(fork, recipient);
       const recipTotalAfter = await fetchBalance(fork, recipient, SUI_COIN_TYPE);
 
       // Net gas from effects, as journalled by Actor.execute.

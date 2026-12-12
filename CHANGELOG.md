@@ -4,6 +4,108 @@ All notable changes to SuiForge are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-12
+
+### Fixed
+- Phase provenance (SFR-02): phase transitions are journalled
+  immutably with `phaseFrom`/`phaseTo` (redundant `fork.phase()` calls
+  journal nothing), entries carry bound-phase `phaseSeq`, and
+  `logTaint`/`logJournal` throw on phase relabels / forged
+  transitions. With a journal supplied, GREEN requires a journalled
+  transition to `exploit` proven before the first exploit step
+  (labels alone never prove a step); a setup-labelled cheatcode
+  contradicting the transition timeline without bound-phase proof
+  stamps RED. Stamp `counts`/`phaseProvenance`, the run record
+  (`phaseProvenance`) and the report summary disclose transition and
+  flip-flop counts, setup-dependent evidence separated from exploit
+  evidence, and every privileged action individually — GREEN/YELLOW
+  included. Breaking: hand-built journals/records whose exploit
+  steps have no journalled phase transition now stamp YELLOW
+  (uncorroborated) instead of GREEN, and a setup-labelled cheatcode
+  after the last exploit step with no flip back to `setup` journalled
+  stamps RED instead of YELLOW.
+
+
+### Added
+- Optional Ed25519 run-record signing (SFR-03): `writeRunRecord`
+  opts (`signingKey` / `signingKeyPath` / `signingKeyEnv`) and CLI
+  `SUIFORGE_SIGNING_KEY_PATH` / `SUIFORGE_SIGNING_KEY_ENV` sign the
+  whole record (integrity chain included); the record carries the
+  public key, signature, and signer fingerprint (sha256 of SPKI
+  DER). Unsigned records remain valid and are labelled unsigned;
+  tampered signed records fail `readRunRecord`/report regeneration
+  even with a recomputed hash-chain. New `suiforge/report` exports:
+  `signRunRecord`, `verifyRecordSignature`, `signerFingerprint`,
+  `recordSigningOptionsFromEnv`, `resolveRecordSigningKey`.
+  `suiforge report` policy: `SUIFORGE_REQUIRE_SIGNED_RECORD=1` /
+  `SUIFORGE_EXPECTED_SIGNER_FINGERPRINT=<hex>`. See
+  docs/security.md Rail 6 (CI attestation guidance).
+
+
+### Fixed — engine binary trust (Wave 10)
+- User-supplied engine binaries are explicitly labelled
+  **untrusted-by-pin** end to end (resolved binary, run record
+  `engineBinaryTrust`, report warning + environment row) and cap
+  the stamp at YELLOW. Report regeneration re-derives trust and
+  cross-checks the recorded sha256 against the compile-time pins:
+  a forged/absent/malformed `pinned` claim over a non-pin binary
+  previously regenerated GREEN (and could print "matches
+  compile-time pin"); it now grades untrusted-by-pin/YELLOW, and
+  `writeRunRecord` refuses to persist the forged claim. Attach runs
+  claim the resolved binary only when `state.json` records the same
+  sha256.
+- TOCTOU: the exec gate now refuses group/other-writable binaries
+  (and, for script/non-Linux exec-by-path, writable non-sticky
+  parent directories) and binaries owned by another uid for every
+  source, not only ambient ones — an explicit 0777 script in a 0777
+  directory previously executed, so another user could swap it
+  between hash and exec. Sticky-bit directories (`/tmp`) still work.
+
+### Breaking
+- `fork.client` read access removed (SFR-01): the raw RPC client is
+  private; reading `fork.client` returns `undefined`. Use the
+  instrumented reads (`fork.balances/getObject/getObjects/
+  ownedObjects/coins/gasCoins/balanceProxy`) or `fork.rawClient()`,
+  which journals the access and caps the stamp at YELLOW.
+  Assigning `fork.client = x` still installs a disclosed custom
+  client (YELLOW cap).
+- Hand-built journals/records with exploit steps but no journalled
+  phase transition stamp YELLOW-uncorroborated, not GREEN (SFR-02).
+- Legitimately hardlinked managed record/log files are refused
+  (filesystem hardening).
+
+### Added
+- Execution tiers (SFR-04): asserted-sender impersonation vs
+  fresh-attacker-controlled vs permissionless-entry vs
+  real-signed-tx, enforced in stamp and tabled in reports;
+  `fork.signedEphemeral()` / `fork.signedActor(keypair)` real
+  Ed25519-signed execution path (highest evidence tier).
+- `STATE_COMPLETENESS` in every record/report (SFR-05/06): seed
+  manifest, seeded enumeration, unseeded-read warnings tracked
+  during the run, dynamic-field limits; balance assertions on
+  unseeded addresses warn, and throw in strict mode.
+- Transitive Move dependency detection: post-execution
+  effects/object-change/event signals and called-package linkage
+  analysis; sensitive linkage (0x3/0xb) caps YELLOW, unknown
+  linkage disclosed. Traceless reads remain undetectable (fenced).
+- Performance: stamp interleaving and seed verification
+  de-quadratized; bounded-concurrency object fetch;
+  `scripts/bench-offline.mjs` + `docs/performance.md`.
+
+### Fixed
+- Cross-test contamination inheritance: un-reverted setup
+  impersonation in one test can no longer launder a later test
+  to GREEN (SFR-04).
+- Report/stamp consistency (SFR-10): regeneration stamp equals
+  CLI stamp; aggregate stamp keeps network summary; legacy
+  downgrade of a >=0.1.2 record without integrity fails RED.
+- Filesystem adversarial: hardlink alias/leaf-swap TOCTOU,
+  BOM-hidden git dependencies, FIFO hangs, unbounded local-dep
+  flood, lifecycle-lock symlink/FIFO, snapshot lock scope,
+  planted symlink in dataDir.
+- CI: e2e job includes wave9-network tests; timeouts,
+  persist-credentials off, dependabot.
+
 ## [0.1.2] - 2026-12-12
 
 **Huge update: multi-network support (mainnet / testnet / devnet)**

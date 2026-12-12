@@ -49,7 +49,9 @@ export type TaintKind =
   | 'randomness'
   | 'validator-read'
   | 'denylist-read'
-  | 'bridge-read';
+  | 'bridge-read'
+  // Linkage capability (0x3/0xb reachable), path unproven: YELLOW.
+  | 'dependency-unknown';
 
 export interface TaintEntry {
   kind: TaintKind;
@@ -94,6 +96,7 @@ export const TAINT_KINDS: readonly TaintKind[] = [
   'validator-read',
   'denylist-read',
   'bridge-read',
+  'dependency-unknown',
 ];
 
 /**
@@ -115,6 +118,7 @@ export const CHEATCODE_KINDS: readonly TaintKind[] = [
   'validator-read',
   'denylist-read',
   'bridge-read',
+  'dependency-unknown',
 ];
 
 const KIND_SET = new Set<string>(TAINT_KINDS);
@@ -158,7 +162,11 @@ function hasDetailMarker(detail: string): boolean {
 }
 
 /** YELLOW-in-exploit kinds (canonical-argument system reads). */
-const YELLOW_CHEATCODE_SET = new Set<string>(['validator-read', 'denylist-read']);
+const YELLOW_CHEATCODE_SET = new Set<string>([
+  'validator-read',
+  'denylist-read',
+  'dependency-unknown',
+]);
 
 /** RED-in-exploit kinds (all cheatcodes except the YELLOW reads). */
 const RED_CHEATCODE_SET = new Set<string>(

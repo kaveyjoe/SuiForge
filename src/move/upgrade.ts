@@ -57,7 +57,13 @@ import {
   parseObjectOwner,
   selectGasCoins,
 } from '../sdk/index.js';
-import { boundPhaseOf, executeAtBoundPhase, runForkOperation } from '../sdk/internal.js';
+import {
+  boundPhaseOf,
+  clientOfFork,
+  executeAtBoundPhase,
+  runForkOperation,
+} from '../sdk/internal.js';
+import { INTERNAL } from '../sdk/internal.js';
 import {
   guardGitDependencies,
   hasMoveToml,
@@ -138,7 +144,7 @@ export interface UpgradeOptions extends BuildPackageOptions {
   /** Gas budget forwarded to actor.execute. Default 2 SUI request. */
   gasBudget?: bigint | number;
   /**
-   * UpgradeCap preflight against fork.client when one is present.
+   * UpgradeCap preflight against the fork's client when one is present.
    * Default true: a positively-read mismatch (wrong owner, cap.package
    * != handle.latestId i.e. stale/superseded handle, requested policy
    * looser than the cap's locked policy, cap is not an UpgradeCap)
@@ -804,7 +810,7 @@ export async function inspectUpgradeCap(
   fork: MoveFork | null | undefined,
   capId: string,
 ): Promise<UpgradeCapInfo | null> {
-  const client: any = (fork as any)?.client ?? fork;
+  const client: any = clientOfFork(fork) ?? fork;
   const core = client?.core ?? client;
   if (!core || typeof core !== 'object') return null;
   const id = normalizePackageId(capId);
@@ -1218,7 +1224,7 @@ function journal(
       detail,
       digest,
       undefined,
-      phase ? { phase } : undefined,
+      phase ? { phase, _internal: INTERNAL } : undefined,
     );
   } catch {
     // Journaling must never fail an upgrade that already executed.
@@ -1386,7 +1392,7 @@ async function upgradePackageLocked(
   // --- UpgradeCap preflight (before gas): positively-read mismatches
   // throw; an unreadable cap only warns (seed-bounded fork reads). ---
   let cap: UpgradeCapInfo | undefined;
-  if (opts.preflight !== false && (fork as any)?.client) {
+  if (opts.preflight !== false && clientOfFork(fork)) {
     cap = (await inspectUpgradeCap(fork, upgradeCapId)) ?? undefined;
     if (!cap) {
       const m =
@@ -1475,9 +1481,9 @@ async function upgradePackageLocked(
   // balance, mirroring publishPackage: a seeded mainnet actor may hold
   // almost all SUI as address balance, and Actor.execute otherwise
   // caps the budget at gas-coin total (live InsufficientGas, Wave 7).
-  if ((fork as any)?.client) {
+  if (clientOfFork(fork)) {
     try {
-      const coins = await selectGasCoins((fork as any).client, actor.address);
+      const coins = await selectGasCoins(fork, actor.address);
       if (coins.length > 0) {
         const desired =
           opts.gasBudget !== undefined
@@ -1542,7 +1548,7 @@ async function upgradePackageLocked(
       'execute',
       `impersonated execute as ${actor.address} (upgradePackage submitted in ` +
         'exploit phase; phase flipped to setup during preparation)',
-      { phase: 'exploit' },
+      { phase: 'exploit', _internal: INTERNAL },
     );
   }
   let result: any;

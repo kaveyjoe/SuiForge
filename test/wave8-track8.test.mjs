@@ -17,8 +17,10 @@ const base = (o = {}) => ({
   checkpoint: 1000, forkedAtCheckpoint: 1000, requestedCheckpoint: 1000,
   pinTimestampMs: pin, seedAddresses: [], seedObjects: [],
   seedManifestVerified: true,
-  journal: [{ kind: 'execute', phase: 'exploit', digest: 'D1', detail: 'drain', at, seq: 1, impersonated: false }],
-  taint: [{ kind: 'execute', phase: 'exploit', detail: 'drain', at, seq: 0 }],
+  journal: [
+    { kind: 'phase', phase: 'exploit', detail: 'phase setup->exploit', phaseFrom: 'setup', phaseTo: 'exploit', at, seq: 0 },
+    { kind: 'execute', phase: 'exploit', digest: 'D1', detail: 'drain', at, seq: 2, impersonated: false }],
+  taint: [{ kind: 'execute', phase: 'exploit', detail: 'drain', at, seq: 1 }],
   tests: [{ name: 't', ok: true }], command: 'suiforge test', ...o,
 });
 const color = (md) => md.match(/🟢 GREEN|🟡 YELLOW|🔴 RED/)?.[0];

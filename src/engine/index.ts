@@ -13,6 +13,7 @@
  * transactions go) and `assertLoopbackRpc` refuses every non-loopback
  * tx endpoint, mainnet included.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
@@ -21,12 +22,15 @@ import {
   closeSync,
   constants as fsConstants,
   fstatSync,
+  linkSync,
   lstatSync,
   openSync,
   readFileSync,
   readSync,
   readlinkSync,
   readdirSync,
+  realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeSync,
@@ -37,6 +41,7 @@ import { gunzipSync } from 'node:zlib';
 import {
   assertSafeDir,
   assertSafeLeaf,
+  assertSafeTreeSync,
   ensureSafeDir,
   safeOpenAppendSync,
   safeWriteFileSync,
@@ -59,47 +64,24 @@ export {
   type Network,
 };
 
-export interface EnginePin {
-  tag: string;
-  manifestDigest: string;
-  layerDigest: string;
-  /** sha256 of the extracted sui-fork binary itself (exec-time trust root). */
-  binarySha256: string;
-}
-
-/**
- * Pinned upstream engine (mysten/sui-tools) per platform. This table is
- * the compile-time trust root for ambient binaries (GAP 5): a digest in
- * committed config or in the sidecar next to the binary would be
- * self-attesting, because whoever plants the binary can plant those too.
- * binarySha256 values were taken from binaries extracted from the
- * pin-verified layers below (amd64 re-verified 2026-12-11; arm64 fetched
- * from the registry the same day, layer digest verified, binary hashed
- * without executing it, ELF e_machine=183).
- */
-export const ENGINE_PINS: Record<'linux-x64' | 'linux-arm64', EnginePin> = {
-  'linux-x64': {
-    tag: 'mainnet-v1.85.3',
-    manifestDigest:
-      'sha256:14b9567daae9a0551a5a3e80023fb530dc6c67fd78a43fc55d02ac5491c3fa14',
-    layerDigest:
-      'sha256:7733b197e9174a4d0d83624e4addd543bd38423f1a6ccf8da37dc0878a5b4e16',
-    binarySha256:
-      'sha256:f80b43e8938405899d3faaf4f4d442c2e2581dc16c80381cdc6fc28aa2bf7a3f',
-  },
-  'linux-arm64': {
-    tag: 'mainnet-v1.85.3-arm64',
-    manifestDigest:
-      'sha256:eeab9b267fe325c6b333562f10e8420682130aee4d56fd5c923c6935f2f1028c',
-    layerDigest:
-      'sha256:ac16fb4b7894a82d53544b3e8c77cb8d98bbe38a0c2559baaa71ee23c43a22a6',
-    binarySha256:
-      'sha256:30bf62d24937c2ebc4e5e04c225c1d5c7ee801c247d5161ac2601d8e1f52ea5e',
-  },
+// Pin table lives in the leaf ./pins.js so the report layer can
+// cross-check record claims without importing this process manager.
+import {
+  ENGINE_PIN,
+  ENGINE_PINS,
+  engineBinaryTrust,
+  isPinnedEngineSha256,
+  type EngineBinaryTrust,
+  type EnginePin,
+} from './pins.js';
+export {
+  ENGINE_PIN,
+  ENGINE_PINS,
+  engineBinaryTrust,
+  isPinnedEngineSha256,
+  type EngineBinaryTrust,
+  type EnginePin,
 };
-
-/** amd64 pin (back-compat alias; prefer ENGINE_PINS for platform logic). */
-export const ENGINE_PIN: EnginePin = ENGINE_PINS['linux-x64'];
 
 /** Pin for a platform/arch, or null when no pinned engine exists there. */
 export function enginePinFor(
@@ -317,6 +299,13 @@ export interface ResolvedBinary {
   sha256: string;
   /** True when sha256 matches the compile-time pin for this platform. */
   pinned: boolean;
+  /**
+   * Explicit trust label: 'pinned', or 'untrusted-by-pin' for a
+   * user-named binary (explicit/env) the pin does not vouch for.
+   * Stamp caps untrusted-by-pin at YELLOW; records/reports must
+   * carry this label verbatim.
+   */
+  trust: EngineBinaryTrust;
 }
 
 /** Thrown when a binary must not be executed (digest/provenance failure). */
@@ -753,7 +742,7 @@ export function resolveBinary(
     }
   }
 
-  return { path, source, sha256, pinned };
+  return { path, source, sha256, pinned, trust: engineBinaryTrust(pinned) };
 }
 
 /**
@@ -835,10 +824,21 @@ interface PreparedExec {
  * spawn. Residual window, stated honestly: for that fallback, and for
  * in-place modification of the verified inode itself, a writer who can
  * already write the binary/directory in the microseconds before
- * execve can still win; the ambient gate's ownership/writability
- * checks mean that writer is the same uid (or root), who could ptrace
- * the process anyway. The planted-checkout, replaced-after-pull, and
- * other-user replacement cases are closed.
+ * execve can still win. Wave 10 closed the other-uid arm of that
+ * window for EVERY source (previously only ambient binaries were
+ * ownership/writability-checked, so an explicit/env script or ELF
+ * that was group/other-writable — or in a group/other-writable
+ * non-sticky directory, for the exec-by-path fallback — could be
+ * swapped or rewritten in place by another user between hash and
+ * exec, running bytes other than the recorded sha256): the exec
+ * gate now refuses a group/other-writable binary, a binary owned by
+ * neither this uid nor root, and (fallback only) a parent directory
+ * another user can rename entries in. The remaining writer is the
+ * same uid (or root), who could ptrace the process anyway; POSIX
+ * ACLs and ancestor directories above the parent are not checked
+ * (parity with the ambient gate), and Windows mode bits carry no
+ * such meaning, so the check is POSIX-only. The planted-checkout,
+ * replaced-after-pull, and other-user replacement cases are closed.
  */
 function prepareVerifiedExec(binary: ResolvedBinary): PreparedExec {
   let fd: number;
@@ -869,6 +869,36 @@ function prepareVerifiedExec(binary: ResolvedBinary): PreparedExec {
         },
       );
     }
+    // Wave 10 TOCTOU: other-uid writers must not be able to change
+    // the bytes between this hash and execve, whatever the source.
+    // In-place rewrite defeats even fd-exec (same inode), so the
+    // file check applies on every path; the directory check applies
+    // to the exec-by-path fallback below (fd-exec pins the inode,
+    // so a rename over the path cannot substitute it).
+    const refuseWritable = (why: string): never => {
+      throw new EngineTrustError(
+        `SuiForge: refusing to execute engine binary ${binary.path} ` +
+          `(source: ${binary.source}): ${why}, so another user could ` +
+          'replace it between verification and execution and the ' +
+          'recorded sha256 would not be the bytes that ran. Copy it ' +
+          'to a directory only you can write, chmod go-w it, or run ' +
+          '`suiforge engine pull` for the pinned binary.',
+        { binaryPath: binary.path, source: binary.source },
+      );
+    };
+    const uid =
+      typeof process.getuid === 'function' ? process.getuid() : null;
+    if (process.platform !== 'win32') {
+      const fst = fstatSync(fd);
+      if (fst.mode & 0o022) {
+        refuseWritable('it is group/other-writable');
+      }
+      if (uid !== null && fst.uid !== uid && fst.uid !== 0) {
+        refuseWritable(
+          `it is owned by uid ${fst.uid}, not ${uid} or root`,
+        );
+      }
+    }
     const isElf =
       header.length === 4 &&
       header[0] === 0x7f &&
@@ -883,6 +913,33 @@ function prepareVerifiedExec(binary: ResolvedBinary): PreparedExec {
         }
       } catch {
         /* no usable /proc: fall through to exec-by-path */
+      }
+    }
+    if (process.platform !== 'win32') {
+      // The interpreter/kernel re-opens this path: anyone who can
+      // rename entries in its directory (or in the symlink target's
+      // directory) can substitute a different file after the hash.
+      // A sticky-bit directory (/tmp) is exempt: only the file's
+      // owner can rename/delete entries there.
+      const parents = new Set([dirname(binary.path)]);
+      try {
+        parents.add(dirname(realpathSync(binary.path)));
+      } catch {
+        /* identity recheck below reports a vanished path */
+      }
+      for (const parent of parents) {
+        const pst = lstatOrNull(parent);
+        if (!pst) continue;
+        if (uid !== null && pst.uid !== uid && pst.uid !== 0) {
+          refuseWritable(
+            `its directory ${parent} is owned by uid ${pst.uid}, not ${uid} or root`,
+          );
+        }
+        if ((pst.mode & 0o022) && !(pst.mode & 0o1000)) {
+          refuseWritable(
+            `its directory ${parent} is group/other-writable (non-sticky)`,
+          );
+        }
       }
     }
     // Exec-by-path fallback: the path must still name the hashed inode
@@ -1371,6 +1428,147 @@ export function explainProtocolVersionPanic(
   );
 }
 
+
+// ---------------------------------------------------------------------------
+// Lifecycle lock file handling (Wave 10 filesystem adversarial pass)
+//
+// The lock is only ever a small regular file created O_EXCL. Reading
+// it must therefore never follow a symlink, never block on a FIFO,
+// and never buffer an unbounded planted file — the previous
+// readFileSync(lockPath) hung stop() forever on a FIFO lock and
+// followed a symlinked lock to its target. Stealing/releasing must
+// only ever unlink the exact inode that was judged stale / owned:
+// the previous read-check-then-rmSync sequence could delete a
+// successor's fresh lock created in the check-to-rm window, letting
+// two processes hold the lock at once. Rename-to-unique-trash is
+// atomic; the trash inode is verified before unlinking, and a
+// mismatched (successor's) lock is linked back into place.
+// ---------------------------------------------------------------------------
+
+const LIFECYCLE_LOCK_MAX_BYTES = 64 * 1024;
+const LIFECYCLE_LOCK_STALE_MS = 5_000;
+
+/** StateDirs whose lifecycle lock this async context already holds
+ *  (snapshot/revert hold it across stop -> copy -> restart, whose
+ *  inner start/stop must reenter rather than deadlock on our own
+ *  pid). Keyed by resolved stateDir so the seedless replacement
+ *  Engine restartEngine() constructs reenters the same hold. */
+interface LifecycleLockHold {
+  key: string;
+  /** Engine instances allowed to reenter this hold. Instance-scoped,
+   *  not just async-context-scoped: a second Engine on the same
+   *  dataDir whose operation happens to be initiated inside the
+   *  holder's async context must still wait, exactly as another
+   *  process would. */
+  engines: WeakSet<object>;
+}
+const lifecycleLockContext =
+  new AsyncLocalStorage<readonly LifecycleLockHold[]>();
+
+interface LifecycleLockRead {
+  kind: 'missing' | 'owner' | 'corrupt' | 'nonregular' | 'directory';
+  dev?: number;
+  ino?: number;
+  mtimeMs?: number;
+  pid?: unknown;
+  token?: unknown;
+}
+
+function readLifecycleLock(lockPath: string): LifecycleLockRead {
+  const lst = lstatOrNull(lockPath);
+  if (lst === null) return { kind: 'missing' };
+  const base = { dev: lst.dev, ino: lst.ino, mtimeMs: lst.mtimeMs };
+  if (lst.isDirectory()) return { kind: 'directory', ...base };
+  if (!lst.isFile()) return { kind: 'nonregular', ...base };
+  if (lst.size > LIFECYCLE_LOCK_MAX_BYTES) return { kind: 'corrupt', ...base };
+  const nofollow =
+    (fsConstants as Record<string, number | undefined>).O_NOFOLLOW ?? 0;
+  const nonblock =
+    (fsConstants as Record<string, number | undefined>).O_NONBLOCK ?? 0;
+  let fd: number;
+  try {
+    fd = openSync(lockPath, fsConstants.O_RDONLY | nofollow | nonblock);
+  } catch {
+    // Raced swap (e.g. symlink now): report from the lstat we have;
+    // the caller's stale rules decide, and the next loop re-reads.
+    return { kind: 'corrupt', ...base };
+  }
+  try {
+    const fst = fstatSync(fd);
+    if (!fst.isFile() || fst.dev !== lst.dev || fst.ino !== lst.ino) {
+      return { kind: 'corrupt', ...base };
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      const buf = Buffer.alloc(
+        Math.min(8192, LIFECYCLE_LOCK_MAX_BYTES + 1 - total),
+      );
+      const read = readSync(fd, buf, 0, buf.length, null);
+      if (read === 0) break;
+      chunks.push(buf.subarray(0, read));
+      total += read;
+      if (total > LIFECYCLE_LOCK_MAX_BYTES) {
+        return { kind: 'corrupt', ...base };
+      }
+    }
+    try {
+      const owner = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        pid?: unknown;
+        token?: unknown;
+      };
+      return { kind: 'owner', ...base, pid: owner.pid, token: owner.token };
+    } catch {
+      return { kind: 'corrupt', ...base };
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Atomically move the lock at `lockPath` aside and unlink it, but
+ * only if it is still the exact inode (`dev`/`ino`) the caller
+ * judged stale or owned. Returns true when the path is clear (or
+ * already was) and the caller may retry/create; false when a
+ * different (successor's) lock was moved and has been restored, so
+ * the caller must re-read and wait. Residual: if a third lock is
+ * created in the rename-to-restore instant, linking the successor's
+ * lock back fails and its trash copy is unlinked — the successor
+ * still believes it holds the lock; that needs an active same-user
+ * swapper racing two contenders, and is strictly narrower than the
+ * previous unconditional rmSync window.
+ */
+function unlinkLifecycleLockIf(
+  lockPath: string,
+  dev: number,
+  ino: number,
+): boolean {
+  const trash =
+    `${lockPath}.trash-${process.pid}-` +
+    randomBytes(6).toString('hex');
+  try {
+    renameSync(lockPath, trash);
+  } catch (err) {
+    // Vanished (retry create) or otherwise unmovable (re-read).
+    return (err as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+  const tst = lstatOrNull(trash);
+  if (tst !== null && tst.dev === dev && tst.ino === ino) {
+    rmSync(trash, { force: true });
+    return true;
+  }
+  // We moved a successor's lock: put it back before doing anything
+  // else. link() fails if yet another lock appeared meanwhile.
+  try {
+    linkSync(trash, lockPath);
+  } catch {
+    /* see residual note above */
+  }
+  rmSync(trash, { force: true });
+  return false;
+}
+
 export class Engine {
   readonly config: ForkConfig;
   readonly rpcUrl: string;
@@ -1697,16 +1895,32 @@ export class Engine {
    * the same port/dataDir — the loser could adopt the winner's fork
    * under its own dead pid, or corrupt shared data. The second waits,
    * then adopts/stops the settled result. A lock whose owner pid is
-   * dead (or a corrupt lock older than 5s) is stolen; the token check
-   * on release prevents deleting a successor's lock. Scope is one
-   * stateDir: two different projects racing one port remain possible
-   * and the loser now fails on checkpoint/identity checks instead of
-   * silently adopting (see startOnce).
+   * dead (or a corrupt lock older than 5s) is stolen; steal and
+   * release unlink only the exact inode judged stale/owned (rename
+   * to a unique trash name, verify, unlink), never a successor's
+   * fresh lock. A non-regular lock (symlink/FIFO/device — never a
+   * legitimate lock, and previously a stop() hang / symlink follow)
+   * is stolen immediately; a directory in its place is a loud error,
+   * never recursively deleted. Scope is one stateDir: two different
+   * projects racing one port remain possible and the loser now fails
+   * on checkpoint/identity checks instead of silently adopting (see
+   * startOnce). Reentrant within one async context (see
+   * runExclusive): snapshot/revert hold the lock across
+   * stop -> copy -> restart so another process cannot start an
+   * engine on the dataDir mid-copy.
    */
   private async withLifecycleLock<T>(
     createDir: boolean,
     fn: () => Promise<T>,
   ): Promise<T> {
+    const contextKey = resolve(this.stateDir);
+    if (
+      lifecycleLockContext
+        .getStore()
+        ?.some((hold) => hold.key === contextKey && hold.engines.has(this))
+    ) {
+      return fn();
+    }
     const dirStat = lstatOrNull(this.stateDir);
     if (!dirStat && !createDir) return fn();
     if (dirStat && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) {
@@ -1721,64 +1935,85 @@ export class Engine {
     const token = randomBytes(16).toString('hex');
     const deadline =
       Date.now() + Math.max(30_000, this.cfg.startTimeoutMs + 10_000);
+    let owned: { dev: number; ino: number } | null = null;
     for (;;) {
       try {
         const fd = openSync(lockPath, 'wx', 0o600);
         try {
+          const fst = fstatSync(fd);
+          owned = { dev: fst.dev, ino: fst.ino };
           writeSync(
             fd,
             JSON.stringify({ pid: process.pid, token, at: Date.now() }),
           );
-        } finally {
+        } catch (err) {
           closeSync(fd);
+          if (owned) {
+            unlinkLifecycleLockIf(lockPath, owned.dev, owned.ino);
+            owned = null;
+          }
+          throw err;
         }
+        closeSync(fd);
         break;
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        const current = readLifecycleLock(lockPath);
+        if (current.kind === 'missing') continue;
+        if (current.kind === 'directory') {
+          throw new Error(
+            `SuiForge: ${lockPath} is a directory, not a lifecycle ` +
+              'lock file; refusing to delete it recursively. Remove ' +
+              'it manually if no suiforge process is running.',
+          );
+        }
         let steal = false;
-        let ownerPid: unknown;
-        try {
-          const raw = readFileSync(lockPath, 'utf8');
-          const owner = JSON.parse(raw) as { pid?: unknown };
-          ownerPid = owner.pid;
-          // Our own pid means another Engine instance in this process:
-          // alive by definition, wait for it.
+        if (current.kind === 'nonregular') {
+          // A symlink/FIFO/device can never become a legitimate lock
+          // (owners create a regular file O_EXCL and write via fd),
+          // so there is no fresh-owner window to protect.
+          steal = true;
+        } else if (current.kind === 'owner') {
+          // Our own pid means another Engine instance (or an outer
+          // hold in another async context) in this process: alive by
+          // definition, wait for it.
           steal =
-            isValidEnginePid(ownerPid) && !pidAlive(ownerPid);
+            isValidEnginePid(current.pid) &&
+            current.pid !== process.pid &&
+            !pidAlive(current.pid);
           if (
-            typeof ownerPid !== 'number' ||
-            !Number.isSafeInteger(ownerPid) ||
-            ownerPid <= 1
+            !steal &&
+            (typeof current.pid !== 'number' ||
+              !Number.isSafeInteger(current.pid) ||
+              current.pid <= 1)
           ) {
             // Parseable but nonsensical owner: same stale rule as a
             // corrupt lock, never an indefinite trap.
-            if (Date.now() - statSync(lockPath).mtimeMs > 5_000) {
-              rmSync(lockPath, { force: true });
-              steal = true;
-            }
+            steal =
+              Date.now() - (current.mtimeMs ?? 0) >
+              LIFECYCLE_LOCK_STALE_MS;
           }
-          if (steal) {
-            // Only unlink the exact lock we judged stale.
-            if (readFileSync(lockPath, 'utf8') === raw) {
-              rmSync(lockPath, { force: true });
-            }
-          }
-        } catch {
-          // Corrupt/partial lock (owner between open and write, or a
-          // crashed writer): steal only once it is clearly not fresh.
-          try {
-            if (Date.now() - statSync(lockPath).mtimeMs > 5_000) {
-              rmSync(lockPath, { force: true });
-              steal = true;
-            }
-          } catch {
-            steal = true; // vanished; retry the O_EXCL create
-          }
+        } else {
+          // Corrupt/partial/oversized lock (owner between open and
+          // write, or a crashed/planted writer): steal only once it
+          // is clearly not fresh.
+          steal =
+            Date.now() - (current.mtimeMs ?? 0) > LIFECYCLE_LOCK_STALE_MS;
         }
-        if (steal) continue;
+        if (steal) {
+          // Only unlink the exact lock inode we judged stale; if a
+          // successor's lock was moved instead it is restored and we
+          // loop to re-read and wait on it.
+          unlinkLifecycleLockIf(
+            lockPath,
+            current.dev as number,
+            current.ino as number,
+          );
+          continue;
+        }
         if (Date.now() > deadline) {
           throw new Error(
-            `SuiForge: another suiforge lifecycle operation (pid ${String(ownerPid)}) ` +
+            `SuiForge: another suiforge lifecycle operation (pid ${String(current.pid)}) ` +
               `holds ${lockPath}; refusing to race it on the same port/dataDir. ` +
               'Wait for it to finish, or remove the lock if that process is gone.',
           );
@@ -1786,16 +2021,51 @@ export class Engine {
         await sleep(50);
       }
     }
+    const hold: LifecycleLockHold = {
+      key: contextKey,
+      engines: new WeakSet([this]),
+    };
+    const held = [...(lifecycleLockContext.getStore() ?? []), hold];
     try {
-      return await fn();
+      return await lifecycleLockContext.run(held, fn);
     } finally {
-      try {
-        const owner = JSON.parse(readFileSync(lockPath, 'utf8')) as {
-          token?: unknown;
-        };
-        if (owner.token === token) rmSync(lockPath, { force: true });
-      } catch {
-        /* lock already gone/stolen; nothing to release */
+      if (owned) {
+        // Release only our exact lock inode; a successor's lock at
+        // the same path is restored untouched, never deleted.
+        try {
+          unlinkLifecycleLockIf(lockPath, owned.dev, owned.ino);
+        } catch {
+          /* lock already gone/stolen; nothing to release */
+        }
+      }
+    }
+  }
+
+  /**
+   * Run `fn` holding this stateDir's cross-process lifecycle lock,
+   * so a multi-step dataDir operation (snapshot/revert: stop, copy,
+   * restart) is atomic against other processes' start/stop/warp on
+   * the same dataDir. Inner lifecycle operations in the same async
+   * context reenter the hold instead of deadlocking. When the
+   * stateDir does not exist yet there is nothing to race and `fn`
+   * runs directly (its own validation will refuse).
+   */
+  async runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    return this.withLifecycleLock(false, fn);
+  }
+
+  /**
+   * Allow this instance to reenter a lifecycle-lock hold that
+   * `other` (same stateDir) currently holds in this async context.
+   * Used when snapshot/revert restart swaps in a seedless Engine on
+   * the same dataDir: the replacement must not deadlock on the
+   * hold its predecessor took. No-op when no such hold is active.
+   */
+  inheritLifecycleHoldFrom(other: Engine): void {
+    const contextKey = resolve(this.stateDir);
+    for (const hold of lifecycleLockContext.getStore() ?? []) {
+      if (hold.key === contextKey && hold.engines.has(other)) {
+        hold.engines.add(this);
       }
     }
   }
@@ -1835,6 +2105,17 @@ export class Engine {
 
   private async startOnce(): Promise<ForkStatus> {
     this.assertStatePathSafe();
+    // A planted symlink *inside* the dataDir (cloned repo / tarball:
+    // e.g. data/seed_manifest.json -> ../../Published.toml) must
+    // refuse before the engine is spawned writing through it — the
+    // same no-links-in-the-data-tree rule snapshot/revert already
+    // enforce, applied at the point the engine starts trusting the
+    // tree. A missing dataDir is created later; a non-directory or
+    // linked one refuses here with the precise error.
+    if (lstatOrNull(this.cfg.dataDir) !== null) {
+      assertSafeDir(this.cfg.dataDir);
+      assertSafeTreeSync(this.cfg.dataDir);
+    }
     // startTimeoutMs bounds the whole start, probe included: a hung
     // status CLI must not overshoot it by its own 15s timeout.
     const deadline = Date.now() + this.cfg.startTimeoutMs;
@@ -2778,7 +3059,7 @@ export async function pullEngine(
       // Probe only the bytes just verified+installed: re-hash from the
       // executed fd so a swap between install and probe cannot run.
       const { stdout: out } = await execVerifiedBinary(
-        { path, source: 'project', sha256: binarySha256, pinned: true },
+        { path, source: 'project', sha256: binarySha256, pinned: true, trust: 'pinned' },
         ['--version'],
         { timeoutMs: 10_000 },
       );

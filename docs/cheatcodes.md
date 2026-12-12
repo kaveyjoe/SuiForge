@@ -28,7 +28,7 @@ seeding in [configuration.md](configuration.md); CLI in
 | `vm.snapshot()` / `vm.revert(id)` | `const id = await fork.snapshot(); await fork.revert(id)` | Owned-engine mode only (`createFork` without `rpcUrl`): stop engine → copy data dir → restart. In attach mode it throws rather than guessing. Slower than Anvil's in-memory snapshot; the snapshot is kept after revert, so reverting again works. |
 | `vm.expectRevert()` | `await expectAbort(actor.execute(tx), code?)` / `t.expectAbort(...)` | Distinguishes Move aborts (`TransactionAbortError`, result attached) from RPC/validation errors. Optional abort-code or description-substring match. Takes a promise (the `t.` form also takes a thunk). |
 | `vm.expectEmit()` | `expectEvent(result, typeIncludes)` / `t.expectEvent(...)` | Matches an event-type substring in the executed result. If the fork response carries no events at all, it throws saying so (with `eventsDigest` when present) instead of claiming nothing fired. |
-| `assertEq(addr.balance, x)` | `await expectBalance(fork, addr, coinType, expected)` / `t.expectBalance(...)`, `fork.balance(...)` | Reads through the balance surface that works on the fork (stock `getBalance`/`getCoins` throw against `sui-fork`). Still seed-bounded: unseeded reads empty. For a read that throws instead of returning a false zero, use `BalanceProxy` from `suiforge/proxy`. |
+| `assertEq(addr.balance, x)` | `await expectBalance(fork, addr, coinType, expected)` / `t.expectBalance(...)`, `fork.balance(...)` | Reads through the balance surface that works on the fork (stock `getBalance`/`getCoins` throw against `sui-fork`). Still seed-bounded: unseeded reads empty — but no longer silently: balance assertions on unseeded (or seed-status-unknown) addresses warn, are journalled as `unseeded-read`, and land in `fork.stateCompleteness` / the run record's `STATE_COMPLETENESS` indicator; strict mode (`strictSeeds: true`, `SUIFORGE_STRICT_SEEDS=1`, or per-call `{ strict: true }`) throws instead of passing a false-zero. `{ allowUnseeded: true }` acknowledges a genuinely seed-bounded assertion (still tracked). For a read that throws instead of returning a false zero, use `BalanceProxy` from `suiforge/proxy`. |
 | `forge test` | `suiforge test [dir]` | Discovers `*.fork.js` / `*.fork.mjs` / `*.fork.ts`, runs sequentially against one fork, per-test snapshot isolation when the fork is SDK-owned. Phase tagging (setup vs exploit) is the author's explicit claim — the runner never guesses it. |
 | `forge script` | `suiforge run <file>` | Default-export `async (fork) => {}`. Writes the same run record + stamped report as `test`. |
 | Deploy in a test (`new Attacker()`) | `publishPackage(fork, actor, dir)` / `suiforge publish <dir> --as <addr>`; `upgradePackage(...)` for upgrades | Real Move compilation (Sui CLI as compiler only, never `sui client publish`) + publish PTB on the fork. Package ID is fork-local; linkage is against real mainnet framework/dependencies at the pin. Records go to `.suiforge/Pub.fork.toml`, never `Published.toml`. |
@@ -182,6 +182,21 @@ Rules of thumb:
   not switch back. Switching back does not help anyway: a setup-labelled
   cheatcode interleaved between exploit steps stamps RED (phase-flip
   guard).
+- Every actual transition is journalled immutably (`kind: 'phase'`,
+  `phaseFrom`/`phaseTo`); a redundant `fork.phase()` call journals
+  nothing. Entries carry `phaseSeq` (the transition that established
+  their bound phase). `logTaint`/`logJournal` cannot relabel an entry
+  into another phase or forge a transition — both throw. When a
+  journal is supplied, GREEN requires a journalled transition to
+  `exploit` proven before the first exploit step: phase labels alone
+  never prove a step, and a setup-labelled cheatcode contradicting
+  the transition timeline (no bound-phase `phaseSeq` proof) stamps
+  RED. Transition/flip-flop counts, setup-dependent evidence
+  (setup cheatcodes + setup executions, separated from exploit
+  evidence) and every privileged action individually are disclosed
+  in the stamp (`counts`/`phaseProvenance`), the run record
+  (`phaseProvenance`) and the report summary — GREEN and YELLOW
+  included, even with an author-supplied report summary.
 - If a step needs someone else's consent, funds, or timing, it is not an
   exploit step. Either arrange it in setup and accept YELLOW, or accept RED
   and word the report as "payout path only".
@@ -369,6 +384,21 @@ proves.
   permissionless); or a malformed journal/entry (non-array journal,
   non-string detail, missing/unparseable timestamp, or unknown extra fields
   such as `impersonated: true`).
+
+Execution tiers (SFR-04): every execute is journalled with a tier —
+`asserted-sender-impersonation` (empty signatures, consent
+manufactured; never permissionless, never GREEN-eligible),
+`fresh-attacker-controlled` (ephemeral actor, owned-object inputs),
+`permissionless-entry` (ephemeral actor, shared/system inputs only),
+or `real-signed-tx` (`fork.signedEphemeral()`/`fork.signedActor()`:
+a real Ed25519 signature over the exact tx bytes, verified before
+submission and submitted to the fork RPC — the highest evidence).
+GREEN is eligible only for fresh/permissionless/signed exploit steps;
+a tier claim contradicting the `impersonated`/`signed` fields fails
+closed. Cheatcodes in an earlier test whose state was **not reverted**
+contaminate later tests' starting state: a later clean test caps at
+YELLOW, never GREEN — splitting impersonation into a setup test does
+not make the exploit permissionless.
 
 Mechanics worth knowing:
 

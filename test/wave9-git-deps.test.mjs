@@ -444,17 +444,18 @@ test('guard: SUIFORGE_OFFLINE from process.env refuses', async (t) => {
 test('stamp: move-build journal entry is neutral (no downgrade)', async () => {
   const { computeStamp } = await import('../dist/stamp/index.js');
   const stamp = computeStamp(
-    [{ kind: 'execute', phase: 'exploit', detail: 'drain', at: '2026-12-11T00:00:00.000Z' }],
+    [{ kind: 'execute', phase: 'exploit', detail: 'drain', at: '2026-12-11T00:00:00.000Z', seq: 2 }],
     {
       pinnedAt: Date.parse('2026-12-11T11:00:00.000Z'),
       now: Date.parse('2026-12-11T12:00:00.000Z'),
       forkedAtCheckpoint: 354846261,
       journal: [
+        { kind: 'phase', phase: 'exploit', detail: 'phase setup->exploit', phaseFrom: 'setup', phaseTo: 'exploit', at: '2026-12-11T00:00:00.000Z', seq: 0 },
         {
           kind: 'move-build',
           phase: 'exploit',
           detail: 'WARNING git dependency deal=1 warp: fetch https://example.com/x.git',
-          at: '2026-12-11T00:00:00.000Z',
+          at: '2026-12-11T00:00:00.000Z', seq: 1,
         },
       ],
     },

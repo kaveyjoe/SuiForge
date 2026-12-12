@@ -39,8 +39,15 @@
  * dependency form is reported as unscanned (fail-closed offline)
  * rather than assumed network-free.
  */
-import { existsSync, realpathSync, statSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import {
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 
 /** One declared git dependency found by the scan. */
@@ -342,7 +349,12 @@ function classifyDep(
 /** Extract dependency declarations from one Move.toml's text. */
 function parseManifestDeps(text: string): ManifestDeps {
   const out: ManifestDeps = { git: [], local: [], unknown: [] };
-  const clean = stripComments(text);
+  // A UTF-8 BOM before the first table header must not hide that
+  // section from the scan (Wave 10: BOM + [dependencies] as the first
+  // table scanned clean, so SUIFORGE_OFFLINE let the build fetch).
+  // The scanner fails closed on what it cannot prove clean; it must
+  // not fail open on an encoding marker.
+  const clean = stripComments(text.replace(/^\uFEFF/, ''));
   // Split into sections. The preamble (before the first header) holds
   // no dependency tables in a Move.toml.
   const headerRe = /^[ \t]*(\[\[?)([^\]\n]+)\]\]?[ \t]*$/gm;
@@ -416,6 +428,65 @@ function parseManifestDeps(text: string): ManifestDeps {
 
 const MAX_MANIFESTS = 256;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
+/** Cap on local dependencies followed/recorded across the whole scan:
+ *  one 1 MiB manifest can declare tens of thousands of local deps,
+ *  each costing a realpath + manifest probe (Wave 10: 5,000 declared
+ *  deps produced 5,000 unscanned entries and >1s of probing). Past
+ *  the cap the scan reports unscanned (fail-closed offline) instead
+ *  of doing unbounded work for a crafted manifest. */
+const MAX_LOCAL_DEPENDENCIES = 1024;
+
+/**
+ * Read a Move.toml without ever blocking on a non-regular file: a
+ * planted FIFO/device at the manifest path (or symlinked to one)
+ * previously hung the scan forever in readFile (Wave 10). Opens
+ * O_NONBLOCK, requires a regular file via fstat, and reads at most
+ * the scan cap + 1 byte so a file growing after the size check
+ * cannot balloon memory. A symlink to a regular file is followed,
+ * exactly as the compiler would follow it. Throws an Error with a
+ * `code` for the caller's unscanned reporting.
+ */
+function readManifestSync(manifest: string): string {
+  const nonBlock =
+    (fsConstants as Record<string, number | undefined>).O_NONBLOCK ?? 0;
+  const fd = openSync(manifest, fsConstants.O_RDONLY | nonBlock);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      const err = new Error(
+        `Move.toml is not a regular file (${manifest})`,
+      ) as Error & { code: string };
+      err.code = 'SUIFORGE_NOT_REGULAR_FILE';
+      throw err;
+    }
+    if (st.size > MAX_MANIFEST_BYTES) {
+      const err = new Error(
+        `Move.toml is ${st.size} bytes (scan cap ${MAX_MANIFEST_BYTES})`,
+      ) as Error & { code: string };
+      err.code = 'SUIFORGE_MANIFEST_TOO_LARGE';
+      throw err;
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      const buf = Buffer.alloc(Math.min(64 * 1024, MAX_MANIFEST_BYTES + 1 - total));
+      const read = readSync(fd, buf, 0, buf.length, null);
+      if (read === 0) break;
+      chunks.push(buf.subarray(0, read));
+      total += read;
+      if (total > MAX_MANIFEST_BYTES) {
+        const err = new Error(
+          `Move.toml exceeds ${MAX_MANIFEST_BYTES} bytes (scan cap)`,
+        ) as Error & { code: string };
+        err.code = 'SUIFORGE_MANIFEST_TOO_LARGE';
+        throw err;
+      }
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
 
 /**
  * Scan a Move package directory for declared git dependencies,
@@ -435,6 +506,7 @@ export async function scanMoveDependencies(
     unscanned: [],
   };
   const visited = new Set<string>();
+  let localCapReported = false;
   const queue: { packageDir: string; chain: string[] }[] = [
     { packageDir: root, chain: [root] },
   ];
@@ -458,22 +530,17 @@ export async function scanMoveDependencies(
     }
     let text: string;
     try {
-      const size = statSync(manifest).size;
-      if (size > MAX_MANIFEST_BYTES) {
-        scan.unscanned.push({
-          path: manifest,
-          reason: `Move.toml is ${size} bytes (scan cap ${MAX_MANIFEST_BYTES})`,
-        });
-        continue;
-      }
-      text = await readFile(manifest, 'utf8');
+      text = readManifestSync(manifest);
     } catch (err: any) {
       scan.unscanned.push({
         path: manifest,
         reason:
-          err?.code === 'ENOENT'
+          err?.code === 'ENOENT' || err?.code === 'ENOTDIR'
             ? 'no Move.toml there'
-            : `unreadable (${err?.message ?? err})`,
+            : err?.code === 'SUIFORGE_NOT_REGULAR_FILE' ||
+                err?.code === 'SUIFORGE_MANIFEST_TOO_LARGE'
+              ? err.message
+              : `unreadable (${err?.message ?? err})`,
       });
       continue;
     }
@@ -494,6 +561,18 @@ export async function scanMoveDependencies(
       scan.unscanned.push({ path: manifest, reason: dep.reason });
     }
     for (const dep of deps.local) {
+      if (scan.localDependencies.length >= MAX_LOCAL_DEPENDENCIES) {
+        if (!localCapReported) {
+          localCapReported = true;
+          scan.unscanned.push({
+            path: manifest,
+            reason:
+              `local-dependency scan cap of ${MAX_LOCAL_DEPENDENCIES} ` +
+              'reached; remaining local dependencies were not followed',
+          });
+        }
+        break;
+      }
       const depDir = resolve(packageDir, dep.path);
       scan.localDependencies.push({
         name: dep.name,

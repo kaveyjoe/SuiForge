@@ -31,12 +31,13 @@ const base = (o = {}) => ({
   seedObjects: [],
   seedManifestVerified: true,
   journal: [
-    { kind: 'execute', phase: 'exploit', digest: 'D1', detail: 'drain', at, seq: 1, impersonated: false },
-    { kind: 'execute', phase: 'exploit', digest: 'D2', detail: 'sweep', at, seq: 3, impersonated: false },
+    { kind: 'phase', phase: 'exploit', detail: 'phase setup->exploit', phaseFrom: 'setup', phaseTo: 'exploit', at, seq: 0 },
+    { kind: 'execute', phase: 'exploit', digest: 'D1', detail: 'drain', at, seq: 2, impersonated: false },
+    { kind: 'execute', phase: 'exploit', digest: 'D2', detail: 'sweep', at, seq: 4, impersonated: false },
   ],
   taint: [
-    { kind: 'execute', phase: 'exploit', detail: 'drain', at, seq: 0 },
-    { kind: 'execute', phase: 'exploit', detail: 'sweep', at, seq: 2 },
+    { kind: 'execute', phase: 'exploit', detail: 'drain', at, seq: 1 },
+    { kind: 'execute', phase: 'exploit', detail: 'sweep', at, seq: 3 },
   ],
   tests: [{ name: 't', ok: true }],
   balances: [{ address: '0xa', coinType: '0x2::sui::SUI', before: '1', after: '2' }],
@@ -72,9 +73,9 @@ test('write computes chain+digest; read verifies; report shows verified + bounda
   const { rec } = written();
   assert.equal(rec.schemaVersion, 2);
   assert.equal(rec.integrity.algorithm, 'sha256');
-  assert.equal(rec.integrity.journalChain.length, 2);
+  assert.equal(rec.integrity.journalChain.length, 3);
   assert.equal(rec.integrity.taintChain.length, 2);
-  assert.equal(rec.integrity.journalHead, rec.integrity.journalChain[1]);
+  assert.equal(rec.integrity.journalHead, rec.integrity.journalChain[2]);
   assert.equal(rec.integrity.taintHead, rec.integrity.taintChain[1]);
   assert.match(rec.integrity.recordDigest, /^[0-9a-f]{64}$/);
   assert.deepEqual(verifyRecordIntegrity(rec), {

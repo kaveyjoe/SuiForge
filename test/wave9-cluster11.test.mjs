@@ -40,6 +40,18 @@ function seqFork(overrides = {}) {
     taint: [],
     seq: 0,
     state: 'pristine',
+    currentPhase: 'setup',
+    // SFR-02: like the real SDK, phase() journals the transition.
+    phase(p) {
+      if (fork.currentPhase === p) return;
+      const from = fork.currentPhase;
+      fork.currentPhase = p;
+      fork.journal.push({
+        kind: 'phase', phase: p, detail: `phase ${from}->${p}`,
+        phaseFrom: from, phaseTo: p,
+        at: new Date(NOW + fork.seq * 1000).toISOString(), seq: fork.seq++,
+      });
+    },
     log(kind, phase, detail, digest) {
       const at = new Date(NOW + fork.seq * 1000).toISOString();
       fork.taint.push({ kind, phase, detail, at, seq: fork.seq++ });
@@ -63,7 +75,7 @@ function seqFork(overrides = {}) {
 
 const exploitTest = (label) => `
   ['${label}', async (fork) => {
-     fork.phase = 'exploit';
+     fork.phase('exploit');
      fork.log('execute', 'exploit', '${label} drain', 'digest-${label}');
      fork.state = 'dirty-${label}';
    }]`;
@@ -132,7 +144,9 @@ test('F2: isolated setup cheatcode in test 2 does not RED test 1 or the aggregat
     'iso.fork.js': `export const tests = [
        ${exploitTest('clean')},
        ['funded', async (fork) => {
+          fork.phase('setup');
           fork.log('deal', 'setup', 'deal 1000 MIST');
+          fork.phase('exploit');
           fork.log('execute', 'exploit', 'funded drain', 'digest-funded');
         }],
      ];\n`,
@@ -151,6 +165,7 @@ test('F2: isolated setup cheatcode in test 2 does not RED test 1 or the aggregat
 test('F2: manual revert between exploit steps inside one test is not GREEN', async () => {
   const dir = writeTests({
     'manual.fork.js': `export default async (fork) => {
+       fork.phase('exploit');
        fork.log('execute', 'exploit', 'step one', 'digest-1');
        await fork.revert(await fork.snapshot());
        fork.log('execute', 'exploit', 'step two', 'digest-2');
@@ -300,11 +315,13 @@ test('F1+F2: run record + report disclose attached, isolation, per-test stamps',
 test('backward compat: legacy record renders, labelled unknown, stamp unchanged', () => {
   const at = new Date(NOW).toISOString();
   const rec = recordWith({
-    journal: [{
-      kind: 'execute', phase: 'exploit', impersonated: false,
-      digest: 'digest-legacy', detail: 'drain', at, seq: 0,
-    }],
-    taint: [{ kind: 'execute', phase: 'exploit', detail: 'drain', at, seq: 1 }],
+    journal: [
+      { kind: 'phase', phase: 'exploit', detail: 'phase setup->exploit',
+        phaseFrom: 'setup', phaseTo: 'exploit', at, seq: 0 },
+      { kind: 'execute', phase: 'exploit', impersonated: false,
+        digest: 'digest-legacy', detail: 'drain', at, seq: 1 },
+    ],
+    taint: [{ kind: 'execute', phase: 'exploit', detail: 'drain', at, seq: 2 }],
     tests: [{ name: 'legacy', ok: true }],
   });
   const md = generateReport(rec);

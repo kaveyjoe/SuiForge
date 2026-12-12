@@ -15,6 +15,8 @@ export interface ResolvedBinary {
   source: BinarySource;
   sha256: string;
   pinned: boolean;
+  /** 'pinned' | 'untrusted-by-pin' (user-named; stamp caps YELLOW). */
+  trust: 'pinned' | 'untrusted-by-pin';
 }
 
 export interface EnginePin {
@@ -126,11 +128,14 @@ export interface TaintEntry {
     | 'randomness'
     | 'validator-read'
     | 'denylist-read'
-    | 'bridge-read';
+    | 'bridge-read'
+  | 'dependency-unknown';
   phase: 'setup' | 'exploit';
   detail: string;
   at: string;
   strategy?: 'whale-transfer' | 'treasurycap-mint';
+  seq?: number;
+  phaseSeq?: number;
 }
 
 export interface JournalEntry {
@@ -151,6 +156,26 @@ export interface JournalEntry {
   checkpointAfter?: number;
   strategy?: 'whale-transfer' | 'treasurycap-mint';
   customClient?: boolean;
+  seq?: number;
+  phaseSeq?: number;
+  phaseFrom?: 'setup' | 'exploit';
+  phaseTo?: 'setup' | 'exploit';
+}
+
+/** STATE_COMPLETENESS indicator (mirrors src/sdk/state-completeness). */
+export interface StateCompleteness {
+  indicator: 'STATE_COMPLETENESS';
+  status: 'seeded-enumerated' | 'incomplete' | 'unknown';
+  manifestKnown: boolean;
+  seedAddresses: string[] | null;
+  seedObjects: string[] | null;
+  seededAddressesEnumeratedNonEmpty: boolean | null;
+  seededObjectsVerified: boolean | null;
+  seedVerification: { address: string; empty: boolean; unverifiable: boolean }[] | null;
+  unseededReads: { kind: string; address?: string; objectId?: string; seedStatus: 'unseeded' | 'unknown'; detail: string; at: string; count: number }[];
+  dynamicFieldLimits: { kind: string; parentId?: string; detail: string; at: string; count: number }[];
+  unknownSeedStatusReads: { kind: string; address?: string; objectId?: string; count: number }[];
+  warnings: string[];
 }
 
 /** The slice of the SDK Fork the CLI itself touches; user code gets the whole object. */
@@ -162,6 +187,9 @@ export interface ForkHandle {
   /** Latched true if a custom RPC client was injected/assigned. */
   customClientUsed?: boolean;
   seedVerification?: readonly { address: string; empty: boolean; unverifiable: boolean }[] | null;
+  /** STATE_COMPLETENESS snapshot (SFR-05/06); see report RunRecord. */
+  stateCompleteness?: StateCompleteness;
+  declareSeedManifest?(manifest: { seedAddresses?: readonly string[]; seedObjects?: readonly string[] }): void;
   status(): Promise<ForkStatus>;
   verifySeedObjects(seedObjects: readonly string[]): Promise<unknown>;
   close(): Promise<void>;
@@ -199,11 +227,35 @@ export interface TestProvenance {
   complete?: boolean;
 }
 
+export interface PhaseProvenance {
+  transitions: { from: 'setup' | 'exploit' | null; to: 'setup' | 'exploit'; seq: number | null; at: string | null }[];
+  transitionCount: number;
+  flipFlopCount: number;
+  exploitTransitionCorroborated: boolean;
+  setupDependent: {
+    cheatcodes: number;
+    executions: number;
+    actions: unknown[];
+    executionDigests: string[];
+  };
+  privilegedActions: unknown[];
+}
+
 export interface Stamp {
   color: 'GREEN' | 'YELLOW' | 'RED';
   reasons: string[];
   summary: string;
-  counts?: { setupCheatcodes: number; exploitSteps: number; exploitDigests: string[] };
+  counts?: {
+    setupCheatcodes: number;
+    exploitSteps: number;
+    exploitDigests: string[];
+    phaseTransitions: number;
+    phaseFlipFlops: number;
+    setupExecutions: number;
+    setupDependentActions: number;
+    privilegedActions: number;
+  };
+  phaseProvenance?: PhaseProvenance;
   scope?: 'aggregate' | 'per-test';
   perTest?: { testId: string; testName: string; stamp: Stamp; provenance: TestProvenance }[];
 }
@@ -226,6 +278,7 @@ export interface RunRecord {
   engineBinarySource?: BinarySource;
   engineBinarySha256?: string;
   engineBinaryPinned?: boolean;
+  engineBinaryTrust?: 'pinned' | 'untrusted-by-pin';
   /** ACTUAL seed manifest of the fork that ran; null = unknown
    *  (attach without a verifiable state.json manifest). Never the
    *  merely-requested config when the two could differ. */
@@ -235,6 +288,8 @@ export interface RunRecord {
   /** Custom RPC client used: evidence client-asserted, stamp ≤ YELLOW. */
   customClientUsed?: boolean;
   seedVerification?: { address: string; empty: boolean; unverifiable: boolean }[] | null;
+  /** STATE_COMPLETENESS; materialised by writeRunRecord when absent. */
+  stateCompleteness?: StateCompleteness;
   requestedSeedAddresses?: string[];
   requestedSeedObjects?: string[];
   journal: JournalEntry[];
@@ -246,6 +301,7 @@ export interface RunRecord {
   testProvenance?: TestProvenance[];
   balances?: { address: string; coinType: string; before: string; after: string }[];
   command: string;
+  phaseProvenance?: PhaseProvenance;
   stamp?: Stamp;
   /** Hash-chain + record digest (schema v2; computed by
    *  writeRunRecord, verified by readRunRecord/generateReport).
@@ -259,13 +315,56 @@ export interface RunRecord {
     taintHead: string;
     recordDigest: string;
   };
+  /** Optional Ed25519 signature (Wave 10); absent = unsigned. */
+  signature?: {
+    algorithm: 'ed25519';
+    version: 1;
+    publicKey: string;
+    publicKeyEncoding: 'spki-der-base64';
+    fingerprint: string;
+    signedAt: string;
+    signature: string;
+  };
+}
+
+export interface RecordSigningOptions {
+  signingKey?: string | Buffer | unknown;
+  signingKeyPath?: string;
+  signingKeyEnv?: string;
+  env?: Record<string, string | undefined>;
+  signedAt?: string | Date;
+}
+
+export interface VerifyRecordSignatureOptions {
+  requireSigned?: boolean;
+  expectedFingerprint?: string;
+  expectedPublicKey?: string;
 }
 
 export interface ReportModule {
   FIDELITY_FOOTER: string;
-  writeRunRecord(dir: string, rec: RunRecord): string;
-  readRunRecord(path: string): RunRecord;
+  writeRunRecord(
+    dir: string,
+    rec: RunRecord,
+    opts?: RecordSigningOptions,
+  ): string;
+  readRunRecord(path: string, opts?: VerifyRecordSignatureOptions): RunRecord;
   generateReport(rec: RunRecord): string;
+  recordSigningOptionsFromEnv(
+    env?: Record<string, string | undefined>,
+  ): RecordSigningOptions | undefined;
+  verifyRecordSignature(
+    rec: RunRecord,
+    opts?: VerifyRecordSignatureOptions,
+  ): {
+    status: 'signed-verified' | 'unsigned' | 'failed';
+    ok: boolean;
+    verified: boolean;
+    signed: boolean;
+    reasons: string[];
+    fingerprint?: string;
+    signedAt?: string;
+  };
 }
 
 export interface RunnerModule {

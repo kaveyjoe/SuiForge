@@ -34,9 +34,22 @@
  *
  * Honest TOCTOU fence: Node exposes no openat/dirfd-relative open
  * without dependencies, so a parent directory swapped between the
- * component walk and the open is not fully closable. Leaf `O_NOFOLLOW`
- * plus the anchor walk is the fence; a same-user attacker who can swap
- * directories mid-run already owns the workspace.
+ * component walk and the open is not fully closable at open time.
+ * In-place writes (append / replace / create) therefore re-verify
+ * AFTER open and BEFORE any byte (or truncation) lands: the anchor
+ * walk is repeated, the parent directory's dev+ino must match the
+ * identity captured just before open, the leaf path must still name
+ * the opened inode, and a managed / Published.toml-railed target
+ * must not be multi-linked (a hardlink swapped in after the
+ * pre-check — the one alias `O_NOFOLLOW` cannot see — is refused
+ * here). Atomic replace re-verifies parent identity before rename
+ * and target identity after it. Residual: `O_CREAT` may create an
+ * empty file at a swapped location before verification refuses, and
+ * a parent swapped in the final verify-to-rename instant can make
+ * the rename fail (the unpredictable tmp name cannot be planted in
+ * the swapped-to directory); content does not land outside. A
+ * same-user attacker who can swap directories mid-run already owns
+ * the workspace.
  *
  * Windows degradation: `O_NOFOLLOW` does not exist there, so leaf
  * safety relies on the lstat pre-check (junctions report
@@ -51,6 +64,7 @@ import {
   closeSync,
   constants as fsConstants,
   fchmodSync,
+  ftruncateSync,
   fsyncSync,
   fstatSync,
   lstatSync,
@@ -277,6 +291,9 @@ export function ensureSafeDir(dir: string, opts: SafePathOpts = {}): void {
         );
       }
     }
+    // Final re-walk: a component swapped for a link while later
+    // components were being created must not be accepted.
+    walkManaged(target, anchorAbs, true);
     return;
   }
   const st = lstatOrNull(target);
@@ -338,6 +355,105 @@ function openLeafSync(path: string, flags: number, mode: number): number {
   return fd;
 }
 
+
+interface FileIdentity { dev: number; ino: number; nlink: number }
+
+/** dev+ino of the target's parent directory, captured just before
+ *  open so a parent swapped between validation and open is detected
+ *  by {@link verifyOpenedLeaf}. Null when the parent does not exist
+ *  (the open itself will then fail as before). */
+function captureParentIdentity(target: string): FileIdentity | null {
+  try {
+    const st = statSync(dirname(target));
+    return { dev: st.dev, ino: st.ino, nlink: st.nlink };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Post-open, pre-write verification (Wave 10): the opened inode must
+ * still be the file the target path names, in the same parent
+ * directory that was validated, under a still-clean anchor walk.
+ * This closes the swap window the pre-checks cannot: a leaf replaced
+ * by a hardlink to Published.toml (invisible to `O_NOFOLLOW`) or a
+ * parent directory replaced by a symlink between assert and open is
+ * refused here, before any byte or truncation lands. Managed
+ * (anchored) and Published.toml-railed in-place targets must also be
+ * single-linked: a multi-linked file aliases some other name that
+ * cannot be proven not to be Published.toml / outside the managed
+ * tree. Throws SafeWriteError; caller closes the fd.
+ */
+function verifyOpenedLeaf(
+  target: string,
+  fdStat: Stats,
+  opts: SafePathOpts,
+  parentIdentity: FileIdentity | null,
+): void {
+  const swapped = (why: string): never => {
+    throw new SafeWriteError(
+      `SuiForge: refusing to write ${target}: ${why} ` +
+        '(path swapped between validation and open); nothing was written.',
+    );
+  };
+  if (opts.anchor !== undefined) {
+    if (!walkManaged(target, opts.anchor, false)) {
+      swapped('its managed parent directory vanished');
+    }
+  }
+  if (parentIdentity !== null) {
+    let parentStat: Stats;
+    try {
+      parentStat = statSync(dirname(target));
+    } catch {
+      swapped('its parent directory vanished');
+    }
+    if (
+      parentStat!.dev !== parentIdentity.dev ||
+      parentStat!.ino !== parentIdentity.ino
+    ) {
+      swapped('its parent directory was replaced');
+    }
+  }
+  const leaf = lstatOrNull(target);
+  if (leaf === null) swapped('the file vanished');
+  if (leaf!.isSymbolicLink()) throw symlinkError(target, 'file');
+  if (!leaf!.isFile() || leaf!.dev !== fdStat.dev || leaf!.ino !== fdStat.ino) {
+    swapped('the path no longer names the opened file');
+  }
+  if (
+    (opts.anchor !== undefined || opts.forbidPublishedToml !== undefined) &&
+    fdStat.nlink > 1
+  ) {
+    throw new SafeWriteError(
+      `SuiForge: REFUSING to write ${target} in place: it has ` +
+        `${fdStat.nlink} hard links, so writing it would also modify ` +
+        'every other name for the same file — one of which cannot be ' +
+        'proven not to be Published.toml or outside the managed tree. ' +
+        'Remove the extra hard link(s) and retry.',
+    );
+  }
+  if (opts.forbidPublishedToml !== undefined) {
+    const published = join(
+      resolve(opts.forbidPublishedToml),
+      'Published.toml',
+    );
+    try {
+      const pubStat = statSync(published);
+      if (pubStat.dev === fdStat.dev && pubStat.ino === fdStat.ino) {
+        throw new SafeWriteError(
+          `SuiForge: REFUSING record path ${target}: it is the same ` +
+            `file (hardlink) as ${published}. Published.toml is your ` +
+            'real mainnet deployment record and SuiForge never writes it.',
+        );
+      }
+    } catch (err) {
+      if (err instanceof SafeWriteError) throw err;
+      /* no Published.toml there (any more): the nlink rail above stands */
+    }
+  }
+}
+
 function writeAllSync(fd: number, data: string | Buffer): void {
   const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
   let offset = 0;
@@ -362,11 +478,19 @@ export function safeOpenAppendSync(path: string, opts: SafePathOpts = {}): numbe
   }
   ensureParent(target, opts);
   assertSafeLeaf(target, { anchor: opts.anchor });
-  return openLeafSync(
+  const parentIdentity = captureParentIdentity(target);
+  const fd = openLeafSync(
     target,
     fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_APPEND | NOFOLLOW,
     0o666,
   );
+  try {
+    verifyOpenedLeaf(target, fstatSync(fd), opts, parentIdentity);
+  } catch (err) {
+    closeSync(fd);
+    throw err;
+  }
+  return fd;
 }
 
 /** Append to a file, refusing leaf symlinks (live or dangling). */
@@ -395,6 +519,7 @@ export async function safeAppendFile(
   }
   ensureParent(target, opts);
   assertSafeLeaf(target, { anchor: opts.anchor });
+  const parentIdentity = captureParentIdentity(target);
   let handle;
   try {
     handle = await openAsync(
@@ -407,11 +532,13 @@ export async function safeAppendFile(
     throw err;
   }
   try {
-    if (!(await handle.stat()).isFile()) {
+    const fdStat = await handle.stat();
+    if (!fdStat.isFile()) {
       throw new SafeWriteError(
         `SuiForge: refusing to write ${target}: it is not a regular file.`,
       );
     }
+    verifyOpenedLeaf(target, fdStat, opts, parentIdentity);
     await handle.appendFile(data);
   } finally {
     await handle.close();
@@ -442,13 +569,19 @@ export function safeWriteFileSync(
 
   if (mode === 'create' || mode === 'replace') {
     assertSafeLeaf(target, { anchor: opts.anchor });
+    const parentIdentity = captureParentIdentity(target);
+    // No O_TRUNC at open: truncation is a write, and it must not land
+    // on a hardlink/parent swapped in after the pre-check. Verify the
+    // opened inode first, then ftruncate.
     const flags =
       mode === 'create'
         ? fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | NOFOLLOW
-        : fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | NOFOLLOW;
+        : fsConstants.O_WRONLY | fsConstants.O_CREAT | NOFOLLOW;
     const fd = openLeafSync(target, flags, 0o666);
     try {
+      verifyOpenedLeaf(target, fstatSync(fd), opts, parentIdentity);
       applyChmodSync(fd, opts.chmod);
+      if (mode === 'replace') ftruncateSync(fd, 0);
       writeAllSync(fd, data);
     } finally {
       closeSync(fd);
@@ -468,6 +601,7 @@ export function safeWriteFileSync(
     }
   }
   const parent = dirname(target);
+  const parentIdentity = captureParentIdentity(target);
   const tmp = join(
     parent,
     `.${basename(target)}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`,
@@ -477,21 +611,48 @@ export function safeWriteFileSync(
     fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | NOFOLLOW,
     0o600,
   );
+  const tmpStat = fstatSync(fd);
+  // Only ever unlink the tmp inode we created: if the parent was
+  // swapped, the tmp path may name something else entirely.
+  const removeTmp = (): void => {
+    const st = lstatOrNull(tmp);
+    if (st !== null && st.dev === tmpStat.dev && st.ino === tmpStat.ino) {
+      rmSync(tmp, { force: true });
+    }
+  };
   try {
+    // The tmp file must have landed in the validated parent, not in
+    // a directory swapped in after the anchor walk.
+    verifyOpenedLeaf(tmp, tmpStat, opts, parentIdentity);
     applyChmodSync(fd, opts.chmod);
     writeAllSync(fd, data);
     fsyncSync(fd);
   } catch (err) {
     closeSync(fd);
-    rmSync(tmp, { force: true });
+    removeTmp();
     throw err;
   }
   closeSync(fd);
   try {
+    // Re-verify immediately before rename: parent identity, anchor
+    // walk, and that the tmp path still names our inode.
+    verifyOpenedLeaf(tmp, tmpStat, opts, parentIdentity);
     renameSync(tmp, target);
   } catch (err) {
-    rmSync(tmp, { force: true });
+    removeTmp();
     throw err;
+  }
+  const landed = lstatOrNull(target);
+  if (
+    landed === null ||
+    landed.dev !== tmpStat.dev ||
+    landed.ino !== tmpStat.ino
+  ) {
+    throw new SafeWriteError(
+      `SuiForge: atomic write to ${target} did not land on the ` +
+        'expected file (path swapped during rename); inspect the ' +
+        'destination before trusting it.',
+    );
   }
   if (process.platform !== 'win32') {
     // Best-effort directory fsync so the rename itself is durable.
@@ -514,7 +675,12 @@ export function safeWriteFileSync(
  * Refuses (a) basename `Published.toml` in any case, anywhere; (b) a
  * leaf/parent symlink resolving to a `Published.toml`; (c) a
  * not-yet-existing target whose parent realpath + basename lands on
- * one; (d) a hardlink (same dev+ino) to `<packageDir>/Published.toml`.
+ * one; (d) a hardlink (same dev+ino) to `<packageDir>/Published.toml`;
+ * (e) any multi-linked regular file — its other name(s) cannot be
+ * enumerated, so none can be proven not to be another package's
+ * Published.toml (Wave 10: a hardlink alias of a *different*
+ * package's Published.toml previously passed when `packageDir` named
+ * only the package being published).
  * There is no opt-out: a caller who truly wants to append there can do
  * it outside SuiForge. Returns the resolved path when safe.
  */
@@ -575,6 +741,13 @@ export function assertNotPublishedToml(
           /* dangling target: cannot alias an existing inode */
         }
       }
+    }
+    if (leaf.isFile() && leaf.nlink > 1) {
+      refuse(
+        `it has ${leaf.nlink} hard links, so another name for the ` +
+          'same file may be a Published.toml that cannot be ruled out; ' +
+          'remove the extra hard link(s) first',
+      );
     }
   } else {
     // Not existing yet: a symlinked parent could still land the create

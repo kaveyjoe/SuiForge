@@ -222,7 +222,13 @@ test('warp/advance ambiguous failure taints; definite pre-exec refusal does not'
 
   const { fork: fork2 } = mockFork({});
   fork2.engine = null;
-  await assert.rejects(fork2.warp(60), /need the sui-fork binary/);
+  const savedEngine = process.env.SUIFORGE_ENGINE;
+  delete process.env.SUIFORGE_ENGINE;
+  try {
+    await assert.rejects(fork2.warp(60), /need the sui-fork binary/);
+  } finally {
+    if (savedEngine !== undefined) process.env.SUIFORGE_ENGINE = savedEngine;
+  }
   assert.deepEqual(fork2.taint, [], 'missing binary ran nothing: no taint');
 });
 

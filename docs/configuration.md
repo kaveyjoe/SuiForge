@@ -321,9 +321,9 @@ loopback bind) regardless of source.
 
 ## Environment variables
 
-Three variables are product configuration. Two name binaries; the
-third gates Move builds. None changes fork semantics, seeds, or the
-pin.
+Product configuration variables name binaries, gate Move builds, and
+optionally sign run records. None changes fork semantics, seeds, or
+the pin.
 
 ### `SUIFORGE_ENGINE`
 
@@ -406,6 +406,28 @@ point `SUIFORGE_SUI` at it; `sui --version` must report
 `sui 1.85.3-…`. CI does exactly this (digest-verified, cached) in the
 `move-compiler` job and the manual e2e job, so the real-compiler and
 Move publish tests run there instead of skipping.
+
+### `SUIFORGE_SIGNING_KEY_PATH` / `SUIFORGE_SIGNING_KEY_ENV`
+
+Optional Ed25519 signing of run records written by `suiforge test` /
+`suiforge run` (see [security.md](security.md) Rail 6).
+`SUIFORGE_SIGNING_KEY_PATH` names a file containing an unencrypted
+PKCS#8 PEM (or base64 DER) Ed25519 private key;
+`SUIFORGE_SIGNING_KEY_ENV` names *another* environment variable
+holding that key material (CI secret injection; literal `\n` PEM
+escapes accepted). Exactly one may be set; both is an error, a
+broken/unreadable key fails before the run, and neither set writes
+an unsigned record (valid, labelled unsigned). The private key is
+never logged, echoed, or stored in the record — the record carries
+only the public key, signature, and signer fingerprint
+(sha256 of the SPKI DER).
+
+Verification policy for `suiforge report`:
+`SUIFORGE_REQUIRE_SIGNED_RECORD=1` refuses an unsigned latest
+record, and `SUIFORGE_EXPECTED_SIGNER_FINGERPRINT=<sha256 hex>`
+refuses a record signed by any other key. Pin the fingerprint
+out-of-band; a fingerprint read from the record itself is not a
+trust root.
 
 ### Not configuration
 

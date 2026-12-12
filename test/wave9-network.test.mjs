@@ -39,7 +39,7 @@ const freshOpts = {
   forkedAtCheckpoint: 416100000,
 };
 const cleanTaint = [
-  { kind: 'execute', phase: 'exploit', detail: 'benign', at: '2026-12-11T00:00:00.000Z' },
+  { kind: 'execute', phase: 'exploit', detail: 'benign', at: '2026-12-11T00:00:00.000Z', seq: 2 },
 ];
 
 // ------------------------------------------------------------------ enum
@@ -150,8 +150,9 @@ function record(network) {
     seedAddresses: [],
     seedObjects: [],
     seedManifestVerified: true,
-    engineBinaryPinned: true,
+    engineBinaryPinned: true, engineBinarySha256: 'sha256:f80b43e8938405899d3faaf4f4d442c2e2581dc16c80381cdc6fc28aa2bf7a3f',
     journal: [
+      { kind: 'phase', phase: 'exploit', detail: 'phase setup->exploit', phaseFrom: 'setup', phaseTo: 'exploit', at: '2026-12-11T00:00:00.000Z', seq: 0 },
       { kind: 'execute', phase: 'exploit', detail: 'benign', at: '2026-12-11T00:00:00.000Z', digest: 'D1', impersonated: false, seq: 1 },
     ],
     taint: cleanTaint,

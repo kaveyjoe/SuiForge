@@ -55,7 +55,13 @@ import {
   parseObjectOwner,
   selectGasCoins,
 } from '../sdk/index.js';
-import { boundPhaseOf, executeAtBoundPhase, runForkOperation } from '../sdk/internal.js';
+import {
+  boundPhaseOf,
+  clientOfFork,
+  executeAtBoundPhase,
+  runForkOperation,
+} from '../sdk/internal.js';
+import { INTERNAL } from '../sdk/internal.js';
 import {
   guardGitDependencies,
   hasMoveToml,
@@ -83,6 +89,8 @@ export interface MoveActor {
 /** Minimal Fork shape (src/sdk Fork satisfies this). All fields optional
  *  so publishPackage also works with a bare { client } / journal-less fork. */
 export interface MoveFork {
+  /** Foreign/duck-typed forks only: a real Fork's client is #private
+   *  (SFR-01, no public read) and is resolved internally. */
   client?: any;
   rpcUrl?: string;
   journal?: readonly unknown[];
@@ -95,9 +103,9 @@ export interface MoveFork {
     detail: string,
     digest?: string,
     gasUsed?: string,
-    extra?: { phase?: 'setup' | 'exploit' },
+    extra?: { phase?: 'setup' | 'exploit'; _internal?: symbol },
   ) => void;
-  logTaint?: (kind: any, detail: string, opts?: { phase?: 'setup' | 'exploit' }) => void;
+  logTaint?: (kind: any, detail: string, opts?: { phase?: 'setup' | 'exploit'; _internal?: symbol }) => void;
   status?: () => Promise<any>;
 }
 
@@ -851,7 +859,8 @@ async function lookupObjectTypes(
   ids: string[],
 ): Promise<Map<string, string>> {
   const types = new Map<string, string>();
-  const core = fork?.client?.core ?? fork?.client;
+  const client = clientOfFork(fork);
+  const core = client?.core ?? client;
   if (!core || ids.length === 0) return types;
   try {
     const uniqueIds = [...new Set(ids.map((id) => normalizeId(id)))];
@@ -1022,7 +1031,7 @@ function journal(
   phase?: 'setup' | 'exploit',
 ): void {
   try {
-    fork?.logJournal?.(kind, detail, digest, undefined, phase ? { phase } : undefined);
+    fork?.logJournal?.(kind, detail, digest, undefined, phase ? { phase, _internal: INTERNAL } : undefined);
   } catch {
     // Journaling must never fail a publish that already executed.
   }
@@ -1280,9 +1289,9 @@ async function publishPackageLocked(
     opts.gasBudget !== undefined
       ? BigInt(opts.gasBudget)
       : DEFAULT_PUBLISH_GAS_BUDGET;
-  if (fork?.client) {
+  if (clientOfFork(fork)) {
     try {
-      const coins = await selectGasCoins(fork.client, actor.address);
+      const coins = await selectGasCoins(fork, actor.address);
       if (coins.length > 0) {
         const coinTotal = coins.reduce((sum, c) => sum + c.balance, 0n);
         let available = coinTotal;
@@ -1349,7 +1358,7 @@ async function publishPackageLocked(
       'execute',
       `impersonated execute as ${actor.address} (publishPackage submitted in ` +
         'exploit phase; phase flipped to setup during preparation)',
-      { phase: 'exploit' },
+      { phase: 'exploit', _internal: INTERNAL },
     );
   }
   const result = await executeAtBoundPhase(
@@ -1600,7 +1609,7 @@ export async function resolveObjectArg(
   } catch (err) {
     if (err instanceof Error && /getObjects is unavailable/.test(err.message)) {
       throw new Error(
-        'SuiForge resolveObjectArg: fork.client.core.getObjects is unavailable',
+        'SuiForge resolveObjectArg: fork getObjects read is unavailable',
       );
     }
     throw err;

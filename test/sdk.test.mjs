@@ -185,7 +185,7 @@ test('attach mode offline: taint/journal shapes, phase, dedupe, close no-op', as
 
   assert.equal(fork.taint.length, 2);
   for (const entry of fork.taint) {
-    assert.deepEqual(Object.keys(entry).sort(), ['at', 'detail', 'kind', 'phase', 'seq']);
+    assert.deepEqual(Object.keys(entry).sort(), ['at', 'detail', 'kind', 'phase', 'phaseSeq', 'seq']);
     assert.equal(entry.kind, 'impersonate');
     assert.ok(!Number.isNaN(Date.parse(entry.at)), 'taint at is ISO time');
   }

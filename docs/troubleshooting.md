@@ -381,7 +381,7 @@ node bin/suiforge init --checkpoint 354795672
 node bin/suiforge start
 ```
 
-A packed tarball (`suiforge-0.1.1.tgz`, produced by `npm pack`) also
+A packed tarball (`suiforge-0.1.2.tgz`, produced by `npm pack`) also
 installs cleanly into a fresh directory — that path was executed and
 verified — after which the same commands are `npx suiforge …`. When/if
 the package is published, the intended shape is a single npm package

@@ -52,12 +52,15 @@ function createdIds(result) {
 }
 
 async function getObject(fork, id) {
-  const res = await fork.client.core.getObjects({ objectIds: [id] });
-  const obj = res?.objects?.[0];
-  if (!obj || obj instanceof Error) {
-    throw new Error(`getObjects(${id}) failed: ${obj?.message ?? 'no object returned'}`);
-  }
-  return obj;
+  // Instrumented read (fork.client is private/write-only since SFR-01);
+  // FetchedObject.raw is the client-shaped object (content bytes etc.).
+  const fetched = await fork.getObject(id);
+  return {
+    ...fetched.raw,
+    id: fetched.raw?.id ?? fetched.objectId,
+    type: fetched.type ?? fetched.raw?.type,
+    version: fetched.version,
+  };
 }
 
 /** Find a created object whose type includes `typeIncludes`. */
@@ -113,7 +116,7 @@ export default async (fork, t) => {
 
   // Preflight: the actor must be seeded and hold SUI coin objects, or gas
   // selection fails later with a less obvious error.
-  const coins = await selectGasCoins(fork.client, ACTOR);
+  const coins = await selectGasCoins(fork, ACTOR);
   const coinTotal = coins.reduce((sum, c) => sum + c.balance, 0n);
   t.assert(
     coins.length > 0 && coinTotal > DEPOSIT_MIST,
