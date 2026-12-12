@@ -1,6 +1,6 @@
 # SuiForge documentation
 
-**SuiForge — The Sui Mainnet Testing Framework.**
+**SuiForge — The Sui Mainnet & Testnet Fork Testing Framework.**
 **Fork. Execute. Simulate. Verify.**
 
 Open-source developer infrastructure by [SuiZero](https://suizero.xyz),
