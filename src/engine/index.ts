@@ -968,6 +968,36 @@ function prepareVerifiedExec(binary: ResolvedBinary): PreparedExec {
   }
 }
 
+/**
+ * Spawn a prepared exec. For fd-exec the verified fd MUST be passed as
+ * an explicit stdio slot (child fd 3): openSync fds are CLOEXEC, so
+ * /proc/self/fd/<parent-fd> does not exist in the child on stock
+ * Node/GitHub runners — the exec then fails or the child dies
+ * instantly. Passing the fd in stdio makes libuv dup it to fd 3 in
+ * the child, and execve opens that verified inode.
+ */
+function spawnPrepared(
+  prepared: PreparedExec,
+  args: string[],
+  opts: { argv0: string; detached?: boolean; stdio?: unknown; env: NodeJS.ProcessEnv },
+): ChildProcess {
+  if (prepared.fd === null) {
+    return spawn(prepared.file, args, opts as Parameters<typeof spawn>[2]);
+  }
+  let stdio: unknown[];
+  if (Array.isArray(opts.stdio)) stdio = [...opts.stdio];
+  else if (typeof opts.stdio === 'string') stdio = [opts.stdio, opts.stdio, opts.stdio];
+  else stdio = ['pipe', 'pipe', 'pipe'];
+  while (stdio.length < 3) stdio.push('ignore');
+  stdio[3] = prepared.fd;
+  return spawn('/proc/self/fd/3', args, {
+    argv0: opts.argv0,
+    detached: opts.detached,
+    stdio: stdio as Parameters<typeof spawn>[2]['stdio'],
+    env: opts.env,
+  });
+}
+
 function closePreparedFd(prepared: PreparedExec, child: ChildProcess): void {
   if (prepared.fd === null) return;
   const fd = prepared.fd;
@@ -1008,7 +1038,7 @@ export async function execVerifiedBinary(
     try {
       // spawn (not execFile) because only spawn's options carry argv0
       // in the Node types: argv0 must be the real path, not the fd.
-      child = spawn(prepared.file, args, {
+      child = spawnPrepared(prepared, args, {
         argv0: binary.path,
         env: opts.env ?? engineEnv(),
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -1120,7 +1150,7 @@ export function spawnVerifiedBinary(
   const prepared = prepareVerifiedExec(binary);
   let child: ChildProcess;
   try {
-    child = spawn(prepared.file, args, {
+    child = spawnPrepared(prepared, args, {
       argv0: binary.path,
       detached: opts.detached,
       stdio: opts.stdio,

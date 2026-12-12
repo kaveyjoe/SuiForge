@@ -231,7 +231,7 @@ test('doctor --json reports structured checks', async (t) => {
   for (const name of ['node', 'config', 'engine binary', 'engine port']) {
     assert.ok(names.includes(name), `check ${name}`);
   }
-  assert.equal(parsed.checks.find((x) => x.name === 'node').status, 'ok');
+  assert.equal(parsed.checks.find((x) => x.name === 'node').status, Number(process.versions.node.split('.')[0]) >= 24 ? 'ok' : 'warn');
   assert.equal(parsed.checks.find((x) => x.name === 'config').status, 'ok');
 });
 
