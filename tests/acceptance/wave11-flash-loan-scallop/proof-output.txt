@@ -1,0 +1,176 @@
+fork status: {"epoch":1339,"checkpoint":355050000,"timestampMs":1797055880677,"forkedAtCheckpoint":355050000,"rpcUrl":"http://127.0.0.1:19241","pid":82297}
+setup: user=0x352f0ff7f79e0f4fac41a61e4640e0514369a885e93ef21a5ed3374b29f79b63 funded=5010000000 MIST (ephemeral + whale deal, consent manufactured)
+BASE snapshot snap-1797058761405-82587cc8
+
+=== (1) fee probe: borrow 10 SUI, fee from reserve::flash_loan_fee in-PTB ===
+composition {"borrowCommands":1,"stepCommands":[3],"repayCommands":1,"totalCommands":5,"hasReceipt":true,"stepCount":1}
+probe digest=7ji1myrmt8cKv9dPpXpeuzuDzqrwN5sh81fswsTXKLhC delta=-116536 gas=116536 => exact fee=0 MIST
+probe events [
+  '0x6e641f0dca8aedab3101d047e96439178f16301bf0b57fe8745086ff1195eb3e::flash_loan::BorrowFlashLoanV2Event',
+  '0x6e641f0dca8aedab3101d047e96439178f16301bf0b57fe8745086ff1195eb3e::flash_loan::RepayFlashLoanV2Event'
+]
+plan accounting {"principal":"10000000000","fee":"0","repayDue":"10000000000","topUp":"1000000","proceeds":"10000000000","fundsAvailable":"10001000000","status":"repayable","shortfall":"0","feeShortfall":false,"profitKept":"1000000","netProfit":"0"}
+plan warnings [
+  'permissionless borrow/repay is claimed, not proven by this plan — labels alone never GREEN; prove it by fresh-actor execution on the fork'
+]
+
+=== (2) main loan: borrow 10 SUI, use 4 SUI tranche (mint->redeem), repay exact ===
+composition {"borrowCommands":1,"stepCommands":[12],"repayCommands":1,"totalCommands":14,"hasReceipt":true,"stepCount":1}
+main digest=2fnxcyyWGED3Z22p4QMSQ3ksQsWpbPmQYpGz5gK5psNS delta=-2061779 gas=2061778 balance 5010000000 -> 5007938221
+derived mint/redeem rounding=1 MIST proceeds=9999999999 netProfit=-1
+main events [
+  '0x6e641f0dca8aedab3101d047e96439178f16301bf0b57fe8745086ff1195eb3e::flash_loan::BorrowFlashLoanV2Event',
+  '0xefe8b36d5b2e43728cc323298626b83177803521d195cfb11e15b910e892fddf::mint::MintEvent',
+  '0xefe8b36d5b2e43728cc323298626b83177803521d195cfb11e15b910e892fddf::redeem::RedeemEvent',
+  '0x6e641f0dca8aedab3101d047e96439178f16301bf0b57fe8745086ff1195eb3e::flash_loan::RepayFlashLoanV2Event'
+]
+outcome {"principal":"10000000000","fee":"0","repayDue":"10000000000","topUp":"1000000","proceeds":"9999999999","fundsAvailable":"10000999999","status":"repayable","shortfall":"0","feeShortfall":false,"profitKept":"999999","netProfit":"-1","repaidActual":"10000000000","repaidExact":true,"overpaidBy":"0","underpaidBy":"0","balanceDelta":"-2061779","expectedBalanceDelta":"-2061779","balanceDeltaMatches":true}
+assertions: repayable + exact repay + balance-delta identity + exact net profit OK
+SuiForge flash loan (Scallop, hot-potato-receipt, exploit phase, mainnet) — status executed
+  coin: 0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI
+  principal: 10000000000  fee: 0 (reserve::flash_loan_fee receipt getter read in-PTB at pin 355050000; exact fee measured from fee-probe balance delta+gas on locally forked mainnet state)  repay due: 10000000000
+  topUp: 1000000  proceeds: 9999999999  funds available: 10000999999
+  accounting: repayable  profit kept: 999999  net profit: -1
+  stamp cap: YELLOW
+  cap reason: fee top-up dealt/minted in setup: real loan path, but the starting balance was manufactured (consent manufactured) — capped at YELLOW
+  digest (fork-local): 2fnxcyyWGED3Z22p4QMSQ3ksQsWpbPmQYpGz5gK5psNS
+  scope: locally forked Sui mainnet state only — exact state, exact execution, not exact network, time, randomness, or economics; template: templates/flash-loan
+applyFlashLoanRecord {"journalKind":null,"taintKinds":[],"priorPhaseTaintKinds":["deal"],"capEnforcement":"cap YELLOW enforced by prior-phase (setup) taint [deal] logged when the cheatcode ran; 'flash-loan' journal entry withheld because its fail-closed grade in the exploit phase (RED) would over-grade the YELLOW cap"}
+
+=== (3) failure probe: repay principal-1 MIST (under-repayment, rollback) ===
+aborted as expected: {"digest":"G4wYSjSZPefJFytqtrVy3J15Mez2PbPDuXPr4ZyXLEz3","abortCode":"1283","description":"MoveAbort(MoveLocation { module: ModuleId { address: 560a9732944dbed51a46036558e452431c25392765e7e3da02506bc6a226c825, name: Identifier(\"reserve\") }, function: 27, instruction: 17, function_name: Some(\"repay_flash_loan\") }, 1283) in command 3","message":"SuiForge: transaction aborted on fork (digest G4wYSjSZPefJFytqtrVy3J15Mez2PbPDuXPr4ZyXLEz3) abort code 1283: MoveAbort(MoveLocation { module: ModuleId { address: 560a9732944dbed51a46036558e452431c25392765e7e3da02506bc6a226c825, name: Identifier(\"reserve\") }, function: 27, instruction: 17, function_name: Some(\"repay_flash_loan\") }, 1283) in command 3"}
+failure evidence {"kind":"under-repayment","stage":"repay","stepName":null,"abortCode":"1283","error":"SuiForge: transaction aborted on fork (digest G4wYSjSZPefJFytqtrVy3J15Mez2PbPDuXPr4ZyXLEz3) abort code 1283: MoveAbort(MoveLocation { module: ModuleId { address: 560a9732944dbed51a46036558e452431c25392765e7e3da02506bc6a226c825, name: Identifier(\"reserve\") }, function: 27, instruction: 17, function_name: Some(\"repay_flash_loan\") }, 1283) in command 3","principal":"10000000000","fee":"0","repayDue":"10000000000","fundsAvailable":"9999999999","shortfall":"1","rolledBack":true,"note":"funds 9999999999 < principal 10000000000: the steps did not return the loan itself (shortfall 1 against repay due 10000000000); whole PTB rolled back, no debt remains, no profit proven","fidelity":"locally forked Sui mainnet state only — exact state, exact execution, not exact network, time, randomness, or economics"}
+balance 5007938221 -> 5007821685 (delta -116536 = gas only, loan rolled back)
+
+=== stamp (computeStamp over fork taint+journal) ===
+{
+ "color": "YELLOW",
+ "reasons": [
+  "setup-phase deal — setup deal was a real whale-funded transfer (funds real, sender consent manufactured by impersonation) — amounts may differ from what an attacker can obtain (deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x352f0ff7f79e0f4fac41a61e46...) (×2)",
+  "unrecognised setup-phase journal kind \"seed-check\" — starting state may differ from mainnet (seed-check: 1 seeded address(es) enumerated non-empty)",
+  "pin freshness was not supplied — cannot verify the pin is fresh; re-pin + rerun"
+ ],
+ "summary": "mainnet fork — real path, but setup cheatcodes/stale pin/validator-system read — amounts/timing may differ; re-pin + rerun; phase provenance: 1 transition(s), 0 flip-flop(s); setup-dependent evidence: 3 setup cheatcode(s), 2 setup execution(s) (separated from exploit evidence)",
+ "counts": {
+  "setupCheatcodes": 3,
+  "exploitSteps": 3,
+  "exploitDigests": [
+   "7ji1myrmt8cKv9dPpXpeuzuDzqrwN5sh81fswsTXKLhC",
+   "2fnxcyyWGED3Z22p4QMSQ3ksQsWpbPmQYpGz5gK5psNS",
+   "G4wYSjSZPefJFytqtrVy3J15Mez2PbPDuXPr4ZyXLEz3"
+  ],
+  "phaseTransitions": 1,
+  "phaseFlipFlops": 0,
+  "setupExecutions": 2,
+  "setupDependentActions": 9,
+  "privilegedActions": 7
+ }
+}
+stamp YELLOW respects flash-loan cap YELLOW
+taint entries: [
+ [
+  "deal",
+  "setup",
+  "deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0"
+ ],
+ [
+  "deal",
+  "setup",
+  "deal 5000000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 ->"
+ ],
+ [
+  "snapshot",
+  "setup",
+  "snapshot snap-1797058761405-82587cc8"
+ ],
+ [
+  "revert",
+  "exploit",
+  "revert snap-1797058761405-82587cc8"
+ ]
+]
+journal entries: [
+ [
+  "seed-check",
+  "setup",
+  ""
+ ],
+ [
+  "create",
+  "setup",
+  ""
+ ],
+ [
+  "execute",
+  "setup",
+  "5ngvLrW987ig"
+ ],
+ [
+  "deal",
+  "setup",
+  "5ngvLrW987ig"
+ ],
+ [
+  "ephemeral",
+  "setup",
+  ""
+ ],
+ [
+  "execute",
+  "setup",
+  "hGj319jD4P9J"
+ ],
+ [
+  "deal",
+  "setup",
+  "hGj319jD4P9J"
+ ],
+ [
+  "snapshot",
+  "setup",
+  ""
+ ],
+ [
+  "phase",
+  "exploit",
+  ""
+ ],
+ [
+  "resolve-objects",
+  "exploit",
+  ""
+ ],
+ [
+  "execute",
+  "exploit",
+  "7ji1myrmt8cK"
+ ],
+ [
+  "revert",
+  "exploit",
+  ""
+ ],
+ [
+  "resolve-objects",
+  "exploit",
+  ""
+ ],
+ [
+  "execute",
+  "exploit",
+  "2fnxcyyWGED3"
+ ],
+ [
+  "resolve-objects",
+  "exploit",
+  ""
+ ],
+ [
+  "execute",
+  "exploit",
+  "G4wYSjSZPefJ"
+ ]
+]
+
+wrote results.json
+RESULT: PASS pin=355050000 principal=10000000000 fee=0 repayDue=10000000000 rounding=1 net=-1 stamp=YELLOW cap=YELLOW

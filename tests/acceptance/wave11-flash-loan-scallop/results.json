@@ -1,0 +1,182 @@
+{
+  "pin": 355050000,
+  "epoch": 1339,
+  "lender": "Scallop",
+  "package": "0x560a9732944dbed51a46036558e452431c25392765e7e3da02506bc6a226c825",
+  "versionObject": "0x07871c4b3c847a0f674510d4978d5cf6f960452795e8ff6f189fd2088a3f6ac7",
+  "marketObject": "0xa757975255146dc9686aa823b7838b507f315d704f428cbadad2f4ea061939d9",
+  "user": "0x352f0ff7f79e0f4fac41a61e4640e0514369a885e93ef21a5ed3374b29f79b63",
+  "fundedMist": "5010000000",
+  "feeProbe": {
+    "digest": "7ji1myrmt8cKv9dPpXpeuzuDzqrwN5sh81fswsTXKLhC",
+    "principalMist": "10000000000",
+    "balanceDeltaMist": "-116536",
+    "gasMist": "116536",
+    "feeMist": "0",
+    "events": [
+      "0x6e641f0dca8aedab3101d047e96439178f16301bf0b57fe8745086ff1195eb3e::flash_loan::BorrowFlashLoanV2Event",
+      "0x6e641f0dca8aedab3101d047e96439178f16301bf0b57fe8745086ff1195eb3e::flash_loan::RepayFlashLoanV2Event"
+    ]
+  },
+  "mainLoan": {
+    "digest": "2fnxcyyWGED3Z22p4QMSQ3ksQsWpbPmQYpGz5gK5psNS",
+    "principalMist": "10000000000",
+    "trancheMist": "4000000000",
+    "feeMist": "0",
+    "repayDueMist": "10000000000",
+    "repaidActualMist": "10000000000",
+    "topUpMist": "1000000",
+    "bufferMist": "1000000",
+    "roundingMist": "1",
+    "proceedsMist": "9999999999",
+    "profitKeptMist": "999999",
+    "netProfitMist": "-1",
+    "balanceBeforeMist": "5010000000",
+    "balanceAfterMist": "5007938221",
+    "balanceDeltaMist": "-2061779",
+    "gasMist": "2061778",
+    "events": [
+      "0x6e641f0dca8aedab3101d047e96439178f16301bf0b57fe8745086ff1195eb3e::flash_loan::BorrowFlashLoanV2Event",
+      "0xefe8b36d5b2e43728cc323298626b83177803521d195cfb11e15b910e892fddf::mint::MintEvent",
+      "0xefe8b36d5b2e43728cc323298626b83177803521d195cfb11e15b910e892fddf::redeem::RedeemEvent",
+      "0x6e641f0dca8aedab3101d047e96439178f16301bf0b57fe8745086ff1195eb3e::flash_loan::RepayFlashLoanV2Event"
+    ],
+    "recordId": "flash-loan:49d9ee57",
+    "stampCap": "YELLOW",
+    "capReasons": [
+      "fee top-up dealt/minted in setup: real loan path, but the starting balance was manufactured (consent manufactured) — capped at YELLOW"
+    ],
+    "applied": {
+      "journalKind": null,
+      "taintKinds": [],
+      "priorPhaseTaintKinds": [
+        "deal"
+      ],
+      "capEnforcement": "cap YELLOW enforced by prior-phase (setup) taint [deal] logged when the cheatcode ran; 'flash-loan' journal entry withheld because its fail-closed grade in the exploit phase (RED) would over-grade the YELLOW cap"
+    }
+  },
+  "underRepayProbe": {
+    "outcome": "aborted",
+    "digest": "G4wYSjSZPefJFytqtrVy3J15Mez2PbPDuXPr4ZyXLEz3",
+    "abortCode": "1283",
+    "description": "MoveAbort(MoveLocation { module: ModuleId { address: 560a9732944dbed51a46036558e452431c25392765e7e3da02506bc6a226c825, name: Identifier(\"reserve\") }, function: 27, instruction: 17, function_name: Some(\"repay_flash_loan\") }, 1283) in command 3",
+    "message": "SuiForge: transaction aborted on fork (digest G4wYSjSZPefJFytqtrVy3J15Mez2PbPDuXPr4ZyXLEz3) abort code 1283: MoveAbort(MoveLocation { module: ModuleId { address: 560a9732944dbed51a46036558e452431c25392765e7e3da02506bc6a226c825, name: Identifier(\"reserve\") }, function: 27, instruction: 17, function_name: Some(\"repay_flash_loan\") }, 1283) in command 3",
+    "kind": "under-repayment",
+    "shortfallMist": "1",
+    "rolledBack": true,
+    "balanceDeltaMist": "-116536"
+  },
+  "stamp": {
+    "color": "YELLOW",
+    "summary": "mainnet fork — real path, but setup cheatcodes/stale pin/validator-system read — amounts/timing may differ; re-pin + rerun; phase provenance: 1 transition(s), 0 flip-flop(s); setup-dependent evidence: 3 setup cheatcode(s), 2 setup execution(s) (separated from exploit evidence)",
+    "reasons": [
+      "setup-phase deal — setup deal was a real whale-funded transfer (funds real, sender consent manufactured by impersonation) — amounts may differ from what an attacker can obtain (deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x352f0ff7f79e0f4fac41a61e46...) (×2)",
+      "unrecognised setup-phase journal kind \"seed-check\" — starting state may differ from mainnet (seed-check: 1 seeded address(es) enumerated non-empty)",
+      "pin freshness was not supplied — cannot verify the pin is fresh; re-pin + rerun"
+    ]
+  },
+  "taint": [
+    {
+      "kind": "deal",
+      "phase": "setup",
+      "detail": "deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x352f0ff7f79e0f4fac41a61e4640e0514369a885e93ef21a5ed3374b29f79b63 digest=5ngvLrW987igkJFbnJELwCaAdhrcGVSWzooce5VX78DL"
+    },
+    {
+      "kind": "deal",
+      "phase": "setup",
+      "detail": "deal 5000000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x352f0ff7f79e0f4fac41a61e4640e0514369a885e93ef21a5ed3374b29f79b63 digest=hGj319jD4P9Jac9wHnMTri98hyATpnBwwpxojPydW2N"
+    },
+    {
+      "kind": "snapshot",
+      "phase": "setup",
+      "detail": "snapshot snap-1797058761405-82587cc8"
+    },
+    {
+      "kind": "revert",
+      "phase": "exploit",
+      "detail": "revert snap-1797058761405-82587cc8"
+    }
+  ],
+  "journal": [
+    {
+      "kind": "seed-check",
+      "phase": "setup",
+      "digest": null
+    },
+    {
+      "kind": "create",
+      "phase": "setup",
+      "digest": null
+    },
+    {
+      "kind": "execute",
+      "phase": "setup",
+      "digest": "5ngvLrW987igkJFbnJELwCaAdhrcGVSWzooce5VX78DL"
+    },
+    {
+      "kind": "deal",
+      "phase": "setup",
+      "digest": "5ngvLrW987igkJFbnJELwCaAdhrcGVSWzooce5VX78DL"
+    },
+    {
+      "kind": "ephemeral",
+      "phase": "setup",
+      "digest": null
+    },
+    {
+      "kind": "execute",
+      "phase": "setup",
+      "digest": "hGj319jD4P9Jac9wHnMTri98hyATpnBwwpxojPydW2N"
+    },
+    {
+      "kind": "deal",
+      "phase": "setup",
+      "digest": "hGj319jD4P9Jac9wHnMTri98hyATpnBwwpxojPydW2N"
+    },
+    {
+      "kind": "snapshot",
+      "phase": "setup",
+      "digest": null
+    },
+    {
+      "kind": "phase",
+      "phase": "exploit",
+      "digest": null
+    },
+    {
+      "kind": "resolve-objects",
+      "phase": "exploit",
+      "digest": null
+    },
+    {
+      "kind": "execute",
+      "phase": "exploit",
+      "digest": "7ji1myrmt8cKv9dPpXpeuzuDzqrwN5sh81fswsTXKLhC"
+    },
+    {
+      "kind": "revert",
+      "phase": "exploit",
+      "digest": null
+    },
+    {
+      "kind": "resolve-objects",
+      "phase": "exploit",
+      "digest": null
+    },
+    {
+      "kind": "execute",
+      "phase": "exploit",
+      "digest": "2fnxcyyWGED3Z22p4QMSQ3ksQsWpbPmQYpGz5gK5psNS"
+    },
+    {
+      "kind": "resolve-objects",
+      "phase": "exploit",
+      "digest": null
+    },
+    {
+      "kind": "execute",
+      "phase": "exploit",
+      "digest": "G4wYSjSZPefJFytqtrVy3J15Mez2PbPDuXPr4ZyXLEz3"
+    }
+  ]
+}

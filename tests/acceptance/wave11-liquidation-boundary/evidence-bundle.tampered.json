@@ -1,0 +1,1845 @@
+{
+  "bundleId": "sha256:0b02679b604f2fc22ba9d3c17b1a87a3f72e6acc1a93eac1cb4abdd454b64ef8",
+  "format": "suiforge-evidence-bundle",
+  "integrity": {
+    "algorithm": "sha256",
+    "journalChain": [
+      "0aa121b376e712a84e058793616888f1230c6c60bdbec878c0dbea7c5848b380",
+      "633e615ef15ee2b2048d7b3175ebc180562407f3a58951e105dfdcc1d6622e1c",
+      "e30866765dec6a19660d4de134560582280a252d9619297728d769ff410f4fb5",
+      "d706e1a0ce5a25d9083bfadba5d02f6a97ce3b594d94f756833d2fb6f13eca4b",
+      "54d1229f61c8572e223436dce3105d84850024e21762197535db15d432cff26b",
+      "ba41d0ede18b7a30edaa9cc809882c9a1a457f73224027e65e1ea201bf127e27",
+      "ce35874b982f37eb8592cd9845a4e26bbf629998aefb1de1bd98af46f4200f12",
+      "c202c8416712cd58751568743e728824e196814555d41e0a53c17adb4b2fffa2",
+      "79e8ef5e3395c42615428ff1e1733106d56075e46413cd7e134048ebf3957087",
+      "26fef38b2203e2afa098bdef05a048de55a4e10271dc40a71af68f65d0a73d24",
+      "1f98910aeb927ef49c89cc403922ee45aed84df4ea77177c6d9cd3575604fa86",
+      "4f043992753dd44760722bbcfbe0f7c3c9634066713d85431ee1e52c5d60a0b3",
+      "b1c654f0a43233063cf3a6d68ec07ae75e61b63db830fb860af67453dc2e324a",
+      "657e471a719045ff5d46957fccadbc08044bf9595cba21ad8be74338ec02c662",
+      "87a4733466da0c77a2423bc53b5f9b1879dfa4f72adbcaeffe7087c43474ee99",
+      "d2ad4304254924597d82a20401548a5b7ba3b0cff41b470e765a823803dbf4d5",
+      "8405f753f6057dc72e7906c476b743e0d9a394ce936b3428f0583fe4d2b30922",
+      "09c3678f19dd5e06656b9ec95e5e5c8af58b56f25762c1511a6b99d9b538954f",
+      "2143afb1937bccca21643d97a08292e183a9b81ba52bc42e0d0a052a4b015d93",
+      "159faef26ba5a66043ed5ae9620be8ccefaf156626b4a513fe441978577c39c5",
+      "84ecb2be286f3318351dd97ab8540d3db3c76e4b3cb76caf3191d49bec9f45ee"
+    ],
+    "journalCount": 21,
+    "journalHead": "84ecb2be286f3318351dd97ab8540d3db3c76e4b3cb76caf3191d49bec9f45ee",
+    "journalMerkleRoot": "71574169501cacc85fb3f75f0dfa141c4bc14e85fae1d32cff22ace23387d9d6",
+    "manifestDigest": "0b02679b604f2fc22ba9d3c17b1a87a3f72e6acc1a93eac1cb4abdd454b64ef8",
+    "taintChain": [
+      "c71fca799222a443530aa239a43a26803c81044b1fc570db2792f7b5010def6a",
+      "a15d62f8a12794065f5b437e074ca48bfb1ae33534b52e9f01cbadf0eb7d8648",
+      "5bd84dcf9109f4c1dde02e6fba5d95c22add448d6e9c4415a6a7e6d2906aa29d",
+      "6996c285c822e53e38e0d048bbfc0c3e6ea7fe4c8db09329bf8c96a2179ca421",
+      "4fcac22f8ac1c73abafcc60a27a09753d7493dde372d078f9e41c206439c1f85",
+      "c1af68da1d45fe329ea3d4bbf5f9ba531c732e32a2d7867d82e54bbfab0c75e3"
+    ],
+    "taintCount": 6,
+    "taintHead": "c1af68da1d45fe329ea3d4bbf5f9ba531c732e32a2d7867d82e54bbfab0c75e3",
+    "version": 1
+  },
+  "manifest": {
+    "command": "suiforge test tests",
+    "config": {
+      "network": "mainnet",
+      "port": 19248,
+      "whale": "0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494"
+    },
+    "createdAt": "2026-12-12T07:48:20.181Z",
+    "engine": {
+      "arch": "x64",
+      "binarySha256": "sha256:f80b43e8938405899d3faaf4f4d442c2e2581dc16c80381cdc6fc28aa2bf7a3f",
+      "binarySource": "env",
+      "pinTrust": "pinned",
+      "platform": "linux",
+      "suiForkVersion": "mainnet-v1.85.3"
+    },
+    "journal": [
+      {
+        "at": "2026-12-12T07:47:30.196Z",
+        "detail": "attach rpcUrl=http://127.0.0.1:19248 network=mainnet",
+        "kind": "attach",
+        "phase": "setup",
+        "phaseSeq": -1,
+        "seq": 0
+      },
+      {
+        "at": "2026-12-12T07:47:30.196Z",
+        "detail": "attach rpcUrl=http://127.0.0.1:19248",
+        "kind": "attach",
+        "phase": "setup",
+        "phaseSeq": -1,
+        "seq": 1
+      },
+      {
+        "at": "2026-12-12T07:47:33.006Z",
+        "balanceChanges": [
+          {
+            "address": "0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494",
+            "amount": "-11088099",
+            "coinType": "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"
+          },
+          {
+            "address": "0xc72191041193976189b4ac1b96a67b7fd6ade1e6c2f811e2bb52bc480136ca13",
+            "amount": "10000000",
+            "coinType": "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"
+          }
+        ],
+        "detail": "sender=0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 impersonated=true tier=asserted-sender-impersonation status=success",
+        "digest": "3Bib7adZxHPa7j6qmkhova3FHuWYYrjT7KytbnAqNJAs",
+        "events": [],
+        "executionTier": "asserted-sender-impersonation",
+        "gasUsed": "1088099",
+        "impersonated": true,
+        "kind": "execute",
+        "objectChanges": [
+          {
+            "id": "0xc95ea3a47f381bfd50667cdb832de62f0a193781a090d6f368bbc0628c18691e",
+            "versionAfter": "7440846"
+          },
+          {
+            "id": "0xe6c2447e940cb74331741cf9d93cc9536ea98b15fa68071e9b9bff4ca1f59ffa",
+            "versionAfter": "7440846",
+            "versionBefore": "7440845"
+          }
+        ],
+        "objectInputs": [],
+        "phase": "setup",
+        "phaseSeq": -1,
+        "sender": "0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494",
+        "seq": 2,
+        "signed": false,
+        "status": "success",
+        "targets": []
+      },
+      {
+        "at": "2026-12-12T07:47:33.006Z",
+        "detail": "deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0xc72191041193976189b4ac1b96a67b7fd6ade1e6c2f811e2bb52bc480136ca13",
+        "digest": "3Bib7adZxHPa7j6qmkhova3FHuWYYrjT7KytbnAqNJAs",
+        "kind": "deal",
+        "phase": "setup",
+        "phaseSeq": -1,
+        "seq": 4
+      },
+      {
+        "at": "2026-12-12T07:47:33.006Z",
+        "detail": "ephemeral 0xc72191041193976189b4ac1b96a67b7fd6ade1e6c2f811e2bb52bc480136ca13 funded from whale 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494",
+        "kind": "ephemeral",
+        "phase": "setup",
+        "phaseSeq": -1,
+        "seq": 5
+      },
+      {
+        "at": "2026-12-12T07:47:34.394Z",
+        "balanceChanges": [
+          {
+            "address": "0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494",
+            "amount": "-15000100198",
+            "coinType": "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"
+          },
+          {
+            "address": "0xc72191041193976189b4ac1b96a67b7fd6ade1e6c2f811e2bb52bc480136ca13",
+            "amount": "15000000000",
+            "coinType": "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"
+          }
+        ],
+        "detail": "sender=0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 impersonated=true tier=asserted-sender-impersonation status=success",
+        "digest": "FMHhaLpwActt16q9cVzZEPT9qQ9pbSiirRJ2zLpJRMbW",
+        "events": [],
+        "executionTier": "asserted-sender-impersonation",
+        "gasUsed": "100198",
+        "impersonated": true,
+        "kind": "execute",
+        "objectChanges": [
+          {
+            "id": "0x5cc9e7a479b82b30040b3f18f87b1a9861b7e51547a3824ecbfac12a20512469",
+            "versionBefore": "4491188"
+          },
+          {
+            "id": "0x63a369996dbfba9153d4a8c1fb8006ad6cc2550ad48c6414edcedd839389c37b",
+            "versionAfter": "7440847"
+          },
+          {
+            "id": "0xe6c2447e940cb74331741cf9d93cc9536ea98b15fa68071e9b9bff4ca1f59ffa",
+            "versionAfter": "7440847",
+            "versionBefore": "7440846"
+          }
+        ],
+        "objectInputs": [],
+        "phase": "setup",
+        "phaseSeq": -1,
+        "sender": "0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494",
+        "seq": 6,
+        "signed": false,
+        "status": "success",
+        "targets": []
+      },
+      {
+        "at": "2026-12-12T07:47:34.394Z",
+        "detail": "deal 15000000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0xc72191041193976189b4ac1b96a67b7fd6ade1e6c2f811e2bb52bc480136ca13",
+        "digest": "FMHhaLpwActt16q9cVzZEPT9qQ9pbSiirRJ2zLpJRMbW",
+        "kind": "deal",
+        "phase": "setup",
+        "phaseSeq": -1,
+        "seq": 8
+      },
+      {
+        "at": "2026-12-12T07:47:35.793Z",
+        "balanceChanges": [
+          {
+            "address": "0x2ac234000af2239768bade6881f301c475c45600da1f0015ca0f12ce5730f1d3",
+            "amount": "10000000",
+            "coinType": "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"
+          },
+          {
+            "address": "0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494",
+            "amount": "-11088099",
+            "coinType": "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"
+          }
+        ],
+        "detail": "sender=0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 impersonated=true tier=asserted-sender-impersonation status=success",
+        "digest": "6BRodNgDKfbsrDxGQBY86JQbzkgjqQBHDTQWLcJpmYVd",
+        "events": [],
+        "executionTier": "asserted-sender-impersonation",
+        "gasUsed": "1088099",
+        "impersonated": true,
+        "kind": "execute",
+        "objectChanges": [
+          {
+            "id": "0x4611e7d848a6bdb386bc88625df95cfba32b93595e57c0ab89e51d03cd0fdd68",
+            "versionAfter": "7440848"
+          },
+          {
+            "id": "0xe6c2447e940cb74331741cf9d93cc9536ea98b15fa68071e9b9bff4ca1f59ffa",
+            "versionAfter": "7440848",
+            "versionBefore": "7440847"
+          }
+        ],
+        "objectInputs": [],
+        "phase": "setup",
+        "phaseSeq": -1,
+        "sender": "0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494",
+        "seq": 9,
+        "signed": false,
+        "status": "success",
+        "targets": []
+      },
+      {
+        "at": "2026-12-12T07:47:35.793Z",
+        "detail": "deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x2ac234000af2239768bade6881f301c475c45600da1f0015ca0f12ce5730f1d3",
+        "digest": "6BRodNgDKfbsrDxGQBY86JQbzkgjqQBHDTQWLcJpmYVd",
+        "kind": "deal",
+        "phase": "setup",
+        "phaseSeq": -1,
+        "seq": 11
+      },
+      {
+        "at": "2026-12-12T07:47:35.794Z",
+        "detail": "ephemeral 0x2ac234000af2239768bade6881f301c475c45600da1f0015ca0f12ce5730f1d3 funded from whale 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494",
+        "kind": "ephemeral",
+        "phase": "setup",
+        "phaseSeq": -1,
+        "seq": 12
+      },
+      {
+        "at": "2026-12-12T07:47:37.221Z",
+        "balanceChanges": [
+          {
+            "address": "0x2ac234000af2239768bade6881f301c475c45600da1f0015ca0f12ce5730f1d3",
+            "amount": "12000000000",
+            "coinType": "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"
+          },
+          {
+            "address": "0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494",
+            "amount": "-12001088099",
+            "coinType": "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"
+          }
+        ],
+        "detail": "sender=0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 impersonated=true tier=asserted-sender-impersonation status=success",
+        "digest": "GPcRyDKmUkU5nh6huJ5W876pJ6MzacE2rBDsdD6gWJkQ",
+        "events": [],
+        "executionTier": "asserted-sender-impersonation",
+        "gasUsed": "1088099",
+        "impersonated": true,
+        "kind": "execute",
+        "objectChanges": [
+          {
+            "id": "0xd2c701038fdd9445f02dcdd09c4adcc154f392dc522951bc870aa7250a2f20db",
+            "versionAfter": "7440849"
+          },
+          {
+            "id": "0xe6c2447e940cb74331741cf9d93cc9536ea98b15fa68071e9b9bff4ca1f59ffa",
+            "versionAfter": "7440849",
+            "versionBefore": "7440848"
+          }
+        ],
+        "objectInputs": [],
+        "phase": "setup",
+        "phaseSeq": -1,
+        "sender": "0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494",
+        "seq": 13,
+        "signed": false,
+        "status": "success",
+        "targets": []
+      },
+      {
+        "at": "2026-12-12T07:47:37.221Z",
+        "detail": "deal 12000000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x2ac234000af2239768bade6881f301c475c45600da1f0015ca0f12ce5730f1d3",
+        "digest": "GPcRyDKmUkU5nh6huJ5W876pJ6MzacE2rBDsdD6gWJkQ",
+        "kind": "deal",
+        "phase": "setup",
+        "phaseSeq": -1,
+        "seq": 15
+      },
+      {
+        "at": "2026-12-12T07:47:37.221Z",
+        "detail": "phase setup->exploit",
+        "kind": "phase",
+        "phase": "exploit",
+        "phaseFrom": "setup",
+        "phaseTo": "exploit",
+        "seq": 16
+      },
+      {
+        "at": "2026-12-12T07:47:39.698Z",
+        "detail": "resolved 3 tx.object input(s): 0xdaa46292632c3c4d8f31f23ea0f9b36a28ff3677e9684980e4438403a67a3d8f, 0x51e883ba7c0b566a26cbc8a94cd33eb0abd418a77cc1e60ad22fd9b1f29cd2ab, 0x0000000000000000000000000000000000000000000000000000000000000006",
+        "kind": "resolve-objects",
+        "phase": "exploit",
+        "phaseSeq": 16,
+        "seq": 17
+      },
+      {
+        "at": "2026-12-12T07:47:44.750Z",
+        "balanceChanges": [
+          {
+            "address": "0x2ac234000af2239768bade6881f301c475c45600da1f0015ca0f12ce5730f1d3",
+            "amount": "-5002411250",
+            "coinType": "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"
+          },
+          {
+            "address": "0x2ac234000af2239768bade6881f301c475c45600da1f0015ca0f12ce5730f1d3",
+            "amount": "2923273",
+            "coinType": "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC"
+          }
+        ],
+        "dependencyProvenance": {
+          "calledPackages": [
+            "0x276cc3060ce52f746c711627dcc72fb859d75f0f31f6a0ed4cfe0ff32c7fdacd"
+          ],
+          "dependencies": [],
+          "sensitiveDependencies": [],
+          "status": "linkage-checked",
+          "unknownPackages": []
+        },
+        "detail": "sender=0x2ac234000af2239768bade6881f301c475c45600da1f0015ca0f12ce5730f1d3 impersonated=false tier=permissionless-entry status=success",
+        "digest": "Hp9jxKwB2ZibgLSXbyLs1K6vB4gnPUyvSFcDm6amtJXj",
+        "events": [
+          {
+            "type": "0x1eabed72c53feb3805120a081dc15963c204dc8d091542592abaf7a35689b2fb::pool::SwapEvent"
+          }
+        ],
+        "executionTier": "permissionless-entry",
+        "gasUsed": "2411250",
+        "impersonated": false,
+        "kind": "execute",
+        "objectChanges": [
+          {
+            "id": "0x25d0f563b97cbab97b880d7da385e71c361fc59fdf8b86bae3e9596c1ff002f9",
+            "versionAfter": "1140822479"
+          },
+          {
+            "id": "0x51e883ba7c0b566a26cbc8a94cd33eb0abd418a77cc1e60ad22fd9b1f29cd2ab",
+            "versionAfter": "1140822479",
+            "versionBefore": "1140822478"
+          },
+          {
+            "id": "0xd0f1b381755c9944e24afa3b91ef3f9e7b295c8cdfd59e282350ade9c2f879d8",
+            "versionAfter": "1140822479"
+          },
+          {
+            "id": "0xd2c701038fdd9445f02dcdd09c4adcc154f392dc522951bc870aa7250a2f20db",
+            "versionAfter": "1140822479",
+            "versionBefore": "7440849"
+          }
+        ],
+        "objectInputs": [
+          {
+            "id": "0xdaa46292632c3c4d8f31f23ea0f9b36a28ff3677e9684980e4438403a67a3d8f",
+            "versionBefore": "1574190"
+          },
+          {
+            "id": "0x51e883ba7c0b566a26cbc8a94cd33eb0abd418a77cc1e60ad22fd9b1f29cd2ab",
+            "versionBefore": "376543995"
+          },
+          {
+            "id": "0x0000000000000000000000000000000000000000000000000000000000000006",
+            "versionBefore": "1"
+          }
+        ],
+        "phase": "exploit",
+        "phaseSeq": 16,
+        "sender": "0x2ac234000af2239768bade6881f301c475c45600da1f0015ca0f12ce5730f1d3",
+        "seq": 18,
+        "signed": false,
+        "status": "success",
+        "targets": [
+          "0x276cc3060ce52f746c711627dcc72fb859d75f0f31f6a0ed4cfe0ff32c7fdacd::pool::flash_swap",
+          "0x0000000000000000000000000000000000000000000000000000000000000002::coin::into_balance",
+          "0x0000000000000000000000000000000000000000000000000000000000000002::balance::zero",
+          "0x276cc3060ce52f746c711627dcc72fb859d75f0f31f6a0ed4cfe0ff32c7fdacd::pool::repay_flash_swap",
+          "0x0000000000000000000000000000000000000000000000000000000000000002::coin::from_balance",
+          "0x0000000000000000000000000000000000000000000000000000000000000002::coin::from_balance"
+        ]
+      },
+      {
+        "at": "2026-12-12T07:47:46.870Z",
+        "detail": "resolved 5 tx.object input(s): 0x0000000000000000000000000000000000000000000000000000000000000006, 0xbb4e2f4b6205c2e2a2db47aeb4f830796ec7c005f88537ee775986639bc442fe, 0x96df0fce3c471489f4debaaa762cf960b3d97820bd1f3f025ff8190730e958c5, 0xf87a8acb8b81d14307894d12595541a73f19933f88e1326d5be349c7a6f7559c, 0x62982dad27fb10bb314b3384d5de8d2ac2d72ab2dbeae5d801dbdb9efa816c80",
+        "kind": "resolve-objects",
+        "phase": "exploit",
+        "phaseSeq": 16,
+        "seq": 19
+      },
+      {
+        "at": "2026-12-12T07:47:59.096Z",
+        "balanceChanges": [
+          {
+            "address": "0xc72191041193976189b4ac1b96a67b7fd6ade1e6c2f811e2bb52bc480136ca13",
+            "amount": "-10011395760",
+            "coinType": "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"
+          }
+        ],
+        "dependencyProvenance": {
+          "calledPackages": [
+            "0xb3e30ea20b048e468ec403bce5ae63769d7b3b3ff81dbed8e4a813167bbc0089"
+          ],
+          "dependencies": [],
+          "sensitiveDependencies": [],
+          "status": "linkage-checked",
+          "unknownPackages": []
+        },
+        "detail": "sender=0xc72191041193976189b4ac1b96a67b7fd6ade1e6c2f811e2bb52bc480136ca13 impersonated=false tier=permissionless-entry status=success",
+        "digest": "BbWEGvTbnLtVSC4AGj52L5BgfDmaAEfo4K3wbtYqLoQ",
+        "events": [
+          {
+            "type": "0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::PoolDeposit"
+          },
+          {
+            "type": "0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::StateUpdated"
+          },
+          {
+            "type": "0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::DepositEvent"
+          }
+        ],
+        "executionTier": "permissionless-entry",
+        "gasUsed": "11395760",
+        "impersonated": false,
+        "kind": "execute",
+        "objectChanges": [
+          {
+            "id": "0x03f405f4d5ed2688b8b7ab4cfbf3e0a8572622a737d615db829342131f3586f2",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x052727f47790aff100bdd3e53aa5dbfd1c55ab632713021e7ad4722dc91d8474",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x06f162a30cdb712d7a68889792a0281eb67ac3d046233e42411b0a334523d178",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x09c7b740981a2aa81b407e83d052a46cf1830c7470f80d053e6a49715eb29876",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x0b30fe8f42a4fda168c38d734e42a36a77b3d4dd6669069b1cbe53a0c3905ba8",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140822816"
+          },
+          {
+            "id": "0x0c9f7a6ca561dc566bd75744bcc71a6af1dc3caf7bd32c099cd640bb5f3bb0e3",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x17665e447178ba70dd291a6b24812c0c718dc008d4bc135b1f745c6b19197156",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x1acee7192fe5dd422ee6e0376417f80a709172d67cec1bf0e660666eee6eb627",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x2abb6f2b007fef1e59133b027f53eca568f3af79e310e6f16d4b37bc09664a50",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x2e13b2f1f714c0c5fa72264f147ef7632b48ec2501f810c07df3ccb59d6fdc81",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x2e2f8b1c34b23b1db894e08a87adda35b387a289fe644ca479fc4f7ec9065c8e",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x2f28299408b14c50ad70304fbd86ba15d7b3947377cc9ad1521e37d4d51fa4a6",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x376faea6dfbffab9ea808474cb751d91222b6d664f38c0f1d23de442a8edb1ce",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x4c8a2c72a22ae8da803a8519798d312c86e74a9e0d6ec0eec2bfcf7e4b3fef5e",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140823383"
+          },
+          {
+            "id": "0x520aaee2b1b1172ef23e66cdca01dc35acd44a2e2ee293843ea4a4511f3f7110",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x62982dad27fb10bb314b3384d5de8d2ac2d72ab2dbeae5d801dbdb9efa816c80",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140823108"
+          },
+          {
+            "id": "0x63a369996dbfba9153d4a8c1fb8006ad6cc2550ad48c6414edcedd839389c37b",
+            "versionAfter": "1140823384",
+            "versionBefore": "7440847"
+          },
+          {
+            "id": "0x660ec23d2a76d4203b379b4325ce9fe8a4b2ecfa82509e8b7b894ff017a7982d",
+            "versionAfter": "1140823384"
+          },
+          {
+            "id": "0x66a807c06212537fe46aa6719a00e4fa1e85a932d0b53ce7c4b1041983645133",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140822816"
+          },
+          {
+            "id": "0x6a44e603908bb6f2d2b9993db37194264d8d30195aa65b4f66667dc2cc1b1264",
+            "versionAfter": "1140823384"
+          },
+          {
+            "id": "0x75a99a1fb2f7ca1af1126b0915dec1741e5b037cc18244ed1941984e1781fe61",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x845ccdf36b64071cdf4aae7748ec0c408cbc0184d3ca6f5a870ee23170b6d05b",
+            "versionAfter": "1140823384"
+          },
+          {
+            "id": "0x867af3ab642971ab7061fd155e941972c1199dc42ea855a41195b61ba8e7a8e5",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140813432"
+          },
+          {
+            "id": "0x8b4d81f004e4e9faf4540951a896b6d96e42598a270e6375f598b99742db767e",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x918889c6a9d9b93108531d4d59a4ebb9cc4d41689798ffc1d4aed6e1ae816ec0",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x9634f9f7f8ea7236e2ad5bfbecdce9673c811a34cf8c3741edfbcaf5d9409100",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x96df0fce3c471489f4debaaa762cf960b3d97820bd1f3f025ff8190730e958c5",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140813432"
+          },
+          {
+            "id": "0x96e0827599a28f7eadeaa5165a67c4a5414d21f55070c61b5b66583b2a845d6d",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x9a1a0533b157361a5cc42ed64fdee6970ab66eb4731afa6dde8e7fe27a36d24d",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0x9a91a751ff83ef1eb940066a60900d479cbd39c6eaccdd203632c97dedd10ce9",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0xab644b5fd11aa11e930d1c7bc903ef609a9feaf9ffe1b23532ad8441854fbfaf",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140823383"
+          },
+          {
+            "id": "0xaef3385d84f1b28ab50b597b2c1026f91dae9379e740d85e624ffb5449e83cc8",
+            "versionAfter": "1140823384"
+          },
+          {
+            "id": "0xafecf4b57899d377cc8c9de75854c68925d9f512d0c47150ca52a0d3a442b735",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0xb6a8441d447dd5b7cd45ef874728a700cd05366c331f9cc1e37a4665f0929c2b",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0xb8c5eab02a0202f638958cc79a69a2d30055565caad1684b3c8bbca3bddcb322",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0xbb4e2f4b6205c2e2a2db47aeb4f830796ec7c005f88537ee775986639bc442fe",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140823383"
+          },
+          {
+            "id": "0xbf87c1ef385db07e4f8d18eced649ff6e687e863ff06743dd947402218786694",
+            "versionAfter": "1140823384"
+          },
+          {
+            "id": "0xcc993cdfc8fcf421115bb4b2c2247abbfecff35bcab777bb368b4b829d39b073",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0xd4fd7e094af9819b06ea3136c13a6ae8da184016b78cf19773ac26d2095793e2",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140822816"
+          },
+          {
+            "id": "0xddeb55afe4860995d755fddb0b1dfb8f8011ca08edb66e43c867a21bd6e0551a",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0xe10cb3da49d69a525d1dc5e6c203f09050cbecf2e36af6d7da10f954fc8cf0d5",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0xe1182350b6756e664f824aa1448f5fc741ddc868168dbe09ed3a6e79b7bf249c",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0xe6824edab84affecc78646e87fe85ca8fd4374335680e9daee2c981f13dce202",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140822816"
+          },
+          {
+            "id": "0xeb3903f7748ace73429bd52a70fff278aac1725d3b58afa781f25ce3450ac203",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0xefd9a5227cb4fdcdc29fe26dcd5d215157dbc9d923202cb134d295cb486b83b9",
+            "versionAfter": "1140823384"
+          },
+          {
+            "id": "0xf1737d6c6c1fffdf145c440a9fc676de0e6d0ffbacaab5fa002d30653f235a8e",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140821217"
+          },
+          {
+            "id": "0xf87a8acb8b81d14307894d12595541a73f19933f88e1326d5be349c7a6f7559c",
+            "versionAfter": "1140823384",
+            "versionBefore": "1140823108"
+          }
+        ],
+        "objectInputs": [
+          {
+            "id": "0x0000000000000000000000000000000000000000000000000000000000000006",
+            "versionBefore": "1"
+          },
+          {
+            "id": "0xbb4e2f4b6205c2e2a2db47aeb4f830796ec7c005f88537ee775986639bc442fe",
+            "versionBefore": "8202844"
+          },
+          {
+            "id": "0x96df0fce3c471489f4debaaa762cf960b3d97820bd1f3f025ff8190730e958c5",
+            "versionBefore": "8202845"
+          },
+          {
+            "id": "0xf87a8acb8b81d14307894d12595541a73f19933f88e1326d5be349c7a6f7559c",
+            "versionBefore": "38232222"
+          },
+          {
+            "id": "0x62982dad27fb10bb314b3384d5de8d2ac2d72ab2dbeae5d801dbdb9efa816c80",
+            "versionBefore": "496060210"
+          }
+        ],
+        "phase": "exploit",
+        "phaseSeq": 16,
+        "sender": "0xc72191041193976189b4ac1b96a67b7fd6ade1e6c2f811e2bb52bc480136ca13",
+        "seq": 20,
+        "signed": false,
+        "status": "success",
+        "targets": [
+          "0xb3e30ea20b048e468ec403bce5ae63769d7b3b3ff81dbed8e4a813167bbc0089::incentive_v3::entry_deposit"
+        ]
+      },
+      {
+        "at": "2026-12-12T07:48:00.953Z",
+        "detail": "resolved 12 tx.object input(s): 0x0000000000000000000000000000000000000000000000000000000000000006, 0x1afe1cb83634f581606cc73c4487ddd8cc39a944b951283af23f7d69d5589478, 0x1568865ed9a0b5ec414220e8f79b3d04c77acc82358f6e5ae4635687392ffbef, 0xaa0315f0748c1f24ddb2b45f7939cff40f7a8104af5ccbc4a1d32f870c0b4105, 0x89b2add829cb6fcd017153fff428bc9faec4d06d643ecfc435af5b55a9e987f0, 0x1fa7566f40f93cdbafd5a029a231e06664219444debb59beec2fe3f19ca08b7e, 0x6ddfc6f9921e55998cbc2e68f78eba897981d79ac17f66c5277bc38954a2a3f8, 0xbb4e2f4b6205c2e2a2db47aeb4f830796ec7c005f88537ee775986639bc442fe, 0xa3582097b4c57630046c0c49a88bfc6b202a3ec0a9db5597c31765f7563755a8, 0xf87a8acb8b81d14307894d12595541a73f19933f88e1326d5be349c7a6f7559c, 0x62982dad27fb10bb314b3384d5de8d2ac2d72ab2dbeae5d801dbdb9efa816c80, 0x0000000000000000000000000000000000000000000000000000000000000005",
+        "kind": "resolve-objects",
+        "phase": "exploit",
+        "phaseSeq": 16,
+        "seq": 21
+      },
+      {
+        "at": "2026-12-12T07:48:07.985Z",
+        "balanceChanges": [
+          {
+            "address": "0xc72191041193976189b4ac1b96a67b7fd6ade1e6c2f811e2bb52bc480136ca13",
+            "amount": "-10660589",
+            "coinType": "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"
+          },
+          {
+            "address": "0xc72191041193976189b4ac1b96a67b7fd6ade1e6c2f811e2bb52bc480136ca13",
+            "amount": "4200000",
+            "coinType": "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC"
+          }
+        ],
+        "dependencyProvenance": {
+          "calledPackages": [
+            "0xaadae8013396f705a170d758854f348ac2be137cdbeb96e44e92bc52d9f739b5",
+            "0xb3e30ea20b048e468ec403bce5ae63769d7b3b3ff81dbed8e4a813167bbc0089"
+          ],
+          "dependencies": [],
+          "sensitiveDependencies": [],
+          "status": "linkage-checked",
+          "unknownPackages": []
+        },
+        "detail": "sender=0xc72191041193976189b4ac1b96a67b7fd6ade1e6c2f811e2bb52bc480136ca13 impersonated=false tier=permissionless-entry status=success",
+        "digest": "WVeDZpRgMRvnbZmSLy2G9oT4nbUKjpuWSS91b8yXdMZ",
+        "events": [
+          {
+            "type": "0xc2d49bf5e75d2258ee5563efa527feb6155de7ac6f6bf025a23ee88cd12d5a83::oracle::PriceUpdated"
+          },
+          {
+            "type": "0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::StateUpdated"
+          },
+          {
+            "type": "0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::PoolWithdraw"
+          },
+          {
+            "type": "0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::BorrowEvent"
+          },
+          {
+            "type": "0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb::event::BorrowFeeDeposited"
+          }
+        ],
+        "executionTier": "permissionless-entry",
+        "gasUsed": "10660589",
+        "impersonated": false,
+        "kind": "execute",
+        "objectChanges": [
+          {
+            "id": "0x0000000000000000000000000000000000000000000000000000000000000005",
+            "versionAfter": "1140823385",
+            "versionBefore": "1140823108"
+          },
+          {
+            "id": "0x0063ea353302677a5a3fc24b896aabf648123bd9d291198010daa5edcb70b2a1",
+            "versionAfter": "1140823385"
+          },
+          {
+            "id": "0x152e82a07a1cbbd64d7d4635a6e6e96a3d433aa2efcc337a6186da717ea15e1a",
+            "versionAfter": "1140823385"
+          },
+          {
+            "id": "0x1568865ed9a0b5ec414220e8f79b3d04c77acc82358f6e5ae4635687392ffbef",
+            "versionAfter": "1140823385",
+            "versionBefore": "1140823108"
+          },
+          {
+            "id": "0x1afe1cb83634f581606cc73c4487ddd8cc39a944b951283af23f7d69d5589478",
+            "versionAfter": "1140823385",
+            "versionBefore": "1140823108"
+          },
+          {
+            "id": "0x36fd2999622ecdf56d059c4ddb096692cc58372d4f5c36c57980ae9355f9fd7d",
+            "versionAfter": "1140823385"
+          },
+          {
+            "id": "0x4c8a2c72a22ae8da803a8519798d312c86e74a9e0d6ec0eec2bfcf7e4b3fef5e",
+            "versionAfter": "1140823385",
+            "versionBefore": "1140823384"
+          },
+          {
+            "id": "0x62982dad27fb10bb314b3384d5de8d2ac2d72ab2dbeae5d801dbdb9efa816c80",
+            "versionAfter": "1140823385",
+            "versionBefore": "1140823384"
+          },
+          {
+            "id": "0x63a369996dbfba9153d4a8c1fb8006ad6cc2550ad48c6414edcedd839389c37b",
+            "versionAfter": "1140823385",
+            "versionBefore": "1140823384"
+          },
+          {
+            "id": "0x71dd059d3983da4f324f73c7b28b8fb8e8ab52b4953fe7d633f314e23903e7cc",
+            "versionAfter": "1140823385",
+            "versionBefore": "1140655821"
+          },
+          {
+            "id": "0x84235051c1c12e03a5bd8da0f93611a7489360e11376684f9597a941638c5722",
+            "versionAfter": "1140823385",
+            "versionBefore": "1140823108"
+          },
+          {
+            "id": "0xa3582097b4c57630046c0c49a88bfc6b202a3ec0a9db5597c31765f7563755a8",
+            "versionAfter": "1140823385",
+            "versionBefore": "1140823108"
+          },
+          {
+            "id": "0xa37cbae07456d73b5dae38017f27a7e14a3f06c97b7d9562cd404c39ade6695c",
+            "versionAfter": "1140823385"
+          },
+          {
+            "id": "0xaef3385d84f1b28ab50b597b2c1026f91dae9379e740d85e624ffb5449e83cc8",
+            "versionAfter": "1140823385",
+            "versionBefore": "1140823384"
+          },
+          {
+            "id": "0xbb4e2f4b6205c2e2a2db47aeb4f830796ec7c005f88537ee775986639bc442fe",
+            "versionAfter": "1140823385",
+            "versionBefore": "1140823384"
+          },
+          {
+            "id": "0xcabedb8323898122fcc6d32e8b11930c7cd0e13202544ec83662148ca18cd306",
+            "versionAfter": "1140823385",
+            "versionBefore": "1140822816"
+          },
+          {
+            "id": "0xd294a8797718ce49c67a04eb3208134e13060194e62b42b749c2fda4a1bc2298",
+            "versionAfter": "1140823385",
+            "versionBefore": "1140822816"
+          },
+          {
+            "id": "0xda63e9ed81614eed6b7b8b291a5b8d7f6d84956b7f26c1f12f95363e6baa6018",
+            "versionAfter": "1140823385"
+          },
+          {
+            "id": "0xdab9a82a1426a2d0d232b8d4eee53a23e88a11375dbeaf64888b567079201be1",
+            "versionAfter": "1140823385"
+          },
+          {
+            "id": "0xed2b174f83a397ed865a32ed78ba3d647fe92f1666e4f153ccc68491b4570639",
+            "versionAfter": "1140823385",
+            "versionBefore": "1140823108"
+          },
+          {
+            "id": "0xf87a8acb8b81d14307894d12595541a73f19933f88e1326d5be349c7a6f7559c",
+            "versionAfter": "1140823385",
+            "versionBefore": "1140823384"
+          }
+        ],
+        "objectInputs": [
+          {
+            "id": "0x0000000000000000000000000000000000000000000000000000000000000006",
+            "versionBefore": "1"
+          },
+          {
+            "id": "0x1afe1cb83634f581606cc73c4487ddd8cc39a944b951283af23f7d69d5589478",
+            "versionBefore": "305665201"
+          },
+          {
+            "id": "0x1568865ed9a0b5ec414220e8f79b3d04c77acc82358f6e5ae4635687392ffbef",
+            "versionBefore": "8202835"
+          },
+          {
+            "id": "0xaa0315f0748c1f24ddb2b45f7939cff40f7a8104af5ccbc4a1d32f870c0b4105",
+            "versionBefore": "5963053"
+          },
+          {
+            "id": "0x89b2add829cb6fcd017153fff428bc9faec4d06d643ecfc435af5b55a9e987f0",
+            "versionBefore": "805749138"
+          },
+          {
+            "id": "0x1fa7566f40f93cdbafd5a029a231e06664219444debb59beec2fe3f19ca08b7e",
+            "versionBefore": "570776947"
+          },
+          {
+            "id": "0x6ddfc6f9921e55998cbc2e68f78eba897981d79ac17f66c5277bc38954a2a3f8",
+            "versionBefore": "820883820"
+          },
+          {
+            "id": "0xbb4e2f4b6205c2e2a2db47aeb4f830796ec7c005f88537ee775986639bc442fe",
+            "versionBefore": "8202844"
+          },
+          {
+            "id": "0xa3582097b4c57630046c0c49a88bfc6b202a3ec0a9db5597c31765f7563755a8",
+            "versionBefore": "372449049"
+          },
+          {
+            "id": "0xf87a8acb8b81d14307894d12595541a73f19933f88e1326d5be349c7a6f7559c",
+            "versionBefore": "38232222"
+          },
+          {
+            "id": "0x62982dad27fb10bb314b3384d5de8d2ac2d72ab2dbeae5d801dbdb9efa816c80",
+            "versionBefore": "496060210"
+          },
+          {
+            "id": "0x0000000000000000000000000000000000000000000000000000000000000005",
+            "versionBefore": "1"
+          }
+        ],
+        "phase": "exploit",
+        "phaseSeq": 16,
+        "sender": "0xc72191041193976189b4ac1b96a67b7fd6ade1e6c2f811e2bb52bc480136ca13",
+        "seq": 23,
+        "signed": false,
+        "status": "success",
+        "targets": [
+          "0xaadae8013396f705a170d758854f348ac2be137cdbeb96e44e92bc52d9f739b5::oracle_pro::update_single_price_v3",
+          "0xaadae8013396f705a170d758854f348ac2be137cdbeb96e44e92bc52d9f739b5::oracle_pro::update_single_price_v3",
+          "0xb3e30ea20b048e468ec403bce5ae63769d7b3b3ff81dbed8e4a813167bbc0089::incentive_v3::entry_borrow_v2"
+        ]
+      },
+      {
+        "at": "2026-12-12T07:48:10.269Z",
+        "detail": "resolved 14 tx.object input(s): 0x0000000000000000000000000000000000000000000000000000000000000006, 0x1afe1cb83634f581606cc73c4487ddd8cc39a944b951283af23f7d69d5589478, 0x1568865ed9a0b5ec414220e8f79b3d04c77acc82358f6e5ae4635687392ffbef, 0xaa0315f0748c1f24ddb2b45f7939cff40f7a8104af5ccbc4a1d32f870c0b4105, 0x89b2add829cb6fcd017153fff428bc9faec4d06d643ecfc435af5b55a9e987f0, 0x1fa7566f40f93cdbafd5a029a231e06664219444debb59beec2fe3f19ca08b7e, 0x6ddfc6f9921e55998cbc2e68f78eba897981d79ac17f66c5277bc38954a2a3f8, 0x25d0f563b97cbab97b880d7da385e71c361fc59fdf8b86bae3e9596c1ff002f9, 0xbb4e2f4b6205c2e2a2db47aeb4f830796ec7c005f88537ee775986639bc442fe, 0xa3582097b4c57630046c0c49a88bfc6b202a3ec0a9db5597c31765f7563755a8, 0x96df0fce3c471489f4debaaa762cf960b3d97820bd1f3f025ff8190730e958c5, 0xf87a8acb8b81d14307894d12595541a73f19933f88e1326d5be349c7a6f7559c, 0x62982dad27fb10bb314b3384d5de8d2ac2d72ab2dbeae5d801dbdb9efa816c80, 0x0000000000000000000000000000000000000000000000000000000000000005",
+        "kind": "resolve-objects",
+        "phase": "exploit",
+        "phaseSeq": 16,
+        "seq": 24
+      },
+      {
+        "at": "2026-12-12T07:48:13.522Z",
+        "balanceChanges": [
+          {
+            "address": "0x2ac234000af2239768bade6881f301c475c45600da1f0015ca0f12ce5730f1d3",
+            "amount": "-153218",
+            "coinType": "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"
+          }
+        ],
+        "dependencyProvenance": {
+          "calledPackages": [
+            "0xaadae8013396f705a170d758854f348ac2be137cdbeb96e44e92bc52d9f739b5",
+            "0xb3e30ea20b048e468ec403bce5ae63769d7b3b3ff81dbed8e4a813167bbc0089"
+          ],
+          "dependencies": [],
+          "sensitiveDependencies": [],
+          "status": "linkage-checked",
+          "unknownPackages": []
+        },
+        "detail": "sender=0x2ac234000af2239768bade6881f301c475c45600da1f0015ca0f12ce5730f1d3 impersonated=false tier=fresh-attacker-controlled status=abort abortCode=1606",
+        "digest": "CiQSV5YCKumU2WX9YuRA3Ui5HXYYe3h2bHj8MM8qpWCi",
+        "events": [],
+        "executionTier": "fresh-attacker-controlled",
+        "gasUsed": "153218",
+        "impersonated": false,
+        "kind": "execute",
+        "objectChanges": [
+          {
+            "id": "0x0000000000000000000000000000000000000000000000000000000000000005",
+            "versionAfter": "1140823386",
+            "versionBefore": "1140823385"
+          },
+          {
+            "id": "0x1568865ed9a0b5ec414220e8f79b3d04c77acc82358f6e5ae4635687392ffbef",
+            "versionAfter": "1140823386",
+            "versionBefore": "1140823385"
+          },
+          {
+            "id": "0x1afe1cb83634f581606cc73c4487ddd8cc39a944b951283af23f7d69d5589478",
+            "versionAfter": "1140823386",
+            "versionBefore": "1140823385"
+          },
+          {
+            "id": "0x25d0f563b97cbab97b880d7da385e71c361fc59fdf8b86bae3e9596c1ff002f9",
+            "versionAfter": "1140823386",
+            "versionBefore": "1140822479"
+          },
+          {
+            "id": "0x62982dad27fb10bb314b3384d5de8d2ac2d72ab2dbeae5d801dbdb9efa816c80",
+            "versionAfter": "1140823386",
+            "versionBefore": "1140823385"
+          },
+          {
+            "id": "0x96df0fce3c471489f4debaaa762cf960b3d97820bd1f3f025ff8190730e958c5",
+            "versionAfter": "1140823386",
+            "versionBefore": "1140823384"
+          },
+          {
+            "id": "0xa3582097b4c57630046c0c49a88bfc6b202a3ec0a9db5597c31765f7563755a8",
+            "versionAfter": "1140823386",
+            "versionBefore": "1140823385"
+          },
+          {
+            "id": "0xbb4e2f4b6205c2e2a2db47aeb4f830796ec7c005f88537ee775986639bc442fe",
+            "versionAfter": "1140823386",
+            "versionBefore": "1140823385"
+          },
+          {
+            "id": "0xd2c701038fdd9445f02dcdd09c4adcc154f392dc522951bc870aa7250a2f20db",
+            "versionAfter": "1140823386",
+            "versionBefore": "1140822479"
+          },
+          {
+            "id": "0xf87a8acb8b81d14307894d12595541a73f19933f88e1326d5be349c7a6f7559c",
+            "versionAfter": "1140823386",
+            "versionBefore": "1140823385"
+          }
+        ],
+        "objectInputs": [
+          {
+            "id": "0x0000000000000000000000000000000000000000000000000000000000000006",
+            "versionBefore": "1"
+          },
+          {
+            "id": "0x1afe1cb83634f581606cc73c4487ddd8cc39a944b951283af23f7d69d5589478",
+            "versionBefore": "305665201"
+          },
+          {
+            "id": "0x1568865ed9a0b5ec414220e8f79b3d04c77acc82358f6e5ae4635687392ffbef",
+            "versionBefore": "8202835"
+          },
+          {
+            "id": "0xaa0315f0748c1f24ddb2b45f7939cff40f7a8104af5ccbc4a1d32f870c0b4105",
+            "versionBefore": "5963053"
+          },
+          {
+            "id": "0x89b2add829cb6fcd017153fff428bc9faec4d06d643ecfc435af5b55a9e987f0",
+            "versionBefore": "805749138"
+          },
+          {
+            "id": "0x1fa7566f40f93cdbafd5a029a231e06664219444debb59beec2fe3f19ca08b7e",
+            "versionBefore": "570776947"
+          },
+          {
+            "id": "0x6ddfc6f9921e55998cbc2e68f78eba897981d79ac17f66c5277bc38954a2a3f8",
+            "versionBefore": "820883820"
+          },
+          {
+            "digestBefore": "6kRvdMWmWb4A1g5bf1vSE5dNRTZwwnKtWvyRZWmzDn39",
+            "id": "0x25d0f563b97cbab97b880d7da385e71c361fc59fdf8b86bae3e9596c1ff002f9",
+            "versionBefore": "1140822479"
+          },
+          {
+            "id": "0xbb4e2f4b6205c2e2a2db47aeb4f830796ec7c005f88537ee775986639bc442fe",
+            "versionBefore": "8202844"
+          },
+          {
+            "id": "0xa3582097b4c57630046c0c49a88bfc6b202a3ec0a9db5597c31765f7563755a8",
+            "versionBefore": "372449049"
+          },
+          {
+            "id": "0x96df0fce3c471489f4debaaa762cf960b3d97820bd1f3f025ff8190730e958c5",
+            "versionBefore": "8202845"
+          },
+          {
+            "id": "0xf87a8acb8b81d14307894d12595541a73f19933f88e1326d5be349c7a6f7559c",
+            "versionBefore": "38232222"
+          },
+          {
+            "id": "0x62982dad27fb10bb314b3384d5de8d2ac2d72ab2dbeae5d801dbdb9efa816c80",
+            "versionBefore": "496060210"
+          },
+          {
+            "id": "0x0000000000000000000000000000000000000000000000000000000000000005",
+            "versionBefore": "1"
+          }
+        ],
+        "phase": "exploit",
+        "phaseSeq": 16,
+        "sender": "0x2ac234000af2239768bade6881f301c475c45600da1f0015ca0f12ce5730f1d3",
+        "seq": 26,
+        "signed": false,
+        "status": "abort",
+        "targets": [
+          "0xaadae8013396f705a170d758854f348ac2be137cdbeb96e44e92bc52d9f739b5::oracle_pro::update_single_price_v3",
+          "0xaadae8013396f705a170d758854f348ac2be137cdbeb96e44e92bc52d9f739b5::oracle_pro::update_single_price_v3",
+          "0xb3e30ea20b048e468ec403bce5ae63769d7b3b3ff81dbed8e4a813167bbc0089::incentive_v3::entry_liquidation_v2"
+        ]
+      }
+    ],
+    "network": "mainnet",
+    "pin": {
+      "checkpoint": 355073700,
+      "forkedAtCheckpoint": 355073700,
+      "pinTimestampMs": 1797061552753,
+      "requestedCheckpoint": 355073700
+    },
+    "provenance": {
+      "attached": true,
+      "customClientUsed": false,
+      "isolationEnabled": true,
+      "testProvenance": [
+        {
+          "attached": true,
+          "complete": false,
+          "isolation": {
+            "achieved": false,
+            "available": false,
+            "reason": "snapshot/revert unavailable on attached fork (no owned engine): SuiForge: snapshot()/revert() require an owned engine (createFork without rpcUrl). In attach mode SuiForge does not own the fork process or its dataDir.",
+            "requested": true
+          },
+          "journalIndexRange": [
+            2,
+            2
+          ],
+          "journalSeqRange": null,
+          "reverted": false,
+          "snapshotId": null,
+          "taintIndexRange": [
+            0,
+            0
+          ],
+          "taintSeqRange": null,
+          "testId": "test-1",
+          "testName": "navi-liquidation-fence"
+        }
+      ]
+    },
+    "runId": "run-20261212T074729-pzvr",
+    "runStartedAt": "2026-12-12T07:47:29.127Z",
+    "seeds": {
+      "addresses": [
+        "0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494"
+      ],
+      "manifestVerified": true,
+      "objects": [
+        "0xbb4e2f4b6205c2e2a2db47aeb4f830796ec7c005f88537ee775986639bc442fe",
+        "0x96df0fce3c471489f4debaaa762cf960b3d97820bd1f3f025ff8190730e958c5",
+        "0xa3582097b4c57630046c0c49a88bfc6b202a3ec0a9db5597c31765f7563755a8",
+        "0x1568865ed9a0b5ec414220e8f79b3d04c77acc82358f6e5ae4635687392ffbef",
+        "0xf87a8acb8b81d14307894d12595541a73f19933f88e1326d5be349c7a6f7559c",
+        "0x62982dad27fb10bb314b3384d5de8d2ac2d72ab2dbeae5d801dbdb9efa816c80",
+        "0xab644b5fd11aa11e930d1c7bc903ef609a9feaf9ffe1b23532ad8441854fbfaf",
+        "0x4c8a2c72a22ae8da803a8519798d312c86e74a9e0d6ec0eec2bfcf7e4b3fef5e",
+        "0x1afe1cb83634f581606cc73c4487ddd8cc39a944b951283af23f7d69d5589478",
+        "0xaa0315f0748c1f24ddb2b45f7939cff40f7a8104af5ccbc4a1d32f870c0b4105",
+        "0x1fa7566f40f93cdbafd5a029a231e06664219444debb59beec2fe3f19ca08b7e",
+        "0x89b2add829cb6fcd017153fff428bc9faec4d06d643ecfc435af5b55a9e987f0",
+        "0x6ddfc6f9921e55998cbc2e68f78eba897981d79ac17f66c5277bc38954a2a3f8",
+        "0xcabedb8323898122fcc6d32e8b11930c7cd0e13202544ec83662148ca18cd306",
+        "0xed2b174f83a397ed865a32ed78ba3d647fe92f1666e4f153ccc68491b4570639",
+        "0xd294a8797718ce49c67a04eb3208134e13060194e62b42b749c2fda4a1bc2298",
+        "0x84235051c1c12e03a5bd8da0f93611a7489360e11376684f9597a941638c5722",
+        "0x5e0433cbaed2d96af70a77da913c16c8314fd6a144792834b8d793f72c19ffd6",
+        "0xf4ceb061a30e245233481025820229065714ae00e13ef1d4d693984bd6adca8a",
+        "0x9bfd06013163528734cf7b697adbc3ec25fcc160e8b12934b01c3e82f59e643a",
+        "0x321aa8363656c8367749d2bbf33a225f9881311d9b17def844af5d53a3250fb7",
+        "0x51e883ba7c0b566a26cbc8a94cd33eb0abd418a77cc1e60ad22fd9b1f29cd2ab",
+        "0xdaa46292632c3c4d8f31f23ea0f9b36a28ff3677e9684980e4438403a67a3d8f",
+        "0x639b5e433da31739e800cd085f356e64cae222966d0f1b11bd9dc76b322ff58b",
+        "0x6",
+        "0x5"
+      ]
+    },
+    "stamp": {
+      "color": "GREEN",
+      "counts": {
+        "exploitDigests": [
+          "Hp9jxKwB2ZibgLSXbyLs1K6vB4gnPUyvSFcDm6amtJXj",
+          "BbWEGvTbnLtVSC4AGj52L5BgfDmaAEfo4K3wbtYqLoQ",
+          "WVeDZpRgMRvnbZmSLy2G9oT4nbUKjpuWSS91b8yXdMZ",
+          "CiQSV5YCKumU2WX9YuRA3Ui5HXYYe3h2bHj8MM8qpWCi"
+        ],
+        "exploitSteps": 6,
+        "phaseFlipFlops": 0,
+        "phaseTransitions": 1,
+        "privilegedActions": 18,
+        "setupCheatcodes": 4,
+        "setupDependentActions": 18,
+        "setupExecutions": 4
+      },
+      "executionTiers": {
+        "assertedExploitSteps": 0,
+        "exploit": {
+          "asserted-sender-impersonation": 0,
+          "fresh-attacker-controlled": 1,
+          "permissionless-entry": 3,
+          "real-signed-tx": 0,
+          "unrecorded-legacy": 0
+        },
+        "greenEligibleExploitSteps": 4,
+        "highestExploitTier": "permissionless-entry",
+        "setup": {
+          "asserted-sender-impersonation": 4,
+          "fresh-attacker-controlled": 0,
+          "permissionless-entry": 0,
+          "real-signed-tx": 0,
+          "unrecorded-legacy": 0
+        }
+      },
+      "network": "mainnet",
+      "perTest": [
+        {
+          "provenance": {
+            "attached": true,
+            "complete": false,
+            "isolation": {
+              "achieved": false,
+              "available": false,
+              "reason": "snapshot/revert unavailable on attached fork (no owned engine): SuiForge: snapshot()/revert() require an owned engine (createFork without rpcUrl). In attach mode SuiForge does not own the fork process or its dataDir.",
+              "requested": true
+            },
+            "journalIndexRange": [
+              2,
+              2
+            ],
+            "journalSeqRange": null,
+            "reverted": false,
+            "snapshotId": null,
+            "taintIndexRange": [
+              0,
+              0
+            ],
+            "taintSeqRange": null,
+            "testId": "test-1",
+            "testName": "navi-liquidation-fence"
+          },
+          "stamp": {
+            "color": "YELLOW",
+            "counts": {
+              "exploitDigests": [],
+              "exploitSteps": 0,
+              "phaseFlipFlops": 0,
+              "phaseTransitions": 0,
+              "privilegedActions": 0,
+              "setupCheatcodes": 0,
+              "setupDependentActions": 0,
+              "setupExecutions": 0
+            },
+            "executionTiers": {
+              "assertedExploitSteps": 0,
+              "exploit": {
+                "asserted-sender-impersonation": 0,
+                "fresh-attacker-controlled": 0,
+                "permissionless-entry": 0,
+                "real-signed-tx": 0,
+                "unrecorded-legacy": 0
+              },
+              "greenEligibleExploitSteps": 0,
+              "highestExploitTier": null,
+              "setup": {
+                "asserted-sender-impersonation": 0,
+                "fresh-attacker-controlled": 0,
+                "permissionless-entry": 0,
+                "real-signed-tx": 0,
+                "unrecorded-legacy": 0
+              }
+            },
+            "network": "mainnet",
+            "phaseProvenance": {
+              "exploitTransitionCorroborated": false,
+              "flipFlopCount": 0,
+              "privilegedActions": [],
+              "setupDependent": {
+                "actions": [],
+                "cheatcodes": 0,
+                "executionDigests": [],
+                "executions": 0
+              },
+              "transitionCount": 0,
+              "transitions": []
+            },
+            "reasons": [
+              "no exploit-phase steps recorded — nothing is proven yet",
+              "attached to a fork this process did not boot — pre-attach state and any pre-attach cheatcodes are not in this run's journal, so the starting state is unproven; rerun on an owned fork for a GREEN-eligible stamp",
+              "per-test provenance for navi-liquidation-fence cannot be verified (provenance capture was incomplete (journal/taint identity changed mid-test)) — slice stamp is not GREEN-eligible"
+            ],
+            "scope": "per-test",
+            "summary": "mainnet fork — real path, but setup cheatcodes/stale pin/validator-system read — amounts/timing may differ; re-pin + rerun"
+          },
+          "testId": "test-1",
+          "testName": "navi-liquidation-fence"
+        }
+      ],
+      "phaseProvenance": {
+        "exploitTransitionCorroborated": true,
+        "flipFlopCount": 0,
+        "privilegedActions": [
+          {
+            "detail": "deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0xc72191041193976189b4ac1b96...",
+            "digest": "3Bib7adZxHPa7j6qmkhova3FHuWYYrjT7KytbnAqNJAs",
+            "grade": "setup-yellow",
+            "kind": "deal",
+            "phase": "setup",
+            "seq": 3,
+            "source": "taint",
+            "timelinePhase": "setup"
+          },
+          {
+            "detail": "deal 15000000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0xc72191041193976189b4ac1...",
+            "digest": "FMHhaLpwActt16q9cVzZEPT9qQ9pbSiirRJ2zLpJRMbW",
+            "grade": "setup-yellow",
+            "kind": "deal",
+            "phase": "setup",
+            "seq": 7,
+            "source": "taint",
+            "timelinePhase": "setup"
+          },
+          {
+            "detail": "deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x2ac234000af2239768bade6881...",
+            "digest": "6BRodNgDKfbsrDxGQBY86JQbzkgjqQBHDTQWLcJpmYVd",
+            "grade": "setup-yellow",
+            "kind": "deal",
+            "phase": "setup",
+            "seq": 10,
+            "source": "taint",
+            "timelinePhase": "setup"
+          },
+          {
+            "detail": "deal 12000000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x2ac234000af2239768bade6...",
+            "digest": "GPcRyDKmUkU5nh6huJ5W876pJ6MzacE2rBDsdD6gWJkQ",
+            "grade": "setup-yellow",
+            "kind": "deal",
+            "phase": "setup",
+            "seq": 14,
+            "source": "taint",
+            "timelinePhase": "setup"
+          },
+          {
+            "detail": "validator-read: execute touches input object 0x5 (SuiSystemState)",
+            "digest": null,
+            "grade": "exploit-yellow",
+            "kind": "validator-read",
+            "phase": "exploit",
+            "seq": 22,
+            "source": "taint",
+            "timelinePhase": "exploit"
+          },
+          {
+            "detail": "validator-read: execute touches input object 0x5 (SuiSystemState)",
+            "digest": null,
+            "grade": "exploit-yellow",
+            "kind": "validator-read",
+            "phase": "exploit",
+            "seq": 25,
+            "source": "taint",
+            "timelinePhase": "exploit"
+          },
+          {
+            "detail": "sender=0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 impersonated=true tier=asserted-sender-impe...",
+            "digest": "3Bib7adZxHPa7j6qmkhova3FHuWYYrjT7KytbnAqNJAs",
+            "grade": "setup-yellow",
+            "kind": "impersonate",
+            "phase": "setup",
+            "seq": 2,
+            "source": "journal",
+            "timelinePhase": "setup"
+          },
+          {
+            "detail": "deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0xc72191041193976189b4ac1b96...",
+            "digest": "3Bib7adZxHPa7j6qmkhova3FHuWYYrjT7KytbnAqNJAs",
+            "grade": "setup-yellow",
+            "kind": "deal",
+            "phase": "setup",
+            "seq": 4,
+            "source": "journal",
+            "timelinePhase": "setup"
+          },
+          {
+            "detail": "ephemeral 0xc72191041193976189b4ac1b96a67b7fd6ade1e6c2f811e2bb52bc480136ca13 funded from whale 0x3da9008becbe94a0e1e2...",
+            "digest": null,
+            "grade": "setup-yellow",
+            "kind": "deal",
+            "phase": "setup",
+            "seq": 5,
+            "source": "journal",
+            "timelinePhase": "setup"
+          },
+          {
+            "detail": "sender=0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 impersonated=true tier=asserted-sender-impe...",
+            "digest": "FMHhaLpwActt16q9cVzZEPT9qQ9pbSiirRJ2zLpJRMbW",
+            "grade": "setup-yellow",
+            "kind": "impersonate",
+            "phase": "setup",
+            "seq": 6,
+            "source": "journal",
+            "timelinePhase": "setup"
+          },
+          {
+            "detail": "deal 15000000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0xc72191041193976189b4ac1...",
+            "digest": "FMHhaLpwActt16q9cVzZEPT9qQ9pbSiirRJ2zLpJRMbW",
+            "grade": "setup-yellow",
+            "kind": "deal",
+            "phase": "setup",
+            "seq": 8,
+            "source": "journal",
+            "timelinePhase": "setup"
+          },
+          {
+            "detail": "sender=0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 impersonated=true tier=asserted-sender-impe...",
+            "digest": "6BRodNgDKfbsrDxGQBY86JQbzkgjqQBHDTQWLcJpmYVd",
+            "grade": "setup-yellow",
+            "kind": "impersonate",
+            "phase": "setup",
+            "seq": 9,
+            "source": "journal",
+            "timelinePhase": "setup"
+          },
+          {
+            "detail": "deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x2ac234000af2239768bade6881...",
+            "digest": "6BRodNgDKfbsrDxGQBY86JQbzkgjqQBHDTQWLcJpmYVd",
+            "grade": "setup-yellow",
+            "kind": "deal",
+            "phase": "setup",
+            "seq": 11,
+            "source": "journal",
+            "timelinePhase": "setup"
+          },
+          {
+            "detail": "ephemeral 0x2ac234000af2239768bade6881f301c475c45600da1f0015ca0f12ce5730f1d3 funded from whale 0x3da9008becbe94a0e1e2...",
+            "digest": null,
+            "grade": "setup-yellow",
+            "kind": "deal",
+            "phase": "setup",
+            "seq": 12,
+            "source": "journal",
+            "timelinePhase": "setup"
+          },
+          {
+            "detail": "sender=0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 impersonated=true tier=asserted-sender-impe...",
+            "digest": "GPcRyDKmUkU5nh6huJ5W876pJ6MzacE2rBDsdD6gWJkQ",
+            "grade": "setup-yellow",
+            "kind": "impersonate",
+            "phase": "setup",
+            "seq": 13,
+            "source": "journal",
+            "timelinePhase": "setup"
+          },
+          {
+            "detail": "deal 12000000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x2ac234000af2239768bade6...",
+            "digest": "GPcRyDKmUkU5nh6huJ5W876pJ6MzacE2rBDsdD6gWJkQ",
+            "grade": "setup-yellow",
+            "kind": "deal",
+            "phase": "setup",
+            "seq": 15,
+            "source": "journal",
+            "timelinePhase": "setup"
+          },
+          {
+            "detail": "sender=0xc72191041193976189b4ac1b96a67b7fd6ade1e6c2f811e2bb52bc480136ca13 impersonated=false tier=permissionless-entr...",
+            "digest": "WVeDZpRgMRvnbZmSLy2G9oT4nbUKjpuWSS91b8yXdMZ",
+            "grade": "exploit-yellow",
+            "kind": "validator-read",
+            "phase": "exploit",
+            "seq": 23,
+            "source": "journal",
+            "timelinePhase": "exploit"
+          },
+          {
+            "detail": "sender=0x2ac234000af2239768bade6881f301c475c45600da1f0015ca0f12ce5730f1d3 impersonated=false tier=fresh-attacker-cont...",
+            "digest": "CiQSV5YCKumU2WX9YuRA3Ui5HXYYe3h2bHj8MM8qpWCi",
+            "grade": "exploit-yellow",
+            "kind": "validator-read",
+            "phase": "exploit",
+            "seq": 26,
+            "source": "journal",
+            "timelinePhase": "exploit"
+          }
+        ],
+        "setupDependent": {
+          "actions": [
+            {
+              "detail": "deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0xc72191041193976189b4ac1b96...",
+              "digest": "3Bib7adZxHPa7j6qmkhova3FHuWYYrjT7KytbnAqNJAs",
+              "grade": "setup-yellow",
+              "kind": "deal",
+              "phase": "setup",
+              "seq": 3,
+              "source": "taint",
+              "timelinePhase": "setup"
+            },
+            {
+              "detail": "deal 15000000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0xc72191041193976189b4ac1...",
+              "digest": "FMHhaLpwActt16q9cVzZEPT9qQ9pbSiirRJ2zLpJRMbW",
+              "grade": "setup-yellow",
+              "kind": "deal",
+              "phase": "setup",
+              "seq": 7,
+              "source": "taint",
+              "timelinePhase": "setup"
+            },
+            {
+              "detail": "deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x2ac234000af2239768bade6881...",
+              "digest": "6BRodNgDKfbsrDxGQBY86JQbzkgjqQBHDTQWLcJpmYVd",
+              "grade": "setup-yellow",
+              "kind": "deal",
+              "phase": "setup",
+              "seq": 10,
+              "source": "taint",
+              "timelinePhase": "setup"
+            },
+            {
+              "detail": "deal 12000000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x2ac234000af2239768bade6...",
+              "digest": "GPcRyDKmUkU5nh6huJ5W876pJ6MzacE2rBDsdD6gWJkQ",
+              "grade": "setup-yellow",
+              "kind": "deal",
+              "phase": "setup",
+              "seq": 14,
+              "source": "taint",
+              "timelinePhase": "setup"
+            },
+            {
+              "detail": "sender=0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 impersonated=true tier=asserted-sender-impe...",
+              "digest": "3Bib7adZxHPa7j6qmkhova3FHuWYYrjT7KytbnAqNJAs",
+              "grade": "setup-yellow",
+              "kind": "impersonate",
+              "phase": "setup",
+              "seq": 2,
+              "source": "journal",
+              "timelinePhase": "setup"
+            },
+            {
+              "detail": "deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0xc72191041193976189b4ac1b96...",
+              "digest": "3Bib7adZxHPa7j6qmkhova3FHuWYYrjT7KytbnAqNJAs",
+              "grade": "setup-yellow",
+              "kind": "deal",
+              "phase": "setup",
+              "seq": 4,
+              "source": "journal",
+              "timelinePhase": "setup"
+            },
+            {
+              "detail": "ephemeral 0xc72191041193976189b4ac1b96a67b7fd6ade1e6c2f811e2bb52bc480136ca13 funded from whale 0x3da9008becbe94a0e1e2...",
+              "digest": null,
+              "grade": "setup-yellow",
+              "kind": "deal",
+              "phase": "setup",
+              "seq": 5,
+              "source": "journal",
+              "timelinePhase": "setup"
+            },
+            {
+              "detail": "sender=0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 impersonated=true tier=asserted-sender-impe...",
+              "digest": "FMHhaLpwActt16q9cVzZEPT9qQ9pbSiirRJ2zLpJRMbW",
+              "grade": "setup-yellow",
+              "kind": "impersonate",
+              "phase": "setup",
+              "seq": 6,
+              "source": "journal",
+              "timelinePhase": "setup"
+            },
+            {
+              "detail": "deal 15000000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0xc72191041193976189b4ac1...",
+              "digest": "FMHhaLpwActt16q9cVzZEPT9qQ9pbSiirRJ2zLpJRMbW",
+              "grade": "setup-yellow",
+              "kind": "deal",
+              "phase": "setup",
+              "seq": 8,
+              "source": "journal",
+              "timelinePhase": "setup"
+            },
+            {
+              "detail": "sender=0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 impersonated=true tier=asserted-sender-impe...",
+              "digest": "6BRodNgDKfbsrDxGQBY86JQbzkgjqQBHDTQWLcJpmYVd",
+              "grade": "setup-yellow",
+              "kind": "impersonate",
+              "phase": "setup",
+              "seq": 9,
+              "source": "journal",
+              "timelinePhase": "setup"
+            },
+            {
+              "detail": "deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x2ac234000af2239768bade6881...",
+              "digest": "6BRodNgDKfbsrDxGQBY86JQbzkgjqQBHDTQWLcJpmYVd",
+              "grade": "setup-yellow",
+              "kind": "deal",
+              "phase": "setup",
+              "seq": 11,
+              "source": "journal",
+              "timelinePhase": "setup"
+            },
+            {
+              "detail": "ephemeral 0x2ac234000af2239768bade6881f301c475c45600da1f0015ca0f12ce5730f1d3 funded from whale 0x3da9008becbe94a0e1e2...",
+              "digest": null,
+              "grade": "setup-yellow",
+              "kind": "deal",
+              "phase": "setup",
+              "seq": 12,
+              "source": "journal",
+              "timelinePhase": "setup"
+            },
+            {
+              "detail": "sender=0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 impersonated=true tier=asserted-sender-impe...",
+              "digest": "GPcRyDKmUkU5nh6huJ5W876pJ6MzacE2rBDsdD6gWJkQ",
+              "grade": "setup-yellow",
+              "kind": "impersonate",
+              "phase": "setup",
+              "seq": 13,
+              "source": "journal",
+              "timelinePhase": "setup"
+            },
+            {
+              "detail": "deal 12000000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x2ac234000af2239768bade6...",
+              "digest": "GPcRyDKmUkU5nh6huJ5W876pJ6MzacE2rBDsdD6gWJkQ",
+              "grade": "setup-yellow",
+              "kind": "deal",
+              "phase": "setup",
+              "seq": 15,
+              "source": "journal",
+              "timelinePhase": "setup"
+            }
+          ],
+          "cheatcodes": 4,
+          "executionDigests": [
+            "3Bib7adZxHPa7j6qmkhova3FHuWYYrjT7KytbnAqNJAs",
+            "FMHhaLpwActt16q9cVzZEPT9qQ9pbSiirRJ2zLpJRMbW",
+            "6BRodNgDKfbsrDxGQBY86JQbzkgjqQBHDTQWLcJpmYVd",
+            "GPcRyDKmUkU5nh6huJ5W876pJ6MzacE2rBDsdD6gWJkQ"
+          ],
+          "executions": 4
+        },
+        "transitionCount": 1,
+        "transitions": [
+          {
+            "at": "2026-12-12T07:47:37.221Z",
+            "from": "setup",
+            "seq": 16,
+            "to": "exploit"
+          }
+        ]
+      },
+      "reasons": [
+        "per-test provenance cannot be fully verified (navi-liquidation-fence: provenance capture was incomplete...) — aggregate is not GREEN-eligible",
+        "setup-phase deal — setup deal was a real whale-funded transfer (funds real, sender consent manufactured by impersonation) — amounts may differ from what an attacker can obtain (deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0xc72191041193976189b4ac1b96...) (×4)",
+        "exploit-phase validator-read — validator/system state read inside exploit — canonical protocols pass 0x5 permissionlessly, but fork validator set is fictional so staking rates/rewards/amounts may differ; re-pin + rerun (validator-read: execute touches input object 0x5 (SuiSystemState)) (×2)",
+        "attached to a fork this process did not boot — pre-attach state and any pre-attach cheatcodes are not in this run's journal, so the starting state is unproven; rerun on an owned fork for a GREEN-eligible stamp"
+      ],
+      "scope": "aggregate",
+      "summary": "mainnet fork — real path, but setup cheatcodes/stale pin/validator-system read — amounts/timing may differ; re-pin + rerun; phase provenance: 1 transition(s), 0 flip-flop(s); setup-dependent evidence: 4 setup cheatcode(s), 4 setup execution(s) (separated from exploit evidence)"
+    },
+    "suiforgeVersion": "0.1.4",
+    "taint": [
+      {
+        "at": "2026-12-12T07:47:33.006Z",
+        "detail": "deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0xc72191041193976189b4ac1b96a67b7fd6ade1e6c2f811e2bb52bc480136ca13 digest=3Bib7adZxHPa7j6qmkhova3FHuWYYrjT7KytbnAqNJAs",
+        "kind": "deal",
+        "phase": "setup",
+        "phaseSeq": -1,
+        "seq": 3,
+        "strategy": "whale-transfer"
+      },
+      {
+        "at": "2026-12-12T07:47:34.394Z",
+        "detail": "deal 15000000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0xc72191041193976189b4ac1b96a67b7fd6ade1e6c2f811e2bb52bc480136ca13 digest=FMHhaLpwActt16q9cVzZEPT9qQ9pbSiirRJ2zLpJRMbW",
+        "kind": "deal",
+        "phase": "setup",
+        "phaseSeq": -1,
+        "seq": 7,
+        "strategy": "whale-transfer"
+      },
+      {
+        "at": "2026-12-12T07:47:35.793Z",
+        "detail": "deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x2ac234000af2239768bade6881f301c475c45600da1f0015ca0f12ce5730f1d3 digest=6BRodNgDKfbsrDxGQBY86JQbzkgjqQBHDTQWLcJpmYVd",
+        "kind": "deal",
+        "phase": "setup",
+        "phaseSeq": -1,
+        "seq": 10,
+        "strategy": "whale-transfer"
+      },
+      {
+        "at": "2026-12-12T07:47:37.221Z",
+        "detail": "deal 12000000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x2ac234000af2239768bade6881f301c475c45600da1f0015ca0f12ce5730f1d3 digest=GPcRyDKmUkU5nh6huJ5W876pJ6MzacE2rBDsdD6gWJkQ",
+        "kind": "deal",
+        "phase": "setup",
+        "phaseSeq": -1,
+        "seq": 14,
+        "strategy": "whale-transfer"
+      },
+      {
+        "at": "2026-12-12T07:48:00.955Z",
+        "detail": "validator-read: execute touches input object 0x5 (SuiSystemState)",
+        "kind": "validator-read",
+        "phase": "exploit",
+        "phaseSeq": 16,
+        "seq": 22
+      },
+      {
+        "at": "2026-12-12T07:48:10.271Z",
+        "detail": "validator-read: execute touches input object 0x5 (SuiSystemState)",
+        "kind": "validator-read",
+        "phase": "exploit",
+        "phaseSeq": 16,
+        "seq": 25
+      }
+    ],
+    "tests": [
+      {
+        "detail": "WARNING: isolation requested but snapshot/revert unavailable on attached fork (no owned engine): SuiForge: snapshot()/revert() require an owned engine (createFork without rpcUrl). In attach mode SuiForge does not own the fork process or its dataDir.; test ran WITHOUT isolation — state may leak into later tests and pre-attach state is not in this run's journal",
+        "durationMs": 42815,
+        "gasUsed": 27985312,
+        "name": "navi-liquidation-fence",
+        "ok": true,
+        "provenance": {
+          "attached": true,
+          "complete": false,
+          "isolation": {
+            "achieved": false,
+            "available": false,
+            "reason": "snapshot/revert unavailable on attached fork (no owned engine): SuiForge: snapshot()/revert() require an owned engine (createFork without rpcUrl). In attach mode SuiForge does not own the fork process or its dataDir.",
+            "requested": true
+          },
+          "journalIndexRange": [
+            2,
+            2
+          ],
+          "journalSeqRange": null,
+          "reverted": false,
+          "snapshotId": null,
+          "taintIndexRange": [
+            0,
+            0
+          ],
+          "taintSeqRange": null,
+          "testId": "test-1",
+          "testName": "navi-liquidation-fence"
+        },
+        "stamp": {
+          "color": "YELLOW",
+          "counts": {
+            "exploitDigests": [],
+            "exploitSteps": 0,
+            "phaseFlipFlops": 0,
+            "phaseTransitions": 0,
+            "privilegedActions": 0,
+            "setupCheatcodes": 0,
+            "setupDependentActions": 0,
+            "setupExecutions": 0
+          },
+          "executionTiers": {
+            "assertedExploitSteps": 0,
+            "exploit": {
+              "asserted-sender-impersonation": 0,
+              "fresh-attacker-controlled": 0,
+              "permissionless-entry": 0,
+              "real-signed-tx": 0,
+              "unrecorded-legacy": 0
+            },
+            "greenEligibleExploitSteps": 0,
+            "highestExploitTier": null,
+            "setup": {
+              "asserted-sender-impersonation": 0,
+              "fresh-attacker-controlled": 0,
+              "permissionless-entry": 0,
+              "real-signed-tx": 0,
+              "unrecorded-legacy": 0
+            }
+          },
+          "network": "mainnet",
+          "phaseProvenance": {
+            "exploitTransitionCorroborated": false,
+            "flipFlopCount": 0,
+            "privilegedActions": [],
+            "setupDependent": {
+              "actions": [],
+              "cheatcodes": 0,
+              "executionDigests": [],
+              "executions": 0
+            },
+            "transitionCount": 0,
+            "transitions": []
+          },
+          "reasons": [
+            "no exploit-phase steps recorded — nothing is proven yet",
+            "attached to a fork this process did not boot — pre-attach state and any pre-attach cheatcodes are not in this run's journal, so the starting state is unproven; rerun on an owned fork for a GREEN-eligible stamp",
+            "per-test provenance for navi-liquidation-fence cannot be verified (provenance capture was incomplete (journal/taint identity changed mid-test)) — slice stamp is not GREEN-eligible"
+          ],
+          "scope": "per-test",
+          "summary": "mainnet fork — real path, but setup cheatcodes/stale pin/validator-system read — amounts/timing may differ; re-pin + rerun"
+        },
+        "warning": "isolation requested but snapshot/revert unavailable on attached fork (no owned engine): SuiForge: snapshot()/revert() require an owned engine (createFork without rpcUrl). In attach mode SuiForge does not own the fork process or its dataDir.; test ran WITHOUT isolation — state may leak into later tests and pre-attach state is not in this run's journal"
+      }
+    ],
+    "transactions": [
+      {
+        "digest": "3Bib7adZxHPa7j6qmkhova3FHuWYYrjT7KytbnAqNJAs",
+        "journalIndex": 2,
+        "txBytesHash": null
+      },
+      {
+        "digest": "3Bib7adZxHPa7j6qmkhova3FHuWYYrjT7KytbnAqNJAs",
+        "journalIndex": 3,
+        "txBytesHash": null
+      },
+      {
+        "digest": "FMHhaLpwActt16q9cVzZEPT9qQ9pbSiirRJ2zLpJRMbW",
+        "journalIndex": 5,
+        "txBytesHash": null
+      },
+      {
+        "digest": "FMHhaLpwActt16q9cVzZEPT9qQ9pbSiirRJ2zLpJRMbW",
+        "journalIndex": 6,
+        "txBytesHash": null
+      },
+      {
+        "digest": "6BRodNgDKfbsrDxGQBY86JQbzkgjqQBHDTQWLcJpmYVd",
+        "journalIndex": 7,
+        "txBytesHash": null
+      },
+      {
+        "digest": "6BRodNgDKfbsrDxGQBY86JQbzkgjqQBHDTQWLcJpmYVd",
+        "journalIndex": 8,
+        "txBytesHash": null
+      },
+      {
+        "digest": "GPcRyDKmUkU5nh6huJ5W876pJ6MzacE2rBDsdD6gWJkQ",
+        "journalIndex": 10,
+        "txBytesHash": null
+      },
+      {
+        "digest": "GPcRyDKmUkU5nh6huJ5W876pJ6MzacE2rBDsdD6gWJkQ",
+        "journalIndex": 11,
+        "txBytesHash": null
+      },
+      {
+        "digest": "Hp9jxKwB2ZibgLSXbyLs1K6vB4gnPUyvSFcDm6amtJXj",
+        "journalIndex": 14,
+        "txBytesHash": null
+      },
+      {
+        "digest": "BbWEGvTbnLtVSC4AGj52L5BgfDmaAEfo4K3wbtYqLoQ",
+        "journalIndex": 16,
+        "txBytesHash": null
+      },
+      {
+        "digest": "WVeDZpRgMRvnbZmSLy2G9oT4nbUKjpuWSS91b8yXdMZ",
+        "journalIndex": 18,
+        "txBytesHash": null
+      },
+      {
+        "digest": "CiQSV5YCKumU2WX9YuRA3Ui5HXYYe3h2bHj8MM8qpWCi",
+        "journalIndex": 20,
+        "txBytesHash": null
+      }
+    ]
+  },
+  "signature": {
+    "algorithm": "ed25519",
+    "fingerprint": "cafc86687dc876222c34bdec1fb4ba616c0135be257965372abfad852b88b3a2",
+    "publicKey": "MCowBQYDK2VwAyEAknCDq8O/3LsIXy0n4FokyqGW9smD0FkXlfk4eMZUqi4=",
+    "publicKeyEncoding": "spki-der-base64",
+    "signature": "Mssf8H0x+DnuXJE3Bfuv5NGn+moAVi81E0eejDXKoReDFVeDDvXRoQCWx9fa8czmC6RyiQdv0QK6JsOutoOBDg==",
+    "signedAt": "2026-12-12T07:48:20.203Z",
+    "version": 1
+  },
+  "version": 1
+}
