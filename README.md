@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/kaveyjoe/SuiForge/main/assets/logo.png" alt="SuiForge — anvil and droplet logo" width="340" />
+<img src="https://raw.githubusercontent.com/suizero/SuiForge/main/assets/logo.png" alt="SuiForge — anvil and droplet logo" width="340" />
 
 # SuiForge
 
@@ -11,7 +11,7 @@
 *Open-source developer infrastructure*
 
 [![npm version](https://img.shields.io/npm/v/suiforge.svg)](https://www.npmjs.com/package/suiforge)
-[![GitHub release](https://img.shields.io/github/v/release/kaveyjoe/SuiForge)](https://github.com/kaveyjoe/SuiForge/releases)
+[![GitHub release](https://img.shields.io/github/v/release/suizero/SuiForge)](https://github.com/suizero/SuiForge/releases)
 [![npm downloads](https://img.shields.io/npm/dm/suiforge.svg)](https://www.npmjs.com/package/suiforge)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](package.json)
@@ -171,7 +171,7 @@ npx suiforge --version
 From source instead:
 
 ```bash
-git clone https://github.com/kaveyjoe/SuiForge.git
+git clone https://github.com/suizero/SuiForge.git
 cd SuiForge
 npm install
 npm run build
