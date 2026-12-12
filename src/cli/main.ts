@@ -69,7 +69,7 @@ import {
   SafeWriteError,
 } from '../fs/safe-write.js';
 
-export const VERSION = '0.1.3';
+export const VERSION = '0.1.4';
 
 export const FIDELITY_BANNER =
   'Exact state, exact execution — not exact network, time, randomness, or economics.';
