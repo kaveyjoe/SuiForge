@@ -103,7 +103,7 @@ interface Ctx {
   env: NodeJS.ProcessEnv;
 }
 
-const USAGE = `SuiForge ${VERSION} — The Sui Mainnet Testing Framework
+const USAGE = `SuiForge ${VERSION} — The Sui Mainnet & Testnet Fork Testing Framework
 Fork. Execute. Simulate. Verify.
 ${FIDELITY_BANNER}
 
