@@ -1,6 +1,6 @@
 # SuiForge SDK reference
 
-Every public export of the `suiforge` package (0.1.4), grounded in `src/` and
+Every public export of the `suiforge` package (0.1.5), grounded in `src/` and
 the `exports` map in `package.json`. Node ≥20 (Node 24 targeted; `.fork.ts`
 tests need its type stripping). The only runtime dependency is
 `@mysten/sui` 1.45.2.
@@ -25,6 +25,8 @@ reference. CLI: [cli-reference.md](cli-reference.md). Config file:
 | `suiforge/oracle` | `src/oracle/index.ts` | Oracle staleness detection and refresh planning |
 | `suiforge/engine` | `src/engine/index.ts` (+ `autoseed.ts`, `seed-guard.ts`, `health.ts`) | Engine process manager, binary discovery/pull, seed helpers |
 | `suiforge/report` | `src/report/index.ts` | Run-record validation/write/read and Markdown report generation |
+| `suiforge/exploit` | `src/exploit/index.ts` | Wave 11 (0.1.5): liquidation boundary finder, oracle-manipulation records, cross-object diff/invariants, reproducible scenarios, invariant framework, PTB fuzzer, ownership checks, shared-object contention modelling |
+| `suiforge/evidence` | `src/evidence/index.ts` | Wave 11 (0.1.5): content-addressed Ed25519-signed evidence bundles + offline verification (`suiforge verify`) |
 
 There are no other public entry points. The CLI internals (`src/cli/` — including `validateConfig`
 and `CONFIG_SCHEMA`), and the trace formatter (`src/cli/trace.ts`) are **not**

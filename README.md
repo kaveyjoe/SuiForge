@@ -14,7 +14,7 @@
 [![GitHub release](https://img.shields.io/github/v/release/suizero/SuiForge)](https://github.com/suizero/SuiForge/releases)
 [![npm downloads](https://img.shields.io/npm/dm/suiforge.svg)](https://www.npmjs.com/package/suiforge)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](package.json)
+[![Node](https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg)](package.json)
 [![ESM](https://img.shields.io/badge/module-ESM-blue.svg)](package.json)
 
 **Real mainnet and testnet state at a pinned checkpoint.
@@ -34,7 +34,7 @@ mainnet (see
 npm install -D suiforge
 ```
 
-*By [SuiZero](https://suizero.xyz).*
+*SuiForge by [SuiZero](https://suizero.xyz).*
 
 </div>
 
@@ -60,6 +60,8 @@ an execution-and-state fork, not a network fork. In this project,
 - [Install](#install)
 - [Quickstart](#quickstart)
 - [Writing a fork PoC](#writing-a-fork-poc)
+- [Exploit reproduction](#exploit-reproduction)
+- [Security evidence](#security-evidence)
 - [Cheatcodes](#cheatcodes)
 - [The mainnet-equivalence stamp](#the-mainnet-equivalence-stamp)
 - [Architecture](#architecture)
@@ -160,7 +162,7 @@ npx suiforge --version
 
 | Requirement | Detail |
 |---|---|
-| Node.js | ≥ 20 (24 recommended), ESM only |
+| Node.js | ≥ 22 (24 recommended), ESM only |
 | Network | Required on first run (engine pull, lazy state fetch) |
 | Docker | Not required — the engine is pulled over the registry API and sha256-verified |
 | Platform | Linux x86-64 or arm64 for the pulled engine. On macOS, use a Linux VM/CI or a native build via `SUIFORGE_ENGINE`; `suiforge doctor` flags this |
@@ -280,6 +282,56 @@ hostile-token coin).
 > `sui client publish` and never touches your real `Published.toml` —
 > the Sui CLI believes the fork *is* mainnet and can overwrite your
 > `[mainnet]` entry. Never point real keys at a fork.
+
+## Exploit reproduction
+
+A finding counts when it is demonstrated, not asserted. `suiforge/exploit`
+(0.1.5) mechanises the demonstration against locally forked Sui mainnet
+state at a pinned checkpoint:
+
+- **Liquidation boundaries** — `findLiquidationBoundary` brackets
+  last-safe / first-liquidatable against the protocol's own predicate,
+  with per-probe evidence and monotonicity checks. Demonstrated on Navi
+  (pin 355078000: last-safe 2.999 SUI / first-liquidatable 3.000 SUI debt
+  vs 4 SUI collateral). Liquidation *execution* is fenced, not faked:
+  boundary proven, execution unreachable honestly at current pins
+  (Navi 15s price validity vs interest-decay timescale).
+- **Oracle manipulation records** — price/staleness/confidence changes
+  recorded with before/after values and taint caps (setup YELLOW,
+  exploit RED). An override is manufactured state; it proves payout
+  logic given that price, not that an attacker can produce it.
+- **Flash-loan execution** — protocol-agnostic borrow → logic → repay
+  PTB composition with repayment/fee/profit accounting. Demonstrated
+  against the real Scallop lender on fork (pin 355078000: 10 SUI exact,
+  fee 0 MIST at pin, under-repay by 1 MIST aborts atomically, YELLOW).
+- **Cross-object transitions, invariants, reproducible scenarios** —
+  watched-set diffs, per-step invariant checks with minimal reproducing
+  sequences, and declarative scenarios that replay deterministically.
+- **PTB fuzzing, ownership checks, shared-object contention** — seeded
+  structured PTB mutation with shrinking; owner/capability/shared
+  classification and unauthorized-mutation harness; interleaving explorer
+  for order-sensitive outcomes (sequential ordering model, not consensus).
+
+See the [exploit reproduction guide](docs/exploit-reproduction.md).
+
+## Security evidence
+
+`suiforge/evidence` (0.1.5) seals a run into a content-addressed,
+Ed25519-signed evidence bundle: hash-chained provenance journal, engine
+identity (sui-fork version, binary SHA-256, pin trust), and reproducible
+inputs (checkpoint pin, config, seeds, transaction digests). Verify
+offline, independently:
+
+```sh
+suiforge verify <bundle.json>
+```
+
+The stamp is recomputed from the bundle's own journal — labels alone
+never make GREEN, and any tampered journal, input, engine identity, or
+stamp fails verification. Tamper-evidence is relative to a pinned bundle
+id / signer fingerprint: it proves the bundle was not altered after
+sealing, not that the run happened. See
+[security evidence](docs/security-evidence.md).
 
 ---
 
