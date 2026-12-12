@@ -1,0 +1,94 @@
+SuiForge Wave 11C track D — liquidation execution: on-chain verification
+By SuiZero. Endpoint https://graphql.mainnet.sui.io/graphql, 2026-12-12 ~06:53-07:00 UTC.
+Nothing guessed: every id/signature below read live; fork pin 355050000 (epoch 1339)
+is the Wave 11B boundary pin, reused for comparability.
+
+NAVI ENTRYPOINT (from Wave 11B graphql-verification.txt, re-confirmed by use):
+incentive_v3::entry_liquidation_v2 entry=true PUBLIC, pkg
+0xb3e30ea20b048e468ec403bce5ae63769d7b3b3ff81dbed8e4a813167bbc0089
+params: &Clock, &PriceOracle, &mut Storage, u8 debtAsset, &mut Pool<$0 debt>,
+Coin<$0>, u8 collateralAsset, &mut Pool<$1 collateral>, address user,
+u64 amount, &mut incentive_v2::Incentive, &mut incentive_v3::Incentive,
+&mut SuiSystemState (0x5), &mut TxContext
+Same-asset variant incentive_v3::liquidation_same_asset_v2 requires
+&storage::OwnerCap (privileged) — not permissionless, not used.
+
+ORACLE (the Wave 11B fence: USDC price stale / refresh objects unseeded):
+PriceOracle 0x1568865ed9a0b5ec414220e8f79b3d04c77acc82358f6e5ae4635687392ffbef
+  update_interval=15000ms, price_oracles table
+  0xc0601facd3b98d1e82905e660bf9f5998097dedcf86ed802cf485865e3e3667c size 40
+OracleConfig 0x1afe1cb83634f581606cc73c4487ddd8cc39a944b951283af23f7d69d5589478
+  vec_feeds[0]=0x2cab9b151ca1721624b09b421cc57d0bb26a1feb5da1f821492204b098ec35c9 (SUI)
+  vec_feeds[10]=0xe120611435395f144b4bcc4466a00b6b26d7a27318f96e148648852a9dd6b31c (USDC)
+  feeds table 0xce158622de9c229a6bd3e61ccd50555b03c2b7e9bafa00c3121361e505e3d0e3 size 40
+Price DFs (address dynamicFields of price table):
+  asset 0  0xcabedb8323898122fcc6d32e8b11930c7cd0e13202544ec83662148ca18cd306
+           value 586486180 decimal 9 ($0.586486180) at query time
+  asset 10 0xed2b174f83a397ed865a32ed78ba3d647fe92f1666e4f153ccc68491b4570639
+           value 999906 decimal 6 ($0.999906) at query time
+PriceFeed DFs (address dynamicFields of feeds table):
+  SUI feed  df 0xd294a8797718ce49c67a04eb3208134e13060194e62b42b749c2fda4a1bc2298
+    oracle_id 0, coin_type 0x2::sui::SUI, max_timestamp_diff 60000,
+    primary PythOracleProvider, secondary SupraOracleProvider,
+    provider-config table 0x04fc9f7c2bbb5536276f23f68e2e6a88286aa0ca2616a0bb314584c6b5f73438
+  USDC feed df 0x84235051c1c12e03a5bd8da0f93611a7489360e11376684f9597a941638c5722
+    oracle_id 10, coin_type dba34672...::usdc::USDC, max_timestamp_diff 60000,
+    primary Pyth, secondary Supra,
+    provider-config table 0x2476767fabe03d83d44a4f7fd82dff5180a913771c28377fe3fcbf12f6622a48
+Provider configs (dynamicFields of each table):
+  USDC Pyth  df 0x9bfd06013163528734cf7b697adbc3ec25fcc160e8b12934b01c3e82f59e643a
+    pair_id base64 6qAgxhzEeXEoE0Yc4VOJSpamwAsh7Qz8J5jR+anpyUo=
+    = eaa020c61cc479712813461ce153894a96a6c00b21ed0cfc2798d1f9a9e9c94a
+  USDC Supra df 0x321aa8363656c8367749d2bbf33a225f9881311d9b17def844af5d53a3250fb7 pair 47
+  SUI Pyth   df 0x5e0433cbaed2d96af70a77da913c16c8314fd6a144792834b8d793f72c19ffd6
+    pair_id I9cxURP1sdO6eoNgTES5TXn0/Wmvd/gE/H+SCm3GV0Q=
+  SUI Supra  df 0xf4ceb061a30e245233481025820229065714ae00e13ef1d4d693984bd6adca8a pair 90
+oracle_pro pkg 0xaadae8013396f705a170d758854f348ac2be137cdbeb96e44e92bc52d9f739b5
+  update_single_price_v3(&Clock,&mut OracleConfig,&mut PriceOracle,
+    &SupraSValueFeed::OracleHolder,&price_info::PriceInfoObject (0x55300367...),
+    &aggregator::Aggregator,address feed) PUBLIC
+Real mainnet refresh tx 3KphA8B81mzevvc79JZAKmhp5GK7woSGb1moh7iHcc8Y
+  (recent tx affecting USDC Price DF): update_single_price_v3 called for
+  SUI feed with PriceInfoObject 0x89b2add829cb6fcd017153fff428bc9faec4d06d643ecfc435af5b55a9e987f0
+  and for USDC feed 0xe120... with PriceInfoObject
+  0x6ddfc6f9921e55998cbc2e68f78eba897981d79ac17f66c5277bc38954a2a3f8,
+  same Supra holder 0xaa0315f0748c1f24ddb2b45f7939cff40f7a8104af5ccbc4a1d32f870c0b4105
+  and Switchboard aggregator 0x1fa7566f40f93cdbafd5a029a231e06664219444debb59beec2fe3f19ca08b7e.
+Object check 0x6ddf...: Shared, 0x55300367...::price_info::PriceInfoObject,
+  price_identifier bytes == USDC Pyth pair_id above, price 99990846 expo -8.
+Object check 0x89b2...: Shared, same type, identifier == SUI pair_id, 58628769 expo -8.
+
+RESERVES (Storage 0xbb4e... reserves table
+0xe6d4c6610b86ce7735ea754596d71d72d10c7980b5052fc3c8cdf8d09fea9b4b, ray=1e27):
+asset 0 SUI  df 0xab644b5fd11aa11e930d1c7bc903ef609a9feaf9ffe1b23532ad8441854fbfaf
+  ltv 0.75, liquidation threshold 0.80, bonus 0.10, ratio(close) 0.35,
+  supply rate 1.4396%, borrow rate 2.4619%
+asset 10 USDC df 0x4c8a2c72a22ae8da803a8519798d312c86e74a9e0d6ec0eec2bfcf7e4b3fef5e
+  ltv 0.80, liquidation threshold 0.85, bonus 0.08, ratio 0.35,
+  supply rate 9.8471%, borrow rate 13.5084%
+Pair choice: collateral SUI + debt USDC accrues net ~12%/yr against health
+(debt 13.51% vs collateral supply 1.44%); reverse pair never decays
+(SUI borrow 2.46% < USDC supply 9.85%). Max-LTV borrow (75% of collateral
+value) vs 80% threshold needs +6.67% relative ratio growth => warp ~0.54yr
+at quoted rates if accrual is uncapped and oracle refresh survives the warp.
+
+ADDENDUM 2026-12-12 ~07:35-07:47 UTC (eMode / CERT / real users):
+lending::enter_emode(&mut Storage,u64) and lending::exit_emode(&mut Storage)
+non-entry PUBLIC, same pkg 0xb3e30e...0089.
+Storage DF EMODE_KEY 0x5a6705064d1ae953e0b7e63c5f3a4883bde8b6ad5d6732207fa8ad09b3ff33a1
+  emodes_pair table 0x6ca4ad7689f6fd3f3860c8144190085ef26d425e912afaeab2dadac6bfb8bd16 size 10
+  user_emode_id table 0x17f17d4ad08dfe5d2a48494d17a2d5531026c17c414012f99744387c5dd045e8 size 335
+eMode pair 0 DF 0x58d6f690004ec0b90f2274cc52cff8c8ac173c3135a847601fdfc8fe585b8a63:
+  assetA id0 SUI isDebt, assetB id5 CERT isCollateral ltv 0.90 lt 0.93 bonus 0.05, active.
+  (Other pairs: USDC-collateral 0.90/0.92 vs BUCK/USDSUI/etc; stable-coll 0.85/0.87 vs USDC debt.)
+Asset5 CERT reserve: ltv 0.75, threshold 0.80, bonus 0.10, ratio 0.35,
+  coin 0x549e8b69270defbfafd4f94e17ec44cdbdd99820b33bda2278dea3b9a32d3f55::cert::CERT,
+  pool 0x9790c2c272e15b6bf9b341eb531ef16bcc8ed2b20dfda25d060bf47f5dd88d01.
+Cetus Pool<CERT,SUI> main 0x6c545e78638c8c1db7a48b282bb8ca79da107993fcb185f75cedc1f5adb2f535
+  (type pkg 0x1eabed72c53feb3805120a081dc15963c204dc8d091542592abaf7a35689b2fb).
+All 35 Navi reserves read: every LTV < liquidation threshold
+  (min gap asset34 USDSUI 0.75/0.78). No instant-liquidation pair.
+LiquidationEvent scan (~200 events, 115 users): latest mainnet Navi
+  liquidation 2026-12-12T06:03:02Z; bots act at intervals, dust-sized.
+Suilend MAIN_POOL obligations table size 150,643; 4,000 scanned,
+  max weighted/unhealthy ratio 0.9736 — none liquidatable.

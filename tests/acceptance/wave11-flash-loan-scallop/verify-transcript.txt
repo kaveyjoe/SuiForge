@@ -1,0 +1,16 @@
+$ suiforge verify evidence-bundle.json
+suiforge verify: OK (verified) bundle sha256:1bd0c5e361d94dfd613de0975a63e2e27a28a414c6a24545b168bccdf039e5ed stamp YELLOW
+  warning: signer fingerprint not pinned: signature proves self-consistency of the embedded key only — pin expectedFingerprint out-of-band to authenticate the signer
+exit=0
+$ suiforge verify evidence-bundle.tampered.json
+suiforge verify: FAILED (failed)
+  stamp.green-with-reasons manifest.stamp.reasons: GREEN stamp carries downgrade reasons — incoherent stamp
+  stamp.recompute-mismatch manifest.stamp.color: embedded stamp is GREEN but the bundle's own journal grades YELLOW (per-test provenance cannot be fully verified (scallop-flash-loan: provenance capture was incomplete (jo...) — aggregate is not GREEN-eligible; setup-phase deal — setup deal was a real whale-funded transfer (funds real, sender consent manufactured by impersonation) — amounts may differ from what an attacker can obtain (deal 10000000 MIST 0x3da9008becbe94a0e1e2971066bbb112c056ae0d48024a6be1f93340d68c0494 -> 0x2fac14e50092da86a6635861ea...) (×2); attached to a fork this process did not boot — pre-attach state and any pre-attach cheatcodes are not in this run's journal, so the starting state is unproven; rerun on an owned fork for a GREEN-eligible stamp) — labels alone never make GREEN; the stamp must be supported by the provenance journal
+  integrity.manifest-digest-mismatch integrity.manifestDigest: manifest digest does not recompute — a covered field (journal, taint, stamp, engine identity, pin, config, seeds, transactions, tests, command, …) was edited
+  bundle-id.mismatch bundleId: bundleId is not the content address of this manifest
+  signature.invalid signature.signature: Ed25519 signature does not verify — the bundle (or signer metadata) was edited after signing
+exit=1
+$ suiforge verify evidence-bundle.json --expected-bundle-id sha256:0000000000000000000000000000000000000000000000000000000000000000
+suiforge verify: FAILED (failed)
+  bundle-id.not-pinned bundleId: bundleId sha256:1bd0c5e361d94dfd613de0975a63e2e27a28a414c6a24545b168bccdf039e5ed does not match the pinned sha256:0000000000000000000000000000000000000000000000000000000000000000 — this is not the bundle that was pinned
+exit=1
